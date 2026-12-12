@@ -5,7 +5,7 @@
  */
 export const MIN_CLI_VERSION = '0.18.0'
 
-/** Release 0.20.3 introduced scoped `paper export` (`--folder`, `--flat`, `--style`, `--paper`). */
+/** Version is advisory. Probe export flags independently. */
 export const RECOMMENDED_CLI_VERSION = '0.20.3'
 
 export function normalizeVersion(raw: string): string {

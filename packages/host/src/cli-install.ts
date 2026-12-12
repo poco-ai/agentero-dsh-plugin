@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, stat as fileStat, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { unzipSync } from 'fflate'
@@ -23,6 +23,19 @@ const RELEASE_REPO = 'poco-ai/Agentero'
 const RELEASE_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`
 const USER_AGENT = 'agentero-dsh-plugin'
 const PROBE_TIMEOUT_MS = 5_000
+const probes = new Map<string, { stamp: string, enabled: boolean }>()
+
+export async function supportsExtendedExport(bin: string): Promise<boolean> {
+  const target = path.isAbsolute(bin) ? bin : await findOnPath(bin) ?? bin
+  const stat = await fileStat(target).catch(() => null)
+  const stamp = stat?.isFile() ? [target, stat.mtimeMs, stat.size, stat.ino].join(':') : ''
+  const cached = probes.get(bin)
+  if (stamp && cached?.stamp === stamp) return cached.enabled
+  const result = await runAgentero(bin, ['paper', 'export', '--help'], PROBE_TIMEOUT_MS, new Set())
+  const enabled = result.code === 0 && ['--folder','--style','--flat'].every(flag => result.stdout.includes(flag))
+  if (stamp && result.code === 0) probes.set(bin, {stamp, enabled})
+  return enabled
+}
 const LATEST_TTL_MS = 10 * 60_000
 
 let latest: { version: string, at: number } | undefined
@@ -35,6 +48,7 @@ export interface CliStatus {
   /** Version reported by the resolved CLI. */
   version: string | null
   /** Oldest CLI this plugin can drive. */
+  extendedExport: boolean
   minimumVersion: string
   /** Executable the Host runs when `available`. */
   bin: string | null
@@ -521,6 +535,7 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
     available: resolved !== null,
     supported: resolved !== null && isSupportedVersion(resolved.version),
     version: resolved?.version ?? null,
+    extendedExport: resolved !== null && await supportsExtendedExport(resolved.bin),
     minimumVersion: MIN_CLI_VERSION,
     bin: resolved?.bin ?? null,
     source: resolved?.source ?? null,
