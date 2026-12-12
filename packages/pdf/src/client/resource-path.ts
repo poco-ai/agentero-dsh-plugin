@@ -21,13 +21,149 @@ const FILE_PREFIX = 'dsh-resource://file/'
  */
 const PAPER_PREFIX = 'dsh-resource://agentero-paper/'
 
+export interface PaperJumpTarget {
+  readonly ref: string
+  readonly page?: number
+  readonly markId?: string
+}
+
+function parseJumpParams(raw: string): { page?: number, markId?: string } {
+  const cleaned = raw.replace(/^[?#]+/, '').trim()
+  if (cleaned === '') return {}
+  let page: number | undefined
+  let markId: string | undefined
+  if (cleaned.includes('=')) {
+    const params = new URLSearchParams(cleaned)
+    const rawPage = params.get('page') ?? params.get('p')
+    if (rawPage !== null && /^\d+$/.test(rawPage.trim())) {
+      const parsed = Number.parseInt(rawPage.trim(), 10)
+      if (Number.isInteger(parsed) && parsed >= 1) page = parsed
+    }
+    const rawMark = params.get('mark') ?? params.get('annotation') ?? params.get('id')
+    if (rawMark !== null && rawMark.trim() !== '') {
+      markId = rawMark.trim()
+    }
+  } else if (/^p(?:age)?[-_:]?(\d+)$/i.test(cleaned)) {
+    const match = /^p(?:age)?[-_:]?(\d+)$/i.exec(cleaned)
+    const parsed = Number.parseInt(match?.[1] ?? '', 10)
+    if (Number.isInteger(parsed) && parsed >= 1) page = parsed
+  } else {
+    try {
+      const decoded = decodeURIComponent(cleaned).trim()
+      if (decoded !== '') markId = decoded
+    } catch {
+      markId = cleaned
+    }
+  }
+  return {
+    ...(page === undefined ? {} : { page }),
+    ...(markId === undefined ? {} : { markId }),
+  }
+}
+
+function formatJumpFragment(target: { page?: number, markId?: string }): string {
+  const parts: string[] = []
+  if (target.page !== undefined && Number.isInteger(target.page) && target.page >= 1) {
+    parts.push(`page=${target.page}`)
+  }
+  if (target.markId !== undefined && target.markId.trim() !== '') {
+    parts.push(`mark=${encodeURIComponent(target.markId.trim())}`)
+  }
+  return parts.length > 0 ? `#${parts.join('&')}` : ''
+}
+
+function normalizePaperTargetRef(rawRef: string): string {
+  const normalized = rawRef.replaceAll('\\', '/').replace(/\/+$/, '').trim()
+  const segments = normalized.split('/').filter(part => part !== '')
+  if (segments.length >= 3 && segments[0] === 'papers') {
+    const tail = segments[segments.length - 1] ?? ''
+    if (/\.[mM][dD]$/.test(tail) || tail === 'NOTES') {
+      return segments.slice(0, -1).join('/')
+    }
+  }
+  return segments.join('/')
+}
+
 /**
- * Address that opens one vault paper.
- * @param ref - vault-relative paper directory, such as `papers/group/2604.15588`.
+ * Parse a paper opener target or `dsh-resource://agentero-paper/...` address,
+ * extracting optional `#page=N` / `#mark=<markId>` / `@<markId>` jump anchors.
+ */
+export function parsePaperTarget(input: string): PaperJumpTarget | undefined {
+  const trimmed = input.trim()
+  if (trimmed === '') return undefined
+  let pathPart = trimmed
+  let queryAndHash = ''
+
+  if (trimmed.startsWith(PAPER_PREFIX)) {
+    const ref = parsePaperAddress(trimmed)
+    if (ref === undefined) return undefined
+    pathPart = ref
+    const end = trimmed.search(/[?#]/)
+    queryAndHash = end === -1 ? '' : trimmed.slice(end)
+  } else if (trimmed.includes('://')) {
+    return undefined
+  } else {
+    const end = trimmed.search(/[?#]/)
+    if (end !== -1) {
+      pathPart = trimmed.slice(0, end)
+      queryAndHash = trimmed.slice(end)
+    }
+  }
+
+  let inlineMarkId: string | undefined
+  const atIndex = pathPart.lastIndexOf('@')
+  if (atIndex > 0) {
+    const candidate = pathPart.slice(atIndex + 1).trim()
+    const before = pathPart.slice(0, atIndex).trim()
+    if (before !== '' && candidate !== '' && !candidate.includes('/')) {
+      pathPart = before
+      inlineMarkId = candidate
+    }
+  }
+
+  const ref = normalizePaperTargetRef(pathPart)
+  if (ref === '') return undefined
+
+  let page: number | undefined
+  let markId = inlineMarkId
+
+  if (queryAndHash !== '') {
+    const hashIndex = queryAndHash.indexOf('#')
+    const queryPart = hashIndex === -1 ? queryAndHash : queryAndHash.slice(0, hashIndex)
+    const hashPart = hashIndex === -1 ? '' : queryAndHash.slice(hashIndex + 1)
+    if (queryPart !== '') {
+      const fromQuery = parseJumpParams(queryPart)
+      if (fromQuery.page !== undefined) page = fromQuery.page
+      if (fromQuery.markId !== undefined) markId = fromQuery.markId
+    }
+    if (hashPart !== '') {
+      const fromHash = parseJumpParams(hashPart)
+      if (fromHash.page !== undefined) page = fromHash.page
+      if (fromHash.markId !== undefined) markId = fromHash.markId
+    }
+  }
+
+  return {
+    ref,
+    ...(page === undefined ? {} : { page }),
+    ...(markId === undefined ? {} : { markId }),
+  }
+}
+
+/**
+ * Address that opens one vault paper (preserving optional `#page=N` or `#mark=<id>`).
+ * @param ref - vault-relative paper directory or target such as `papers/1706.03762#page=3`.
  * @returns its `dsh-resource://agentero-paper/...` address.
  */
 export function paperAddress(ref: string): string {
-  const segments = ref.split('/').filter(part => part !== '')
+  const parsed = parsePaperTarget(ref)
+  if (parsed !== undefined) {
+    const segments = parsed.ref.split('/').filter(part => part !== '')
+    return PAPER_PREFIX + segments.map(encodeURIComponent).join('/') + formatJumpFragment(parsed)
+  }
+  const end = ref.search(/[?#]/)
+  const base = end === -1 ? ref : ref.slice(0, end)
+  const segments = base.split('/').filter(part => part !== '')
   return PAPER_PREFIX + segments.map(encodeURIComponent).join('/')
 }
 

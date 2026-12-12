@@ -67,7 +67,7 @@ function anchorY(mark: CommentMark, pageSize: { width: number; height: number })
 function swatchForKind(kind: string): HighlightColor {
 	if (kind === "ask") return "green";
 	if (kind === "translate") return "blue";
-	if (kind === "visual") return "purple";
+	if (kind === "visual" || kind === "region") return "purple";
 	return "yellow";
 }
 

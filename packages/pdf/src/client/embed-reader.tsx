@@ -38,16 +38,34 @@ import {
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { EditableBookmark } from './bookmark'
+import type { PdfCitationCheckResult, PdfReferenceItem } from './citations'
 import { CommentCards } from './comment-cards'
 import { cn } from './cn'
 import { scrollShare, scrollTarget, type ComparePaneId, type CompareSync } from './compare-sync'
 import { loadPdfEngine } from './engine'
 import { PdfFindLayer, PdfSearchLayer } from './find'
+import { PdfJumpBackPill } from './jump-back-pill'
+import {
+  createJumpBackStack,
+  peekJumpOrigin,
+  popJumpOrigin,
+  pushJumpOrigin,
+  type JumpBackStack,
+} from './jump-back-stack'
 import { PdfLinkLayer } from './link-layer'
 import { PdfOutlineLayer } from './outline'
 import { scrollToPdfPoint } from './scroll-point'
 import { PanDragHandler } from './pan-handler'
-import { PageTranslationOverlay } from './translation/page-overlay'
+import {
+  PageRegionSelectSurface,
+  RegionSelectHintPill,
+  type RegionCropDraft,
+} from './region-select-layer'
+import {
+  PageTranslationOverlay,
+  SourceSentencePairingOverlay,
+} from './translation/page-overlay'
+import type { SentenceHoverBus } from './translation/sentence-pairing'
 import { usePageTranslation, type TranslatedPage } from './translation/use-page-translation'
 import {
   PDF_PAGE_RASTER_DARK_CLASS,
@@ -103,6 +121,8 @@ export interface EmbedReaderProps {
   runTranslation: boolean
   /** Paint translated paragraphs over this pane's pages. */
   showTranslation: boolean
+  /** Shared sentence hover bus for `译文` Source Peek and `对照` dual-pane sentence pairing. */
+  sentenceHoverBus?: SentenceHoverBus
   /** 对照 scroll / zoom bus; absent outside comparison. */
   sync?: CompareSync
   /** Small label naming what this pane shows (对照 only). */
@@ -119,6 +139,16 @@ export interface EmbedReaderProps {
   selectionClearVersion: number
   /** Scroll a mark's first rect into view; a new nonce repeats the jump. */
   jump?: MarkJump
+  /** Region crop mode state (`source` pane). */
+  regionSelectActive?: boolean
+  onExitRegionSelect?: () => void
+  regionDraft?: RegionCropDraft
+  onRegionDraftChange?: (draft: RegionCropDraft | undefined) => void
+  /** Bibliography entries & citation-check verdicts for link hover cards. */
+  references?: readonly PdfReferenceItem[]
+  verdicts?: ReadonlyMap<string, PdfCitationCheckResult>
+  onImportReference?: (ref: PdfReferenceItem) => Promise<void>
+  onOpenPaper?: (paperPath: string) => void
   t: PdfT
 }
 
@@ -127,6 +157,8 @@ export interface MarkJump {
   rect?: { x: number, y: number, w: number, h: number }
   space: 'norm' | 'pt'
   nonce: number
+  /** Record pre-jump reading position onto the Jump-Back stack when true. */
+  recordBack?: boolean
 }
 
 export function EmbedReader(props: EmbedReaderProps): ReactNode {
@@ -224,7 +256,6 @@ function useCompareSync(sync: CompareSync | undefined, role: ComparePaneId, docI
   const requestZoomRef = useRef(requestZoom)
   requestZoomRef.current = requestZoom
 
-  // Whatever the reader touches drives; the other pane follows.
   useEffect(() => {
     const host = hostRef.current
     if (sync === undefined || host === null) return undefined
@@ -244,19 +275,15 @@ function useCompareSync(sync: CompareSync | undefined, role: ComparePaneId, docI
     const offScroll = scope.onScrollChange(() => {
       sync.publish({ from: role, scroll: scrollShare(scope.getMetrics()) })
     })
-    // The driver states where it is as soon as comparison starts, so a pane
-    // mounting later starts aligned even before the next scroll.
     if (sync.driver() === role) sync.publish({ from: role, scroll: scrollShare(scope.getMetrics()), zoom: zoomRef.current })
     const offSync = sync.subscribe(role, (event) => {
       if (event.zoom !== undefined && Math.abs(event.zoom - zoomRef.current) > 0.001) {
         requestZoomRef.current?.(event.zoom)
-        // The scroll range changes with zoom; land on the driver's spot afterwards.
         const share = sync.last().scroll
         if (share !== undefined) requestAnimationFrame(() => { requestAnimationFrame(() => { apply(share) }) })
       }
       if (event.scroll !== undefined) apply(event.scroll)
     })
-    // A pane opening later starts where the other pane already is.
     const initial = sync.last()
     let frame = 0
     if (sync.driver() !== role && (initial.scroll !== undefined || initial.zoom !== undefined)) {
@@ -278,15 +305,45 @@ function useCompareSync(sync: CompareSync | undefined, role: ComparePaneId, docI
 }
 
 function ReaderChrome(props: ReaderChromeProps): ReactNode {
-  const { role, docId, paperRef, marks, pdfTone, onSetPdfTone, onSelect, onDeselect, saveBookmarks, translate, loadLayout, translatePin, menu, selectionClearVersion, engine, sync, t } = props
+  const {
+    role,
+    docId,
+    paperRef,
+    marks,
+    pdfTone,
+    onSetPdfTone,
+    onSelect,
+    onDeselect,
+    saveBookmarks,
+    translate,
+    loadLayout,
+    translatePin,
+    menu,
+    selectionClearVersion,
+    engine,
+    sync,
+    sentenceHoverBus,
+    regionSelectActive,
+    onExitRegionSelect,
+    regionDraft,
+    onRegionDraftChange,
+    references,
+    verdicts,
+    onImportReference,
+    onOpenPaper,
+    t,
+  } = props
   const source = role === 'source'
   const hostRef = useRef<HTMLDivElement>(null)
   const pageFocusedRef = useRef(false)
   const [pageField, setPageField] = useState('1')
   const scroll = useScroll(docId)
   const zoom = useZoom(docId)
+  const { provides: viewportCap } = useViewportCapability()
   const { provides: selection } = useSelectionCapability()
   const page = scroll.state.currentPage
+  const pageRef = useRef(page)
+  pageRef.current = page
   const total = scroll.state.totalPages
   const zoomLevel = zoom.state.currentZoomLevel
   const zoomRef = useRef(zoomLevel)
@@ -297,13 +354,68 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
   const zoomProvides = zoom.provides
   const requestZoom = useCallback((level: number) => { zoomProvides?.requestZoom(level) }, [zoomProvides])
 
+  const [jumpBackStack, setJumpBackStack] = useState<JumpBackStack>(() => createJumpBackStack())
+  const jumpBackStackRef = useRef(jumpBackStack)
+  jumpBackStackRef.current = jumpBackStack
+
+  useEffect(() => {
+    const empty = createJumpBackStack()
+    jumpBackStackRef.current = empty
+    setJumpBackStack(empty)
+  }, [docId])
+
+  const recordJumpOrigin = useCallback(() => {
+    if (!source) return
+    const currentPage = Math.max(1, pageRef.current)
+    let scrollTop = 0
+    let scrollLeft = 0
+    try {
+      const metrics = viewportCap?.forDocument(docId).getMetrics()
+      if (metrics) {
+        scrollTop = metrics.scrollTop
+        scrollLeft = metrics.scrollLeft
+      }
+    } catch {
+      return
+    }
+    setJumpBackStack((prev) => {
+      const next = pushJumpOrigin(prev, { page: currentPage, scrollTop, scrollLeft })
+      jumpBackStackRef.current = next
+      return next
+    })
+  }, [source, viewportCap, docId])
+
+  const handleJumpBack = useCallback(() => {
+    const popped = popJumpOrigin(jumpBackStackRef.current)
+    if (!popped) return
+    jumpBackStackRef.current = popped.stack
+    setJumpBackStack(popped.stack)
+    sync?.drive(role)
+    try {
+      if (viewportCap) {
+        viewportCap.forDocument(docId).scrollTo({
+          x: popped.origin.scrollLeft ?? 0,
+          y: popped.origin.scrollTop,
+          behavior: 'instant',
+        })
+        return
+      }
+    } catch {
+      // Fallback to page jump below
+    }
+    scroll.provides?.scrollToPage({ pageNumber: popped.origin.page })
+  }, [sync, role, viewportCap, docId, scroll.provides])
+
   useCompareSync(sync, role, docId, hostRef, zoomLevel, requestZoom)
 
-  // Anchor annotation jumps to the mark rect, not the page top (motif bbb39c924).
+  // Anchor annotation/figure/wikilink jumps to the target rect, recording Jump-Back origin when requested.
   const jump = props.jump
   const scrollProvides = scroll.provides
   useEffect(() => {
     if (jump === undefined) return
+    if (jump.recordBack) {
+      recordJumpOrigin()
+    }
     const size = documentStateRef.current?.document?.pages[jump.page - 1]?.size
     const rect = jump.rect
     const point = rect === undefined || size === undefined
@@ -395,15 +507,46 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
   const renderPage = useCallback((layout: PageLayout) => (
     <PdfPage
       documentId={docId}
+      engine={engine}
       layout={layout}
       marks={source ? marks : []}
       pdfTone={pdfTone}
-      selectable={source}
+      selectable={source && !regionSelectActive}
       translation={showTranslation ? pages.get(layout.pageIndex) : undefined}
+      sourcePairingState={!showTranslation && source && sync !== undefined ? pages.get(layout.pageIndex) : undefined}
+      sentenceHoverBus={sentenceHoverBus}
       translatePin={source ? translatePin : undefined}
+      regionSelectActive={Boolean(source && regionSelectActive)}
+      regionDraft={source ? regionDraft : undefined}
+      onRegionDraftChange={source ? onRegionDraftChange : undefined}
+      references={references}
+      verdicts={verdicts}
+      onRecordJumpOrigin={source ? recordJumpOrigin : undefined}
+      onImportReference={onImportReference}
+      onOpenPaper={onOpenPaper}
       t={t}
     />
-  ), [docId, marks, pdfTone, t, showTranslation, pages, translatePin, source])
+  ), [
+    docId,
+    engine,
+    marks,
+    pdfTone,
+    t,
+    showTranslation,
+    pages,
+    translatePin,
+    source,
+    sync,
+    sentenceHoverBus,
+    regionSelectActive,
+    regionDraft,
+    onRegionDraftChange,
+    references,
+    verdicts,
+    recordJumpOrigin,
+    onImportReference,
+    onOpenPaper,
+  ])
 
   const currentTranslated = pages.get(Math.max(0, page - 1))
   const emptyPage = showTranslation && currentTranslated?.done === true && currentTranslated.source.paragraphs.length === 0
@@ -421,6 +564,16 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
         </Viewport>
       </div>
       {menu}
+      {source && regionSelectActive && onExitRegionSelect ? (
+        <RegionSelectHintPill onExit={onExitRegionSelect} t={t} />
+      ) : null}
+      {source ? (
+        <PdfJumpBackPill
+          origin={peekJumpOrigin(jumpBackStack)}
+          onJumpBack={handleJumpBack}
+          t={t}
+        />
+      ) : null}
       {props.paneLabel === undefined ? null : (
         <div
           data-pdf-chrome
@@ -439,7 +592,10 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
         <PdfOutlineLayer
           docId={docId}
           currentPage={Math.max(page, 1)}
-          onGoToPage={(pageNumber) => { scroll.provides?.scrollToPage({ pageNumber }) }}
+          onGoToPage={(pageNumber) => {
+            recordJumpOrigin()
+            scroll.provides?.scrollToPage({ pageNumber })
+          }}
           onSave={saveBookmarks}
           t={t}
         />
@@ -455,7 +611,6 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
           onSetPdfTone={onSetPdfTone}
           zoomLevel={zoomLevel}
           onZoomChange={(level) => {
-            // The bottom bar belongs to this pane; its zoom leads the comparison.
             sync?.drive(role)
             requestZoom(level)
           }}
@@ -468,15 +623,46 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
 
 function PdfPage(props: {
   documentId: string
+  engine: PdfEngine
   layout: PageLayout
   marks: readonly PaintMark[]
   pdfTone: PdfPaperTone
   selectable: boolean
   translation: TranslatedPage | undefined
+  sourcePairingState: TranslatedPage | undefined
+  sentenceHoverBus: SentenceHoverBus | undefined
   translatePin: EmbedReaderProps['translatePin']
+  regionSelectActive: boolean
+  regionDraft: RegionCropDraft | undefined
+  onRegionDraftChange: ((draft: RegionCropDraft | undefined) => void) | undefined
+  references: readonly PdfReferenceItem[] | undefined
+  verdicts: ReadonlyMap<string, PdfCitationCheckResult> | undefined
+  onRecordJumpOrigin: (() => void) | undefined
+  onImportReference: ((ref: PdfReferenceItem) => Promise<void>) | undefined
+  onOpenPaper: ((paperPath: string) => void) | undefined
   t: PdfT
 }): ReactNode {
-  const { documentId, layout, marks, pdfTone, selectable, translation, translatePin, t } = props
+  const {
+    documentId,
+    engine,
+    layout,
+    marks,
+    pdfTone,
+    selectable,
+    translation,
+    sourcePairingState,
+    sentenceHoverBus,
+    translatePin,
+    regionSelectActive,
+    regionDraft,
+    onRegionDraftChange,
+    references,
+    verdicts,
+    onRecordJumpOrigin,
+    onImportReference,
+    onOpenPaper,
+    t,
+  } = props
   const documentState = useDocumentState(documentId)
   const size = documentState?.document?.pages[layout.pageIndex]?.size
   const cssW = layout.rotatedWidth || layout.width
@@ -497,23 +683,28 @@ function PdfPage(props: {
   const pinY = pinRect !== undefined && translatePin !== undefined && translatePin.pageSize.height > 0
     ? pinRect.origin.y / translatePin.pageSize.height
     : 0
+
   const overlays = pageMarks.flatMap(mark => mark.rects.map((rect, index) => {
     const x = mark.space === 'pt' ? rect.x / pageSize.width : rect.x
     const y = mark.space === 'pt' ? rect.y / pageSize.height : rect.y
     const w = mark.space === 'pt' ? rect.w / pageSize.width : rect.w
     const h = mark.space === 'pt' ? rect.h / pageSize.height : rect.h
+    const isVisualRegion = mark.kind === 'visual' || mark.kind === 'region'
     const color = mark.kind === 'translate'
       ? 'rgba(80, 140, 255, 0.28)'
       : mark.kind === 'ask'
-        ? 'rgba(80, 180, 120, 0.28)'
-        : mark.kind === 'visual'
-          ? 'rgba(120, 120, 120, 0.14)'
+        ? 'rgba(80, 180, 120, 0.22)'
+        : isVisualRegion
+          ? 'rgba(139, 92, 246, 0.12)'
           : highlightFill(mark.color ?? DEFAULT_HIGHLIGHT_COLOR)
     return (
       <div
         key={`${mark.id}:${index}`}
         data-mark-id={mark.id}
-        className="pointer-events-none absolute z-[1]"
+        className={cn(
+          'pointer-events-none absolute z-[1]',
+          isVisualRegion && 'rounded-[2px] border border-dashed border-violet-500/70',
+        )}
         style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%`, background: color }}
       />
     )
@@ -543,12 +734,43 @@ function PdfPage(props: {
         pageIndex={layout.pageIndex}
         pageWidth={pageSize.width}
         pageHeight={pageSize.height}
+        engine={engine}
+        pdfTone={pdfTone}
+        references={references}
+        verdicts={verdicts}
+        onRecordJumpOrigin={onRecordJumpOrigin}
+        onImportReference={onImportReference}
+        onOpenPaper={onOpenPaper}
         t={t}
       />
       {selectable ? <PdfSearchLayer docId={documentId} pageIndex={layout.pageIndex} /> : null}
       {selectable ? <SelectionLayer documentId={documentId} pageIndex={layout.pageIndex} /> : null}
-      <PageTranslationOverlay state={translation} width={cssW} height={cssH} tone={pdfTone} />
-      {selectable ? <CommentCards marks={pageMarks} pageHeight={cssH} pageSize={pageSize} t={t} /> : null}
+      {sourcePairingState ? (
+        <SourceSentencePairingOverlay
+          state={sourcePairingState}
+          width={cssW}
+          height={cssH}
+          hoverBus={sentenceHoverBus}
+        />
+      ) : null}
+      <PageTranslationOverlay
+        state={translation}
+        width={cssW}
+        height={cssH}
+        tone={pdfTone}
+        hoverBus={sentenceHoverBus}
+      />
+      {regionSelectActive && onRegionDraftChange ? (
+        <PageRegionSelectSurface
+          pageIndex={layout.pageIndex}
+          engine={engine}
+          document={documentState?.document}
+          activeDraft={regionDraft}
+          onDraftChange={onRegionDraftChange}
+          t={t}
+        />
+      ) : null}
+      {selectable || regionSelectActive ? <CommentCards marks={pageMarks} pageHeight={cssH} pageSize={pageSize} t={t} /> : null}
       {pinRect === undefined || translatePin === undefined ? null : (
         <TranslateCardPin x={pinX} y={pinY} onOpen={translatePin.onOpen} t={t} />
       )}

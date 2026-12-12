@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseFileResource, resourceName, vaultRelative } from '../src/client/resource-path.ts'
+import { paperAddress, parseFileResource, parsePaperAddress, parsePaperTarget, resourceName, vaultRelative } from '../src/client/resource-path.ts'
 
 test('parses session-scoped file addresses with encoded segments', () => {
   assert.deepEqual(
@@ -57,4 +57,37 @@ test('maps paper directories and direct PDF files to writable notes directories'
   for (const ref of ['notes/file.pdf', 'papers/../file.pdf', 'papers/./file.pdf', 'papers/file.pdf', 'papers', 'papers/group/../p', '', '/tmp/paper.pdf']) {
     assert.equal(notesPaperPath(ref), undefined, ref)
   }
+})
+
+test('parses cross-panel paper jump targets (#page=N, #mark=id, @id, paper notes)', () => {
+  assert.deepEqual(
+    parsePaperTarget('papers/1706.03762#page=3'),
+    { ref: 'papers/1706.03762', page: 3 },
+  )
+  assert.deepEqual(
+    parsePaperTarget('papers/1706.03762#mark=mk_Abc-12'),
+    { ref: 'papers/1706.03762', markId: 'mk_Abc-12' },
+  )
+  assert.deepEqual(
+    parsePaperTarget('papers/group/1706.03762#page=5&mark=m9'),
+    { ref: 'papers/group/1706.03762', page: 5, markId: 'm9' },
+  )
+  assert.deepEqual(
+    parsePaperTarget('papers/1706.03762@visual_01'),
+    { ref: 'papers/1706.03762', markId: 'visual_01' },
+  )
+  assert.deepEqual(
+    parsePaperTarget('papers/1706.03762/NOTES.md#mark=m42'),
+    { ref: 'papers/1706.03762', markId: 'm42' },
+  )
+
+  const addrPage = paperAddress('papers/1706.03762#page=3')
+  assert.equal(addrPage, 'dsh-resource://agentero-paper/papers/1706.03762#page=3')
+  assert.equal(parsePaperAddress(addrPage), 'papers/1706.03762')
+  assert.deepEqual(parsePaperTarget(addrPage), { ref: 'papers/1706.03762', page: 3 })
+
+  const addrMark = paperAddress('papers/Transformers/1706.03762#mark=m_123')
+  assert.equal(addrMark, 'dsh-resource://agentero-paper/papers/Transformers/1706.03762#mark=m_123')
+  assert.equal(parsePaperAddress(addrMark), 'papers/Transformers/1706.03762')
+  assert.deepEqual(parsePaperTarget(addrMark), { ref: 'papers/Transformers/1706.03762', markId: 'm_123' })
 })

@@ -1,5 +1,5 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { Check, ChevronDown, Languages, Loader2, Pause, Play, RotateCw } from 'lucide-react'
+import { Check, ChevronDown, Download, FileDown, Languages, Loader2, Pause, Play, RotateCw, X } from 'lucide-react'
 import { memo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Button } from './button'
 import { cn } from './cn'
@@ -151,18 +151,56 @@ function Section({ title, children }: { title: string, children: ReactNode }): R
   )
 }
 
+export interface PdfExportStatus {
+  phase: 'idle' | 'translating' | 'writing' | 'saving' | 'done' | 'error'
+  donePages: number
+  totalPages: number
+  savedPath: string
+  error: string
+  hasBytes: boolean
+}
+
+export const IDLE_EXPORT_STATUS: PdfExportStatus = {
+  phase: 'idle',
+  donePages: 0,
+  totalPages: 0,
+  savedPath: '',
+  error: '',
+  hasBytes: false,
+}
+
 /**
  * Translation settings that matter while reading: target language, the engine
- * the host translates with, and what 对照 shows on its translated side.
- * Full engine setup (API keys, presets) stays in Settings → Agentero.
+ * the host translates with, what 对照 shows on its translated side, source peek,
+ * and exporting/saving a standalone translated PDF into the paper folder.
  */
-export function TranslateMenu({ config, configError, onPatch, variants, compareSource, onCompareSource, t }: {
+export function TranslateMenu({
+  config,
+  configError,
+  onPatch,
+  variants,
+  compareSource,
+  onCompareSource,
+  sourcePeekEnabled,
+  onToggleSourcePeek,
+  exportStatus,
+  onExportTranslatedPdf,
+  onCancelExport,
+  onDownloadExportedPdf,
+  t,
+}: {
   config: TranslateConfig
   configError: string
   onPatch: (patch: { targetLang?: string, provider?: string, presetId?: string }) => Promise<void>
   variants: readonly PdfVariant[]
   compareSource: CompareSource
   onCompareSource: (source: CompareSource) => void
+  sourcePeekEnabled?: boolean
+  onToggleSourcePeek?: (next: boolean) => void
+  exportStatus?: PdfExportStatus
+  onExportTranslatedPdf?: () => void
+  onCancelExport?: () => void
+  onDownloadExportedPdf?: () => void
   t: PdfT
 }): ReactNode {
   const [open, setOpen] = useState(false)
@@ -249,6 +287,78 @@ export function TranslateMenu({ config, configError, onPatch, variants, compareS
             ))}
           </Section>
         )}
+        {onToggleSourcePeek !== undefined ? (
+          <div className="border-t border-border/60 pt-1">
+            <MenuItem
+              selected={sourcePeekEnabled ?? true}
+              onSelect={() => { onToggleSourcePeek(!(sourcePeekEnabled ?? true)) }}
+            >
+              {t('sourcePeekToggle')}
+            </MenuItem>
+          </div>
+        ) : null}
+        {onExportTranslatedPdf !== undefined ? (
+          <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
+            {exportStatus !== undefined && (exportStatus.phase === 'translating' || exportStatus.phase === 'writing' || exportStatus.phase === 'saving') ? (
+              <div className="flex items-center justify-between gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-xs">
+                <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+                  <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden />
+                  <span className="truncate tabular-nums">
+                    {exportStatus.phase === 'translating'
+                      ? t('exportTranslatedPdfProgress')
+                          .replace('{done}', String(exportStatus.donePages))
+                          .replace('{total}', String(Math.max(1, exportStatus.totalPages)))
+                      : exportStatus.phase === 'writing'
+                        ? t('exportTranslatedPdfWriting')
+                        : t('exportTranslatedPdfSaving')}
+                  </span>
+                </span>
+                {onCancelExport ? (
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={t('exportTranslatedPdfCancel')}
+                    title={t('exportTranslatedPdfCancel')}
+                    onClick={onCancelExport}
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-export-translated-pdf
+                onClick={onExportTranslatedPdf}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
+              >
+                <FileDown className="size-3.5 shrink-0 text-primary" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{t('exportTranslatedPdf')}</span>
+              </button>
+            )}
+            {exportStatus?.phase === 'done' ? (
+              <div className="flex items-center justify-between gap-1 rounded-md bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                <span className="min-w-0 flex-1 truncate" title={exportStatus.savedPath}>
+                  {t('exportTranslatedPdfSaved').replace('{path}', exportStatus.savedPath)}
+                </span>
+                {exportStatus.hasBytes && onDownloadExportedPdf ? (
+                  <button
+                    type="button"
+                    onClick={onDownloadExportedPdf}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-primary hover:bg-primary/10"
+                  >
+                    <Download className="size-3" aria-hidden />
+                    <span>{t('exportTranslatedPdfDownload')}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {exportStatus?.phase === 'error' && exportStatus.error !== '' ? (
+              <p className="m-0 px-2 text-[11px] text-destructive">{exportStatus.error}</p>
+            ) : null}
+          </div>
+        ) : null}
         {error !== '' || configError !== '' ? (
           <p className="m-0 px-2 pb-1 text-xs text-destructive">{error !== '' ? error : configError}</p>
         ) : null}

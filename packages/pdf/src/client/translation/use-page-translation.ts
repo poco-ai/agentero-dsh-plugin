@@ -246,3 +246,102 @@ export function usePageTranslation(options: PageTranslationOptions): Translation
 
   return snapshot
 }
+
+export interface EnsureAllPagesOptions {
+  identity: string
+  engine: PdfEngine
+  bytes: ArrayBuffer
+  loadLayout: (signal?: AbortSignal) => Promise<unknown>
+  translate: Translate
+  signal: AbortSignal
+  onProgress?: (done: number, total: number) => void
+}
+
+/**
+ * Ensure every page in `bytes` is extracted and translated in `translationRun(identity)`,
+ * reusing any pages/paragraphs already in `run.pages` or `run.cache`.
+ */
+export async function ensureAllPagesTranslated(
+  options: EnsureAllPagesOptions,
+): Promise<{ ir: { version: number, pages: ReflowPage[] }, translations: Map<string, string> }> {
+  const { identity, engine, bytes, loadLayout, translate, signal, onProgress } = options
+  const run = translationRun(identity)
+  if (typeof window !== 'undefined' && window.document?.fonts?.ready) {
+    await window.document.fonts.ready
+  }
+  signal.throwIfAborted()
+  const fonts = browserReflowFontResolver()
+  if (run.regions === undefined) {
+    const regions = parseLayoutRegions(await loadLayout(signal))
+    signal.throwIfAborted()
+    run.regions = regions
+    run.items = listTranslatableLayoutRegions(regions)
+  }
+
+  const doc = await engine.openDocumentBuffer({
+    id: `export-${crypto.randomUUID()}`,
+    content: bytes.slice(0),
+  }).toPromise()
+
+  try {
+    const total = doc.pages.length
+    run.total = total
+    let completed = 0
+    for (let i = 0; i < total; i += 1) {
+      const existing = run.pages.get(i)
+      if (existing?.done && existing.failed.size === 0) completed += 1
+    }
+    onProgress?.(completed, total)
+
+    for (let pageIndex = 0; pageIndex < total; pageIndex += 1) {
+      signal.throwIfAborted()
+      let state = run.pages.get(pageIndex)
+      if (state === undefined) {
+        state = await extractPage(engine, doc, pageIndex, run, signal) ?? emptyPage(pageIndex)
+        run.pages.set(pageIndex, state)
+        run.publish()
+      }
+      const pending = state.source.paragraphs.filter(p => !state!.translations.has(p.id))
+      if (pending.length > 0) {
+        await runPool(pending, PARAGRAPH_CONCURRENCY, signal, async (paragraph) => {
+          const cached = run.cache.get(paragraph.protectedText)
+          const result = cached !== undefined && validReflowTranslation(paragraph, cached)
+            ? cached
+            : await translateParagraph(paragraph, translate, signal)
+          signal.throwIfAborted()
+          const current = run.pages.get(pageIndex)!
+          const nextTranslations = new Map(current.translations).set(paragraph.id, result)
+          const nextFailed = new Set(current.failed)
+          nextFailed.delete(paragraph.id)
+          const layouts = layoutReflowDocument({ version: 1, pages: [current.source] }, nextTranslations, fonts)[0]?.paragraphs ?? []
+          run.pages.set(pageIndex, { ...current, translations: nextTranslations, failed: nextFailed, layouts })
+          run.cache.set(paragraph.protectedText, result)
+          run.publish()
+        })
+      }
+      const finished = run.pages.get(pageIndex)!
+      const wasCounted = state.done && state.failed.size === 0
+      run.pages.set(pageIndex, { ...finished, done: true, error: finished.failed.size === 0 ? '' : finished.error })
+      run.publish()
+      if (!wasCounted) {
+        completed = Math.min(total, completed + 1)
+      }
+      onProgress?.(completed, total)
+    }
+
+    run.cache.flush()
+    const irPages: ReflowPage[] = []
+    const allTranslations = new Map<string, string>()
+    for (let pageIndex = 0; pageIndex < total; pageIndex += 1) {
+      const pageState = run.pages.get(pageIndex)
+      if (!pageState) continue
+      irPages.push(pageState.source)
+      for (const [pid, tr] of pageState.translations) {
+        allTranslations.set(pid, tr)
+      }
+    }
+    return { ir: { version: 2, pages: irPages }, translations: allTranslations }
+  } finally {
+    await engine.closeDocument(doc).toPromise().catch(() => undefined)
+  }
+}

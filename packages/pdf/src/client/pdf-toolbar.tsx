@@ -1,10 +1,16 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { NotebookPen } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { BookMarked, Crop, ImageIcon, MessageSquareText, NotebookPen } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { Button } from './button'
 import { cn } from './cn'
-import { PDF_CHROME_CHIP, PDF_FLOAT_CARD } from './pdf-chrome-surface'
-import { PdfViewModeSwitch, TranslateMenu, TranslateProgress } from './translate-controls'
+import type { ReaderDrawerTab } from './panels/reader-drawer'
+import { PDF_CHROME_CHIP } from './pdf-chrome-surface'
+import {
+  PdfViewModeSwitch,
+  TranslateMenu,
+  TranslateProgress,
+  type PdfExportStatus,
+} from './translate-controls'
 import type { PdfVariant, TranslateConfig } from './translate-config'
 import type { TranslationSnapshot } from './translation/use-page-translation'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
@@ -32,35 +38,38 @@ export interface PdfToolbarTranslation {
   variants: readonly PdfVariant[]
   compareSource: CompareSource
   onCompareSource: (source: CompareSource) => void
+  sourcePeekEnabled?: boolean
+  onToggleSourcePeek?: (next: boolean) => void
+  exportStatus?: PdfExportStatus
+  onExportTranslatedPdf?: () => void
+  onCancelExport?: () => void
+  onDownloadExportedPdf?: () => void
 }
 
-/** Top-right chrome: reading view, translation, notes and comments. */
+/** Top-right chrome: reading view, translation, region crop, side drawer tabs, and paper notes. */
 export function PdfToolbar({
   notesOpen,
   onToggleNotes,
-  comments,
-  onJumpToComment,
+  regionSelectActive = false,
+  onToggleRegionSelect,
+  activeDrawerTab = null,
+  onToggleDrawerTab,
+  marksCount = 0,
   translation,
   t,
 }: {
   notesOpen: boolean
   onToggleNotes?: () => void
-  comments: readonly PdfComment[]
-  /** Scroll to the comment's mark on its page. */
+  regionSelectActive?: boolean
+  onToggleRegionSelect?: () => void
+  activeDrawerTab?: ReaderDrawerTab | null
+  onToggleDrawerTab?: (tab: ReaderDrawerTab) => void
+  marksCount?: number
+  comments?: readonly PdfComment[]
   onJumpToComment?: (id: string) => void
   translation: PdfToolbarTranslation
   t: PdfT
 }): ReactNode {
-  const [commentsOpen, setCommentsOpen] = useState(false)
-  useEffect(() => {
-    if (!commentsOpen) return undefined
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setCommentsOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => { window.removeEventListener('keydown', onKey) }
-  }, [commentsOpen])
-
   return (
     <div className="pointer-events-none absolute top-2 right-3 z-30 flex max-w-[calc(100%-1.5rem)] justify-end">
       <TooltipProvider>
@@ -72,7 +81,12 @@ export function PdfToolbar({
           )}
         >
           {translation.mode !== 'original' && translation.live ? (
-            <TranslateProgress snapshot={translation.snapshot} onPause={translation.onPause} onRetry={translation.onRetry} t={t} />
+            <TranslateProgress
+              snapshot={translation.snapshot}
+              onPause={translation.onPause}
+              onRetry={translation.onRetry}
+              t={t}
+            />
           ) : null}
           <PdfViewModeSwitch mode={translation.mode} onSelect={translation.onSelectMode} t={t} />
           <TranslateMenu
@@ -82,67 +96,110 @@ export function PdfToolbar({
             variants={translation.variants}
             compareSource={translation.compareSource}
             onCompareSource={translation.onCompareSource}
+            sourcePeekEnabled={translation.sourcePeekEnabled}
+            onToggleSourcePeek={translation.onToggleSourcePeek}
+            exportStatus={translation.exportStatus}
+            onExportTranslatedPdf={translation.onExportTranslatedPdf}
+            onCancelExport={translation.onCancelExport}
+            onDownloadExportedPdf={translation.onDownloadExportedPdf}
             t={t}
           />
+          {onToggleRegionSelect === undefined ? null : (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  data-region-select-toggle
+                  variant={regionSelectActive ? 'secondary' : 'ghost'}
+                  aria-pressed={regionSelectActive}
+                  aria-label={t('regionSelect')}
+                  onClick={onToggleRegionSelect}
+                >
+                  <Crop className={cn('size-3.5', regionSelectActive && 'text-primary')} aria-hidden />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('regionSelect')}</TooltipContent>
+            </Tooltip>
+          )}
+          {onToggleDrawerTab === undefined ? null : (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    data-drawer-toggle="figures"
+                    variant={activeDrawerTab === 'figures' ? 'secondary' : 'ghost'}
+                    aria-pressed={activeDrawerTab === 'figures'}
+                    aria-label={t('drawerFigures')}
+                    onClick={() => onToggleDrawerTab('figures')}
+                  >
+                    <ImageIcon className="size-3.5" aria-hidden />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('drawerFigures')}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    data-drawer-toggle="references"
+                    variant={activeDrawerTab === 'references' ? 'secondary' : 'ghost'}
+                    aria-pressed={activeDrawerTab === 'references'}
+                    aria-label={t('drawerReferences')}
+                    onClick={() => onToggleDrawerTab('references')}
+                  >
+                    <BookMarked className="size-3.5" aria-hidden />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('drawerReferences')}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    data-drawer-toggle="annotations"
+                    variant={activeDrawerTab === 'annotations' ? 'secondary' : 'ghost'}
+                    aria-pressed={activeDrawerTab === 'annotations'}
+                    aria-label={t('drawerAnnotations')}
+                    onClick={() => onToggleDrawerTab('annotations')}
+                    className="relative"
+                  >
+                    <MessageSquareText className="size-3.5" aria-hidden />
+                    {marksCount > 0 ? (
+                      <span
+                        aria-hidden
+                        className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"
+                      />
+                    ) : null}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('drawerAnnotations')}</TooltipContent>
+              </Tooltip>
+            </>
+          )}
           {onToggleNotes === undefined ? null : (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="button" size="icon-xs" variant={notesOpen ? 'secondary' : 'ghost'}
-                  aria-pressed={notesOpen} aria-label={t('notes')} onClick={onToggleNotes}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant={notesOpen ? 'secondary' : 'ghost'}
+                  aria-pressed={notesOpen}
+                  aria-label={t('notes')}
+                  onClick={onToggleNotes}
+                >
                   <NotebookPen className="size-3.5" aria-hidden />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">{t('notes')}</TooltipContent>
             </Tooltip>
           )}
-          {comments.length === 0 ? null : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant={commentsOpen ? 'secondary' : 'ghost'}
-                  aria-expanded={commentsOpen}
-                  aria-haspopup="dialog"
-                  aria-label={t('comments')}
-                  onClick={() => { setCommentsOpen(open => !open) }}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    setCommentsOpen(true)
-                  }}
-                >
-                  <span className="size-2.5 rounded-full bg-red-500 shadow-[0_0_0_2px_rgba(255,255,255,0.85)]" aria-hidden />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{t('comments')}</TooltipContent>
-            </Tooltip>
-          )}
         </div>
       </TooltipProvider>
-      {comments.length === 0 || !commentsOpen ? null : (
-        <div
-          role="dialog"
-          aria-label={t('comments')}
-          data-pdf-chrome
-          className={cn('pointer-events-auto absolute top-full right-0 mt-1 max-h-72 w-64 overflow-y-auto p-2', PDF_FLOAT_CARD)}
-          onContextMenu={(event) => { event.preventDefault() }}
-        >
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {comments.map(comment => (
-              <li key={comment.id} className="text-sm leading-relaxed">
-                <button
-                  type="button"
-                  className="flex w-full flex-col items-start rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent focus-visible:bg-accent"
-                  onClick={() => { onJumpToComment?.(comment.id) }}
-                >
-                  <span className="text-xs text-muted-foreground">{t('commentPage').replace('{page}', String(comment.page))}</span>
-                  <span className="m-0 whitespace-pre-wrap break-words text-foreground/90">{comment.note}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   )
 }
