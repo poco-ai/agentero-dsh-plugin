@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { resolveCliBin } from './cli-install.js'
-import { CLI_PAGE_LIMIT, collectPages, runCliJson, type CliCall, type CliJson } from './cli-run.js'
+import { resolveCliBin, supportsExtendedExport } from './cli-install.js'
+import { CLI_PAGE_LIMIT, collectPages, pagedCommand, runCliJson, type CliCall, type CliJson } from './cli-run.js'
 import { within } from './notes-files.js'
 import {
   generateLocalExport,
@@ -323,9 +323,15 @@ export async function exportPapers(
     return { status: 400, error: error instanceof Error ? error.message : 'invalid export format' }
   }
 
+  const lists = [request.scope?.kind === 'paths' ? request.scope.paths : undefined, request.refs, request.papers, request.tags]
+  if (lists.some(list => list !== undefined && !list.some(x => x.trim()))
+      || (request.folder !== undefined && !request.folder.trim())
+      || (request.scope?.kind === 'folder' && !request.scope.path.trim())) {
+    return { status: 400, error: 'Empty export selection' }
+  }
   const cliArgs = cliArgsForScopedExport(request)
-  if (cliArgs !== null) {
-    const bin = await resolveCliBin(settings.agenteroBin)
+  const bin = await resolveCliBin(settings.agenteroBin)
+  if (cliArgs !== null && await supportsExtendedExport(bin)) {
     const cliRes = await runCliJson(
       bin,
       ['--vault', settings.vault, '--json', ...cliArgs],
@@ -333,6 +339,7 @@ export async function exportPapers(
       children,
       'agentero paper export',
     )
+    if (!cliRes.ok) return { status: 502, error: cliRes.failure.message }
     if (cliRes.ok && cliRes.data !== null && typeof cliRes.data === 'object' && !Array.isArray(cliRes.data)) {
       const data = cliRes.data as Record<string, unknown>
       if (typeof data.content === 'string') {
@@ -348,11 +355,14 @@ export async function exportPapers(
             filename,
             ext,
             count,
+            backend: 'cli',
+            preflight: !!recordOf(data.report),
             report: parseCliExportReport(data.report, count),
           },
         }
       }
     }
+    return { status: 502, error: 'Invalid CLI export response' }
   }
 
   const listed = await listEnrichedPapers(settings, children)
@@ -477,6 +487,7 @@ export async function setRead(
 export interface PaperUpdateInput {
   ref: string
   revision?: string
+  paperRevision?: string
   title?: string
   authors?: string[]
   venue?: string
@@ -561,10 +572,22 @@ export async function updatePaperWithCall(
   call: CliCall,
   vault: string,
   patch: PaperUpdateInput,
-): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 502, error: string }> {
+): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 409 | 502, error: string }> {
   const ref = patch.ref.trim()
   if (ref === '') return { status: 400, error: 'ref is required' }
 
+  const checkPaper = async (file: string): Promise<string> => {
+    try {
+      if (!(await lstat(file)).isFile()) return 'invalid'
+      return createHash('sha256').update(await readFile(file)).digest('hex')
+    } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'invalid' }
+  }
+  if (patch.paperRevision && (patch.abstract !== undefined || patch.customProperties !== undefined)) {
+    const dir = await resolvePaperFolderOnDisk(vault, ref)
+    if (!dir || await checkPaper(path.join(dir, 'PAPER.md')) !== patch.paperRevision) {
+      return { status: 409, error: 'PAPER.md changed. Reload before saving.' }
+    }
+  }
   const cliFlags = buildPaperUpdateCliFlags(patch)
   let cliPaperData: Record<string, unknown> | undefined
   let resolvedPaperRel = ''
@@ -587,13 +610,9 @@ export async function updatePaperWithCall(
       ['paper', 'update', ref, ...cliFlags, '--if-revision', rev],
       'agentero paper update',
     )
-    let updated = await runUpdate(revision)
+    const updated = await runUpdate(revision)
     if (!updated.ok && updated.failure.code === 'revision_conflict') {
-      const current = await call(['paper', 'get', ref], 'agentero paper get')
-      const freshRev = current.ok ? revisionOf(current.data) : undefined
-      if (freshRev !== undefined) {
-        updated = await runUpdate(freshRev)
-      }
+      return { status: 409, error: 'Paper changed. Reload before saving.' }
     }
     if (!updated.ok) {
       return { status: 502, error: updated.failure.message }
@@ -617,28 +636,24 @@ export async function updatePaperWithCall(
   if (patch.abstract !== undefined || patch.customProperties !== undefined) {
     const paperDirReal = await resolvePaperFolderOnDisk(vault, resolvedPaperRel || ref)
     if (paperDirReal === null) {
-      if (cliFlags.length === 0) return { status: 404, error: 'paper folder not found' }
-    } else {
-      const paperMdFile = path.join(paperDirReal, 'PAPER.md')
-      let existing = ''
-      try {
-        existing = await readFile(paperMdFile, 'utf8')
-      } catch {
-        existing = ''
-      }
-      const nextMd = updatePaperFrontmatter(existing, {
-        ...(patch.abstract !== undefined ? { abstract: patch.abstract } : {}),
-        ...(patch.customProperties !== undefined ? { customProperties: patch.customProperties } : {}),
-      })
-      const tmp = `${paperMdFile}.${process.pid}.${Date.now()}.tmp`
-      try {
-        await writeFile(tmp, nextMd, 'utf8')
-        await rename(tmp, paperMdFile)
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => undefined)
-        throw error
-      }
+      return cliFlags.length ? { status: 409, error: 'Catalog saved. PAPER.md missing.' } : { status: 404, error: 'paper folder not found' }
     }
+    const file = path.join(paperDirReal, 'PAPER.md')
+    const tmp = file + '.' + randomUUID() + '.tmp'
+    try {
+      const expected = patch.paperRevision ?? await checkPaper(file)
+      if (expected === 'invalid' || await checkPaper(file) !== expected) throw new Error('PAPER.md changed')
+      const existing = expected === 'missing' ? '' : await readFile(file, 'utf8')
+      const next = updatePaperFrontmatter(existing, patch)
+      if (next !== existing) {
+        await writeFile(tmp, next, { flag: 'wx', mode: expected === 'missing' ? 0o600 : (await lstat(file)).mode })
+        if (await checkPaper(file) !== expected) throw new Error('PAPER.md changed')
+        await rename(tmp, file)
+      }
+    } catch (error) {
+      invalidatePaperDetailCache()
+      return { status: 409, error: (cliFlags.length ? 'Catalog saved. ' : '') + 'PAPER.md not saved. ' + String(error) }
+    } finally { await rm(tmp, { force: true }).catch(() => undefined) }
   }
 
   if (patch.state === 'read' || patch.state === 'unread') {
@@ -659,7 +674,7 @@ export async function updatePaperMetadata(
   settings: CatalogSettings,
   patch: PaperUpdateInput,
   children: Set<ChildProcess>,
-): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 502, error: string }> {
+): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 409 | 502, error: string }> {
   const bin = await resolveCliBin(settings.agenteroBin)
   const call: CliCall = (args, label) => runCliJson(
     bin,
@@ -859,7 +874,7 @@ export async function movePapersToFolder(
   settings: CatalogSettings,
   input: { refs: readonly string[], targetFolder: string },
   children: Set<ChildProcess>,
-): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 502, error: string }> {
+): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 409 | 502, error: string }> {
   if (!Array.isArray(input.refs) || input.refs.length === 0) {
     return { status: 400, error: 'refs are required' }
   }
@@ -873,6 +888,29 @@ export async function movePapersToFolder(
   const targetDirLexical = path.join(root, ...targetFolder.split('/'))
   if (!within(root, targetDirLexical, false)) {
     return { status: 400, error: 'invalid target folder' }
+  }
+  // Validate every destination before moving the first item.
+  const destinations = new Set<string>()
+  let parent = root
+  for (const segment of targetFolder.split('/')) {
+    parent = path.join(parent, segment)
+    const stat = await lstat(parent).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err
+      return null
+    })
+    if (stat && !stat.isDirectory()) return { status: 409, error: 'invalid target directory' }
+  }
+  for (const raw of input.refs) {
+    const ref = typeof raw === 'string' ? raw.trim().replaceAll('\\', '/') : ''
+    if (!ref || ref.split('/').some(s => !s || s === '.' || s === '..') || ref.includes('..')) {
+      return { status: 400, error: 'invalid paper ref' }
+    }
+    const dest = targetFolder + '/' + path.posix.basename(ref)
+    const key = dest.normalize('NFC').toLowerCase()
+    if (destinations.has(key) || (ref !== dest && await lstat(path.join(root, dest)).then(() => true, err => err.code !== 'ENOENT'))) {
+      return { status: 409, error: 'Destination already exists: ' + dest }
+    }
+    destinations.add(key)
   }
   await mkdir(targetDirLexical, { recursive: true })
 
@@ -899,7 +937,8 @@ export async function movePapersToFolder(
     }
     const res = await call(['file', 'move', ref, destination], 'agentero file move')
     if (!res.ok) {
-      return { status: 502, error: res.failure.message }
+      invalidatePaperDetailCache()
+      return { status: 502, error: JSON.stringify({ failed: ref, moved, message: res.failure.message }) }
     }
     moved.push({ from: ref, to: destination })
   }
@@ -1035,9 +1074,10 @@ function relationItemFromCli(
   const rec = recordOf(raw)
   if (rec === undefined) return null
   const title = textOf(rec.title)
-  const doi = textOf(rec.doi ?? rec.DOI)
-  const arxivId = textOf(rec.arxivId ?? rec.arxiv_id ?? rec.arxiv)
-  const rawVaultPath = textOf(rec.vaultPath ?? rec.vault_path ?? rec.path)
+  const identifier = textOf(rec.identifier)
+  const doi = textOf(rec.doi ?? rec.DOI) || (identifier.startsWith('10.') ? identifier : '')
+  const arxivId = textOf(rec.arxivId ?? rec.arxiv_id ?? rec.arxiv) || (doi ? '' : identifier)
+  const rawVaultPath = textOf(rec.paper ?? rec.vaultPath ?? rec.vault_path ?? rec.path)
   const authors = Array.isArray(rec.authors)
     ? rec.authors.map((a) => (typeof a === 'string' ? a.trim() : textOf(recordOf(a)?.name))).filter(Boolean)
     : typeof rec.authors === 'string' && rec.authors.trim() !== ''
@@ -1203,7 +1243,7 @@ export async function getPaperRelations(
 
   const bin = await resolveCliBin(settings.agenteroBin)
   const [cliRes, listed] = await Promise.all([
-    runCliJson(
+    pagedCommand(
       bin,
       ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', cleanRef, '--direction', direction, '--limit', '100'],
       LOCAL_MS,
@@ -1274,7 +1314,7 @@ export async function analyzePaperAssets(
   ref: string,
   refresh: boolean,
   children: Set<ChildProcess>,
-): Promise<{ status: 200, payload: { ok: true, assets: unknown } } | { status: 400 | 502, error: string }> {
+): Promise<{ status: 200, payload: { ok: true, assets: unknown, extractError?: string, analyzeError?: string } } | { status: 400 | 502, error: string }> {
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
 
@@ -1328,7 +1368,11 @@ export async function analyzePaperAssets(
   const extractRec = extracted.ok ? recordOf(extracted.data) : undefined
   const analyzeRec = analyzed.ok ? recordOf(analyzed.data) : undefined
   const assets = analyzeRec?.assets ?? extractRec?.assets ?? analyzeRec ?? extractRec ?? {}
-  return { status: 200, payload: { ok: true, assets } }
+  return { status: 200, payload: {
+    ok: true, assets,
+    ...(!extracted.ok && { extractError: extracted.failure.message }),
+    ...(!analyzed.ok && { analyzeError: analyzed.failure.message }),
+  } }
 }
 
 /** Download the missing assets of a paper already in the catalog. */

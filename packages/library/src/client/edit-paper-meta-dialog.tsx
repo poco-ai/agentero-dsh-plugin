@@ -84,6 +84,7 @@ export function EditPaperMetaDialog({
     setSaving(true)
     const patch: PaperUpdatePatch = {
       ref: paper.openId,
+      paperRevision: paper.paperRevision,
       ...(paper.revision !== '' ? { revision: paper.revision } : {}),
       title: draft.title.trim(),
       authors: parseAuthorsInput(draft.authors),
@@ -92,8 +93,8 @@ export function EditPaperMetaDialog({
       status: draft.status.trim(),
       doi: draft.doi.trim(),
       arxivId: draft.arxivId.trim(),
-      abstract: draft.abstract.trim(),
-      ...(customProperties.length > 0 ? { customProperties: draft.customProps } : {}),
+      ...(draft.abstract.trim() !== paper.abstract.trim() ? { abstract: draft.abstract.trim() } : {}),
+      ...(customProperties.length > 0 && JSON.stringify(draft.customProps) !== JSON.stringify(paper.customProperties) ? { customProperties: draft.customProps } : {}),
     }
     try {
       const ok = await onSave(patch)
@@ -231,6 +232,9 @@ export function EditPaperMetaDialog({
                   />
                 </label>
 
+                {Object.entries(paper?.desktopProperties ?? {}).map(([label, value]) => (
+                  <p key={label} className="text-xs text-muted-foreground">Desktop · {label} — {String(value)}</p>
+                ))}
                 {customProperties.length === 0 ? null : (
                   <div className='mt-1 flex flex-col gap-2 border-t border-border/60 pt-2.5'>
                     <span className='text-xs font-medium text-muted-foreground'>{t('customPropsSection')}</span>
