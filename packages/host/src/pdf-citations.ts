@@ -10,7 +10,7 @@ import {
   type CatalogSettings,
 } from './catalog.js'
 import { resolveCliBin } from './cli-install.js'
-import { runCliJson } from './cli-run.js'
+import { pagedCommand, runCliJson } from './cli-run.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { resolvePaperDirFromRef } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -50,6 +50,7 @@ export interface PaperRegionItem {
   section?: string
   page: number
   pageIndex: number
+  cite?: string
   bbox?: { x: number, y: number, w: number, h: number }
   score?: number
   title?: string
@@ -71,7 +72,9 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
       ? Math.trunc(rawPageIdx) + 1
       : 1
   const pageIndex = Math.max(0, page - 1)
-  const bboxRec = recordOf(rec.bbox ?? rec.rect ?? rec.locator)
+  const bboxRec = Array.isArray(rec.box)
+    ? { x: rec.box[0], y: rec.box[1], w: rec.box[2], h: rec.box[3] } as Record<string, unknown>
+    : recordOf(rec.bbox ?? rec.rect ?? rec.locator)
   const innerBbox = recordOf(bboxRec?.bbox) ?? bboxRec
   const bx = numberOf(innerBbox?.x)
   const by = numberOf(innerBbox?.y)
@@ -91,6 +94,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
     ...(section !== undefined ? { section } : {}),
     page,
     pageIndex,
+    ...(textOf(rec.cite) ? { cite: textOf(rec.cite) } : {}),
     ...(bbox !== undefined ? { bbox } : {}),
     ...(score !== undefined ? { score } : {}),
     ...(title !== undefined ? { title } : {}),
@@ -138,7 +142,7 @@ export async function getPaperRegions(
   if (options.page && /^\d+$/.test(options.page.trim())) args.push('--page', options.page.trim())
 
   const bin = await resolveCliBin(settings.agenteroBin)
-  const cliRes = await runCliJson(bin, args, CLI_TIMEOUT_MS, children, 'agentero paper regions')
+  const cliRes = await pagedCommand(bin, args, CLI_TIMEOUT_MS, children, 'agentero paper regions')
   if (cliRes.ok) {
     const data = recordOf(cliRes.data)
     const rawItems = Array.isArray(data?.items) ? data.items : []
@@ -398,25 +402,26 @@ export async function getPaperReferences(
 
   // 3. CLI `agentero read <ref> --part body` (extracts via PDFium if PAPER.md absent)
   const bin = await resolveCliBin(settings.agenteroBin)
-  const readRes = await runCliJson(
-    bin,
-    ['--vault', settings.vault, '--json', '--no-input', 'read', cleanRef, '--part', 'body', '--max-chars', '60000'],
-    CLI_TIMEOUT_MS,
-    children,
-    'agentero read',
-  )
-  if (readRes.ok) {
-    const bodyText = textOf(recordOf(readRes.data)?.text)
-    if (bodyText !== '') {
-      const parsed = parseBibliographyFromText(bodyText, matchVault)
-      if (parsed.length > 0) {
-        return { status: 200, payload: { items: parsed, paperPath } }
-      }
-    }
+  let body = ''
+  const seen = new Set<string>()
+  let cursor = ''
+  for (let page = 0; page < 6; page++) {
+    const args = ['--vault', settings.vault, '--json', '--no-input', 'read', cleanRef, '--part', 'body', '--max-chars', '20000']
+    if (cursor) args.push('--cursor', cursor)
+    const read = await runCliJson(bin, args, CLI_TIMEOUT_MS, children, 'agentero read')
+    if (!read.ok) break
+    const part = recordOf(read.data)
+    if (typeof part?.text !== 'string') break
+    body += part.text
+    cursor = textOf(part.next_cursor)
+    if (!cursor || seen.has(cursor)) break
+    seen.add(cursor)
   }
+  const parsed = parseBibliographyFromText(body, matchVault)
+  if (parsed.length) return { status: 200, payload: { items: parsed, paperPath } }
 
   // 4. CLI `agentero paper relations <ref> --direction references`
-  const relRes = await runCliJson(
+  const relRes = await pagedCommand(
     bin,
     ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', cleanRef, '--direction', 'references', '--limit', '200'],
     CLI_TIMEOUT_MS,
@@ -430,7 +435,7 @@ export async function getPaperReferences(
       const rec = recordOf(rawItem)
       if (rec === undefined) return
       const title = textOf(rec.title)
-      const doi = textOf(rec.doi) || undefined
+      const doi = textOf(rec.doi) || (textOf(rec.identifier).startsWith("10.") ? textOf(rec.identifier) : undefined)
       const arxivId = textOf(rec.arxivId ?? rec.arxiv_id ?? rec.arxiv) || undefined
       const authors = Array.isArray(rec.authors)
         ? rec.authors.filter((a): a is string => typeof a === 'string' && a.trim() !== '').map(a => a.trim())
@@ -438,7 +443,7 @@ export async function getPaperReferences(
       const year = textOf(rec.year) || (/^\d{4}/.exec(textOf(rec.date))?.[0] ?? undefined)
       const venue = textOf(rec.venue ?? rec.publication) || undefined
       const citationCount = numberOf(rec.citationCount ?? rec.citation_count)
-      const vaultPath = matchVault({ doi, arxivId, title, path: textOf(rec.vaultPath ?? rec.path) })
+      const vaultPath = matchVault({ doi, arxivId, title, path: textOf(rec.paper ?? rec.vaultPath ?? rec.path) })
       if (title === '' && doi === undefined && arxivId === undefined) return
       const num = idx + 1
       items.push({
@@ -478,7 +483,8 @@ export interface CitationCheckInputItem {
 
 export interface CitationCheckResultItem {
   id: string
-  status: 'verified' | 'suspect' | 'not_found'
+  status: 'verified' | 'suspect' | 'not_found' | 'offline' | 'unavailable'
+  checkedAt?: number
   matchedTitle?: string
   authors?: string[]
   year?: string
@@ -755,6 +761,7 @@ export async function checkPaperCitations(
   items: readonly CitationCheckInputItem[],
   children: Set<ChildProcess>,
   fetchImpl: typeof fetch = fetch,
+  online = false,
 ): Promise<{ results: CitationCheckResultItem[] }> {
   if (items.length === 0) return { results: [] }
   const listed = await listEnrichedPapers(settings, children)
@@ -780,7 +787,9 @@ export async function checkPaperCitations(
 
     try {
       const cached = recordOf(JSON.parse(await readFile(cacheFile, 'utf8')))
-      if (cached !== undefined && typeof cached.status === 'string') {
+      if (cached !== undefined && ['verified', 'suspect', 'not_found'].includes(String(cached.status))
+          && typeof cached.checkedAt === 'number' && cached.checkedAt <= Date.now()
+          && Date.now() - cached.checkedAt < 7 * 86400_000) {
         const vp = matchVault({
           doi: textOf(cached.doi),
           arxivId: textOf(cached.arxivId),
@@ -797,6 +806,7 @@ export async function checkPaperCitations(
       // Cache miss
     }
 
+    if (!online) return { id: item.id, status: 'offline', inVault: false }
     let networkReached = false
     let bestCand: ExternalCandidate | null = null
     try {
@@ -824,11 +834,13 @@ export async function checkPaperCitations(
       }
     }
 
+    if (!networkReached) return { id: item.id, status: 'unavailable', inVault: false }
     const result: CitationCheckResultItem = bestCand !== null
       ? evaluateCandidate(item, bestCand, matchVault)
       : { id: item.id, status: 'not_found', inVault: false }
 
-    if (networkReached && settings.vault.trim() !== '') {
+    result.checkedAt = Date.now()
+    if (settings.vault.trim() !== '') {
       try {
         await mkdir(cacheDir, { recursive: true })
         await writeFile(cacheFile, `${JSON.stringify(result, null, 2)}\n`, 'utf8')

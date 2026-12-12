@@ -1,4 +1,4 @@
-export type CitationVerdictStatus = 'verified' | 'suspect' | 'not_found'
+export type CitationVerdictStatus = 'offline' | 'unavailable' | 'verified' | 'suspect' | 'not_found'
 
 export interface PdfReferenceItem {
   id: string
@@ -175,6 +175,7 @@ function normalizeVerdictStatus(raw: unknown): CitationVerdictStatus {
   const text = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
   if (text === 'verified' || text === 'ok' || text === 'valid' || text === 'matched') return 'verified'
   if (text === 'suspect' || text === 'minor' || text === 'mismatch' || text === 'warning') return 'suspect'
+  if (text === 'offline' || text === 'unavailable') return text
   return 'not_found'
 }
 

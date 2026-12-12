@@ -34,6 +34,8 @@ export function AnnotationsPanel({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftComment, setDraftComment] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [undo, setUndo] = useState<{ id: string, before: string, after: string }>()
+  const [editError, setEditError] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const filtered = useMemo(() => {
@@ -58,8 +60,14 @@ export function AnnotationsPanel({
   const commitEdit = async (id: string): Promise<void> => {
     setBusyId(id)
     try {
-      await onUpdateMark(id, { comment: draftComment.trim() })
+      const before = marks.find(m => m.id === id)?.note
+      const after = draftComment.trim()
+      await onUpdateMark(id, { comment: after })
+      if (before !== undefined) setUndo({ id, before, after })
+      setEditError('')
       setEditingId(null)
+    } catch (err) {
+      setEditError(String(err))
     } finally {
       setBusyId(null)
     }
@@ -87,6 +95,14 @@ export function AnnotationsPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {editError && <p role="alert">{editError}</p>}
+      {undo && marks.some(mark => mark.id === undo.id && mark.note === undo.after) &&
+        <button type="button" disabled={busyId !== null} onClick={() => {
+          setBusyId(undo.id)
+          void onUpdateMark(undo.id, { comment: undo.before })
+            .then(() => { setUndo(undefined); setEditError('') })
+            .catch(err => setEditError(String(err))).finally(() => setBusyId(null))
+        }}>{t('undoAnnotation')}</button>}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/70 p-2">
         <div className="flex items-center gap-0.5">
           {kindTabs.map(tab => (

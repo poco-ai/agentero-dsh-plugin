@@ -411,6 +411,26 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
   // Anchor annotation/figure/wikilink jumps to the target rect, recording Jump-Back origin when requested.
   const jump = props.jump
   const scrollProvides = scroll.provides
+  const positionKey = 'agentero:reading:' + docId
+  const restored = useRef('')
+  useEffect(() => {
+    if (!total || !scrollProvides || !zoomProvides || restored.current === positionKey) return
+    restored.current = positionKey
+    if (jump || !source) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(positionKey) ?? 'null')
+      if (!Number.isInteger(saved?.page) || saved.page < 1 || saved.page > total) return
+      if (saved.zoom >= 0.25 && saved.zoom <= 5) zoomProvides.requestZoom(saved.zoom)
+      scrollProvides.scrollToPage({ pageNumber: saved.page })
+    } catch { /* Storage may be disabled. */ }
+  }, [positionKey, total, scrollProvides, zoomProvides, source, jump])
+  useEffect(() => {
+    if (!source || !page || !total || restored.current !== positionKey) return
+    const timer = setTimeout(() => {
+      try { localStorage.setItem(positionKey, JSON.stringify({ page, zoom: zoomLevel })) } catch { /* optional */ }
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [positionKey, page, total, zoomLevel, source, scrollProvides, zoomProvides])
   useEffect(() => {
     if (jump === undefined) return
     if (jump.recordBack) {

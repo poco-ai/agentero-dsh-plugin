@@ -604,7 +604,15 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
       headers: { 'x-agentero-workspace': encodeURIComponent(wsB) },
     })
     assert.equal(vaultBRes.status, 200)
-    const vaultB = await vaultBRes.json()
+    assert.equal((await vaultBRes.json()).source, 'none')
+    await assert.rejects(stat(path.join(wsB, '.agentero')), { code: 'ENOENT' })
+    await mkdir(path.join(wsB, '.agentero'))
+    await mkdir(path.join(wsB, 'papers'))
+    await mkdir(path.join(wsB, 'notes'))
+    await writeFile(path.join(wsB, '.agentero', 'catalog.sqlite'), '')
+    const vaultB = await (await fetch(`${base}/agentero/api/vault`, {
+      headers: { 'x-agentero-workspace': encodeURIComponent(wsB) },
+    })).json()
     assert.equal(vaultB.source, 'workspace')
     assert.equal(vaultB.name, 'workspace-b')
     assert.notEqual(vaultA.scope, vaultB.scope)
@@ -809,6 +817,12 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     assert.equal(refsJson.items[1].vaultPath, 'papers/cat-paper')
 
     // Citation check (verifies local vault match + OpenAlex mock)
+    let networkCalls = 0
+    const offline = await checkPaperCitations({ vault: wsA, agenteroBin: cliPath },
+      [{ id: 'offline', raw: 'Unknown unpublished reference' }], new Set(),
+      async () => { networkCalls++; throw new Error('offline') })
+    assert.equal(networkCalls, 0)
+    assert.equal(offline.results[0].status, 'offline')
     const citationDirect = await checkPaperCitations(
       { vault: wsA, agenteroBin: cliPath },
       [
@@ -824,6 +838,7 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
         authorships: [{ author: { display_name: 'Ashish Vaswani' } }],
         primary_location: { source: { display_name: 'NeurIPS' } },
       }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      true,
     )
     assert.equal(citationDirect.results[0].status, 'verified')
     assert.equal(citationDirect.results[0].inVault, true)
@@ -891,18 +906,20 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     assert.equal(resolvedImage.path, uploadedAsset.path)
 
     // 6. Expanded Model Tools (`agentero_search`, `agentero_read_paper`, `agentero_paper_annotations`)
-    // Notice `liveConfig.vault === ''`, so tools auto-resolve Workspace A via `sessionController.list`!
+    // An unrelated active session cannot implicitly supply a tool's target.
+    const execution = { agent: { session: { header: { cwd: wsA } } } }
+    await assert.rejects(registeredTools.get('agentero_search').execute({ query: 'hydrogenation' }))
     assert.ok(registeredTools.has('agentero_search'))
     assert.ok(registeredTools.has('agentero_read_paper'))
     assert.ok(registeredTools.has('agentero_paper_annotations'))
 
-    const searchToolOut = await registeredTools.get('agentero_search').execute({ query: 'hydrogenation' })
+    const searchToolOut = await registeredTools.get('agentero_search').execute({ query: 'hydrogenation' }, execution)
     assert.equal(searchToolOut.items[0].source, 'papers/cat-paper')
 
-    const readToolOut = await registeredTools.get('agentero_read_paper').execute({ source: 'papers/cat-paper', page: '2' })
+    const readToolOut = await registeredTools.get('agentero_read_paper').execute({ source: 'papers/cat-paper', page: '2' }, execution)
     assert.match(readToolOut.text, /papers\/cat-paper/)
 
-    const annToolOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper' })
+    const annToolOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper' }, execution)
     assert.equal(annToolOut.count, 1)
     assert.equal(annToolOut.annotations[0].id, addedMark.id)
   } finally {
