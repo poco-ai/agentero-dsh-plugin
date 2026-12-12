@@ -7,12 +7,13 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createElement, type ReactNode } from 'react'
 import { LibraryPanel } from './papers-library'
 import { LibraryFeedback, type LibraryNotice } from './library-feedback'
+import { en, zh } from './locale'
 import {
-  bibText,
   discoverItems,
   errorText,
   postJson,
   readJson,
+  requestExport,
   setPaperRead,
   type LibraryFace,
   type VaultInfo,
@@ -25,98 +26,6 @@ const TAB_ID = 'agentero-dsh-library'
 const TAB_KIND = 'agentero.library'
 
 const NS = 'agentero.library'
-
-const zh = {
-  title: '文献',
-  guideDescription: '打开这个会话的文献库',
-  filter: '按标题或作者筛选',
-  readFilter: '阅读状态',
-  allPapers: '全部',
-  unreadOnly: '未读',
-  read: '已读',
-  unread: '未读',
-  readUnknown: '阅读状态未知',
-  markRead: '标记已读',
-  markUnread: '标记未读',
-  colTitle: '标题',
-  colAuthors: '作者',
-  colYear: '年份',
-  colTags: '标签',
-  loading: '加载中…',
-  empty: '没有文献',
-  noMatches: '没有匹配的文献',
-  pdfDisabled: 'PDF 插件未启用',
-  vaultMissing: '尚未配置 Vault',
-  invalid: '无法读取文献列表',
-  loadFailed: '无法加载文献',
-  importPlaceholder: 'arXiv / DOI / URL',
-  importAction: '导入',
-  discoverPlaceholder: '关键词',
-  discoverAction: '发现',
-  exportBib: '导出 BibTeX',
-  importBib: '导入 BibTeX',
-  deletePaper: '删除',
-  download: '下载',
-  addTag: '标签',
-  removeTag: '移除标签',
-  confirmDelete: '移到回收站？',
-  actionFailed: '操作失败',
-  moreActions: '更多操作',
-  refresh: '刷新',
-  openPaper: '打开论文',
-  editTags: '编辑标签',
-  paperCount: '{count} 篇文献',
-  filteredCount: '{count} / {total} 篇文献',
-  clearResults: '关闭发现结果',
-  invalidVault: '请选择已有的 Agentero 知识库根目录。',
-  pickerUnavailable: '目录选择器不可用，请输入知识库路径。',
-}
-
-const en = {
-  title: 'Library',
-  guideDescription: 'Open the library for this session',
-  filter: 'Filter by title or authors',
-  readFilter: 'Reading status',
-  allPapers: 'All',
-  unreadOnly: 'Unread',
-  read: 'Read',
-  unread: 'Unread',
-  readUnknown: 'Reading status unknown',
-  markRead: 'Mark as read',
-  markUnread: 'Mark as unread',
-  colTitle: 'Title',
-  colAuthors: 'Authors',
-  colYear: 'Year',
-  colTags: 'Tags',
-  loading: 'Loading…',
-  empty: 'No papers',
-  noMatches: 'No matching papers',
-  pdfDisabled: 'PDF plugin is not enabled',
-  vaultMissing: 'Vault is not configured',
-  invalid: 'Could not read the paper list',
-  loadFailed: 'Could not load papers',
-  importPlaceholder: 'arXiv / DOI / URL',
-  importAction: 'Import',
-  discoverPlaceholder: 'Keyword',
-  discoverAction: 'Discover',
-  exportBib: 'Export BibTeX',
-  importBib: 'Import BibTeX',
-  deletePaper: 'Delete',
-  download: 'Download',
-  addTag: 'Tag',
-  removeTag: 'Remove tag',
-  confirmDelete: 'Move to the recycle bin?',
-  actionFailed: 'Action failed',
-  moreActions: 'More actions',
-  refresh: 'Refresh',
-  openPaper: 'Open paper',
-  editTags: 'Edit tags',
-  paperCount: '{count} papers',
-  filteredCount: '{count} of {total} papers',
-  clearResults: 'Close discovery results',
-  invalidVault: 'Choose the root directory of an existing Agentero knowledge base.',
-  pickerUnavailable: 'The directory picker is unavailable. Enter the knowledge base path instead.',
-}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -143,6 +52,26 @@ function LibraryArtwork({ size = 36, className }: { size?: number | undefined, c
   },
   createElement('rect', { x: 8, y: 7, width: 20, height: 22, rx: 2, stroke: '#8AB4F8', strokeWidth: 2 }),
   createElement('path', { d: 'M13 14h10M13 19h10M13 24h6', stroke: '#8AB4F8', strokeWidth: 2, strokeLinecap: 'round' }))
+}
+
+/** Clipboard API first; the textarea fallback covers insecure origins and older WebViews. */
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return
+  } catch {
+    // Fall through to the selection-based copy.
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  const ok = document.execCommand('copy')
+  area.remove()
+  if (!ok) throw new Error('')
 }
 
 /** Browser plugin name. */
@@ -177,8 +106,13 @@ export function apply(ctx: Context): void {
     name: 'shell.overlay', id: 'agentero-library.feedback',
     inject: () => ({ hooks: { notice }, dismiss: () => { notice.set(null) } }),
   }, LibraryFeedback))
-  const face: LibraryFace = {
+  const opener = (): AgenteroLike | undefined => {
+    const service = ctx.get('agentero') as AgenteroLike | undefined
+    return service === undefined || typeof service.open !== 'function' ? undefined : service
+  }
+  const face: Omit<LibraryFace, 'addToChat'> = {
     notifyError(message) { notice.set({ text: message, sequence: ++sequence }) },
+    notify(message) { notice.set({ text: message, sequence: ++sequence }) },
     loadVault() { return agentero().getVault() },
     async loadPapers() {
       const response = await request('/agentero/api/papers', { cache: 'no-store' })
@@ -187,24 +121,15 @@ export function apply(ctx: Context): void {
       if (body === undefined) throw new Error('invalid papers response')
       return body
     },
-    openPaper(id) {
-      const agentero = ctx.get('agentero') as AgenteroLike | undefined
-      if (agentero === undefined || typeof agentero.open !== 'function') return false
-      return agentero.open('paper', id)
-    },
+    openPaper(id) { return opener()?.open('paper', id) ?? false },
+    openNote(path) { return opener()?.open('note', path) ?? false },
     async importId(text) {
       await post('/agentero/api/import', { text })
     },
     async importBib(text) {
       await post('/agentero/api/import/bib', { text })
     },
-    async exportBib() {
-      const response = await request('/agentero/api/export/bib', { cache: 'no-store' })
-      const body = await readJson(response)
-      if (!response.ok) throw new Error(errorText(body) ?? t('actionFailed'))
-      if (body === undefined) throw new Error(t('actionFailed'))
-      return bibText(body)
-    },
+    exportPapers(input) { return requestExport(input, request) },
     async discover(keyword) {
       return discoverItems(await post('/agentero/api/discover', { keyword }))
     },
@@ -221,6 +146,7 @@ export function apply(ctx: Context): void {
     async download(ref) {
       await post('/agentero/api/papers/download', { ref })
     },
+    copyText,
   }
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
@@ -238,6 +164,13 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,
     locale: NS,
-    inject: () => face,
+    // Chat context is bound to the session that owns this tab.
+    inject: (sessionId): LibraryFace => ({
+      ...face,
+      async addToChat(text) {
+        if (sessionId === undefined || String(sessionId) === '') throw new Error(t('noSession'))
+        await post('/agentero/api/context', { sessionId: String(sessionId), text })
+      },
+    }),
   }, LibraryPanel)))
 }
