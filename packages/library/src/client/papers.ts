@@ -124,6 +124,8 @@ export interface LibraryFace {
   /** Queue text as context on this tab's session without sending a turn. */
   addToChat(text: string): Promise<void>
   copyText(text: string): Promise<void>
+  /** Fetch a rendered PNG cover thumbnail for a paper's main PDF, or null if unavailable. */
+  loadThumbnail?(ref: string, signal?: AbortSignal): Promise<Blob | null>
   /** Current session's workspace directory (`cwd`), if available. */
   getWorkspace?(): string
   /** Subscribe to changes in the owning session's workspace directory (`cwd`). */
@@ -841,6 +843,32 @@ export function buildRenamedFolderPath(currentPath: string, newName: string): st
   const slash = normalized.lastIndexOf('/')
   const parent = slash <= 0 ? 'papers' : normalized.slice(0, slash)
   return `${parent}/${newName.trim()}`
+}
+
+/** True when `paper` sits directly inside `currentFolder` (`null` means `papers` root). */
+export function paperIsInFolder(paper: PaperRow, currentFolder: string | null): boolean {
+  const scope = currentFolder === null || normalizeFolder(currentFolder) === ''
+    ? 'papers'
+    : normalizeFolder(currentFolder)
+  return paper.folder.toLowerCase() === scope.toLowerCase()
+}
+
+/** Up to `limit` papers with PDFs under `folderPath` (recursive), newest added first, for folder card previews. */
+export function folderPreviewPapers(
+  papers: readonly PaperRow[],
+  folderPath: string,
+  limit = 3,
+): PaperRow[] {
+  const scope = normalizeFolder(folderPath).toLowerCase()
+  const prefix = `${scope}/`
+  const matches: PaperRow[] = []
+  for (const paper of papers) {
+    if (paper.openId === '' || paper.hasPdf === false) continue
+    const own = paper.folder.toLowerCase()
+    if (own === scope || own.startsWith(prefix)) matches.push(paper)
+  }
+  matches.sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
+  return matches.slice(0, limit)
 }
 
 /** Direct child folders of `currentFolder` (`null` means direct children of `papers`). */

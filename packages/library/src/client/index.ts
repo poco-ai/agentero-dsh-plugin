@@ -193,6 +193,12 @@ export function apply(ctx: Context): void {
         if (body === undefined) throw new Error('invalid papers response')
         return body
       },
+      async loadThumbnail(ref, signal) {
+        const params = new URLSearchParams({ ref })
+        const response = await request(`/agentero/api/pdf/thumbnail?${params.toString()}`, { signal })
+        if (!response.ok) return null
+        return response.blob()
+      },
       openPaper(id) { return opener()?.open('paper', id) ?? false },
       openNote(path) { return opener()?.open('note', path) ?? false },
       async importId(text) {

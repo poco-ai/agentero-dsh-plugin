@@ -8,8 +8,8 @@ import {
   FolderPlus,
   HardDrive,
   LayoutGrid,
-  LayoutList,
   Pencil,
+  Table2,
   Tags,
   Trash2,
   X,
@@ -333,7 +333,7 @@ export function LibraryFilters({
               viewMode === 'table' && 'bg-background text-foreground shadow-sm',
             )}
           >
-            <LayoutList className='size-3.5' aria-hidden />
+            <Table2 className='size-3.5' aria-hidden />
           </button>
           <button
             type='button'
