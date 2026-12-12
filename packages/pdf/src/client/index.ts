@@ -9,6 +9,7 @@ import { en, zh } from './locale'
 import { pdfChatActions } from './chat-actions'
 import { normalizeHighlightColor } from './palette'
 import { PdfPanel, PdfTitle, type PaintMark, type PdfInjected } from './pdf-panel'
+import { parsePdfVariants, parseTranslateConfig } from './translate-config'
 import { isAbsolutePath, joinPath, lastSegment, paperAddress, parseFileResource, parsePaperAddress, resourceName, vaultRelative } from './resource-path'
 
 /** Right-sidebar tab identity. The body registers under this key. */
@@ -170,8 +171,9 @@ export function apply(ctx: Context): void {
 
   const face: Omit<PdfInjected, 'ask' | 'notesAvailable'> = {
     resolveAddress: address => vaultRefOf(address) ?? '',
-    async loadPdf(ref) {
-      const response = await request(`/agentero/api/pdf?ref=${encodeURIComponent(ref)}`, { cache: 'no-store' })
+    async loadPdf(ref, variant) {
+      const query = new URLSearchParams({ ref, ...(variant === undefined ? {} : { variant }) })
+      const response = await request(`/agentero/api/pdf?${query.toString()}`, { cache: 'no-store' })
       if (!response.ok) {
         const body = await parseBody(response)
         throw new Error(errorText(body) ?? '')
@@ -230,11 +232,12 @@ export function apply(ctx: Context): void {
       if (typeof text !== 'string') return undefined
       try { return JSON.parse(text) as unknown } catch { return undefined }
     },
-    async translate(text, signal) {
+    async translate(text, signal, options) {
       const response = await request('/agentero/api/translate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, to: 'zh-CN' }),
+        // Without a target the host uses its configured language.
+        body: JSON.stringify(options?.to === undefined ? { text } : { text, to: options.to }),
         signal,
         cache: 'no-store',
       })
@@ -244,6 +247,31 @@ export function apply(ctx: Context): void {
       const translated = data?.text
       if (typeof translated !== 'string' || translated.trim() === '') throw new Error('')
       return translated
+    },
+    async loadTranslateConfig() {
+      const response = await request('/agentero/api/translate/config', { cache: 'no-store' })
+      const parsed = await parseBody(response)
+      if (!response.ok) throw new Error(errorText(parsed) ?? '')
+      return parseTranslateConfig(parsed)
+    },
+    async saveTranslateConfig(patch) {
+      const response = await request('/agentero/api/translate/config', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+        cache: 'no-store',
+      })
+      const parsed = await parseBody(response)
+      if (!response.ok) throw new Error(errorText(parsed) ?? '')
+      return parseTranslateConfig(parsed)
+    },
+    async loadVariants(ref) {
+      const response = await request(`/agentero/api/pdf/variants?ref=${encodeURIComponent(ref)}`, { cache: 'no-store' })
+      // Hosts before the variants route answer 404: no sidecars to offer.
+      if (response.status === 404) return []
+      const parsed = await parseBody(response)
+      if (!response.ok) throw new Error(errorText(parsed) ?? '')
+      return parsePdfVariants(parsed)
     },
   }
 

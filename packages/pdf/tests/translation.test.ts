@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import './reflow-upstream.test'
+// scripts/test-translation.mjs bundles only this entry; pull in the view-mode / run-store suite.
+import './pdf-modes.test'
 import { regionsFromRuns } from '../src/client/translation/regions'
 import { layoutReflowDocument } from '../src/client/translation/layout'
 import { paragraphFromCharacters } from '../src/client/translation/extract'

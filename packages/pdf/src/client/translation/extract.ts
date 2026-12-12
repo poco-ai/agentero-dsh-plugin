@@ -7,6 +7,7 @@ import type {
 } from "@embedpdf/models";
 const LAYOUT_SIDEBAR_MIN_SCORE = 0.5;
 import { groupReadingLines } from "./reading-order";
+import { preservedLayoutRegions } from "./translation-exclusions";
 import type {
 	LayoutTranslateItem,
 	PdfLayoutRegion,
@@ -14,6 +15,7 @@ import type {
 import {
 	characterCoverage,
 	fallbackCharacterGroups,
+	needsNonPaintingRaster,
 	nonPaintingCharacters,
 	rotatedCharacterIndexes,
 } from "./coverage";
@@ -25,6 +27,7 @@ import {
 	type Formula,
 	formulaToken,
 	type Paragraph,
+	REFLOW_IR_SCHEMA_VERSION,
 	type ReflowDocument,
 	unionBoxes,
 } from "./types";
@@ -71,7 +74,7 @@ function dominantStyle(chars: Character[]): CharacterStyle {
 	);
 }
 const mathFont =
-	/(?:CMSY|CMEX|CMMI|MSAM|MSBM|Math|Symbol|STIX.*(?:Math|Symbols))/i;
+	/(?:CMSY|CMEX|CMMI|MSAM|MSBM|Math|Symbol|STIX.*(?:Math|Symbols)|tx(?:sys|sy|mi|ex)\w*)/i;
 const mathSymbol = /[\p{Sm}\u0370-\u03ff\u1d00-\u1d7f\u2070-\u209f]/u;
 
 /** Detect visual formula islands, including adjacent scripts and punctuation. */
@@ -97,6 +100,9 @@ export function paragraphFromCharacters(
 		y: c.box.y,
 		width: c.box.w,
 		height: c.box.h,
+		// Some PDFs embed a /FontBBox several em tall; the em size keeps
+		// adjacent lines apart when the glyph box is padded.
+		size: c.style.size,
 	}));
 	if (anchors.length)
 		for (const c of chars.filter((c) => !anchors.includes(c))) {
@@ -213,14 +219,15 @@ export function paragraphFromCharacters(
 	let baseline = box.y + style.size;
 	const flush = () => {
 		if (!island.length) return;
+		const glyphs = island.map((c) => c.visualBox);
 		const f: Formula = {
 			id: String(formulas.length),
 			text: island.map((c) => c.text).join(""),
-			box: unionBoxes(island.map((c) => c.visualBox)),
+			box: unionBoxes(glyphs),
 			characterIndexes: island.map((c) => c.index),
-			baselineOffset:
-				Math.max(...island.map((c) => c.visualBox.y + c.visualBox.h)) -
-				baseline,
+			// The snippet is drawn as an image. Its bottom must include tall
+			// delimiters/radicals that descend below the formula baseline.
+			baselineOffset: Math.max(...glyphs.map((b) => b.y + b.h)) - baseline,
 		};
 		formulas.push(f);
 		for (const c of island) membership.set(c.index, f);
@@ -335,6 +342,7 @@ export async function extractReflowDocument(
 	signal?: AbortSignal,
 ): Promise<ReflowDocument> {
 	const pages: ReflowDocument["pages"] = [];
+	const sourcePreservedIds = preservedLayoutRegions(regions);
 	for (const page of doc.pages) {
 		const selected = items.filter((i) => i.pageIndex === page.index);
 		if (!selected.length) continue;
@@ -371,6 +379,29 @@ export async function extractReflowDocument(
 					| undefined,
 				value = text[index] ?? "";
 			if (!value || /[\r\n]/.test(value)) continue;
+			// Whitespace can be drawn in a different font (some publishers emit
+			// spaces in a fallback face), so its own glyph box has different
+			// metrics and would form a separate "line". Inherit the previous
+			// glyph so the space stays with the text it separates.
+			if (!value.trim() && characters.length) {
+				const previous = characters[characters.length - 1];
+				characters.push({
+					index,
+					text: value,
+					box: {
+						...previous.box,
+						x: previous.box.x + previous.box.w,
+						w: 0,
+					},
+					visualBox: {
+						...previous.visualBox,
+						x: previous.visualBox.x + previous.visualBox.w,
+						w: 0,
+					},
+					style: previous.style,
+				});
+				continue;
+			}
 			if (g)
 				characters.push({
 					index,
@@ -389,25 +420,10 @@ export async function extractReflowDocument(
 					textMatrix: g.textMatrix,
 					textObjectId: g.textObjectId,
 				});
-			else if (value === " " && characters.length) {
-				const previous = characters[characters.length - 1];
-				const box = {
-					...previous.box,
-					x: previous.box.x + previous.box.w,
-					w: 0,
-				};
-				characters.push({
-					index,
-					text: value,
-					box,
-					visualBox: box,
-					style: previous.style,
-				});
-			}
 		}
-		const raster = await engine
-			.renderPageRaw(doc, page, { scaleFactor: 2 })
-			.toPromise();
+		const raster = needsNonPaintingRaster(characters)
+			? await engine.renderPageRaw(doc, page, { scaleFactor: 2 }).toPromise()
+			: null;
 		const hidden = nonPaintingCharacters(
 			characters,
 			raster,
@@ -432,6 +448,16 @@ export async function extractReflowDocument(
 		const pageRegions = regions.filter(
 			(r) => r.pageIndex === page.index && r.score >= LAYOUT_SIDEBAR_MIN_SCORE,
 		);
+		const sourcePreservedRegions = regions.filter(
+			(r) => r.pageIndex === page.index && sourcePreservedIds.has(r.id),
+		);
+		const sourcePreservedCharacters = new Set(
+			characters
+				.filter((c) =>
+					sourcePreservedRegions.some((r) => centerInside(c.visualBox, r.rect)),
+				)
+				.map((c) => c.index),
+		);
 		const formulaBoxes = pageRegions
 			.filter((r) => r.kind === "formula")
 			.map((r) => r.rect);
@@ -449,6 +475,7 @@ export async function extractReflowDocument(
 					(c) =>
 						!hidden.has(c.index) &&
 						!clipped.has(c.index) &&
+						!sourcePreservedCharacters.has(c.index) &&
 						!claimed.has(c.index) &&
 						centerInside(c.visualBox, box),
 				);
@@ -510,8 +537,9 @@ export async function extractReflowDocument(
 		const rotated = rotatedCharacterIndexes(characters);
 		for (const c of characters) {
 			if (
-				c.textObjectId !== undefined &&
-				conflictingHeadingObjects.has(c.textObjectId)
+				sourcePreservedCharacters.has(c.index) ||
+				(c.textObjectId !== undefined &&
+					conflictingHeadingObjects.has(c.textObjectId))
 			)
 				preserved.set(c.index, "excluded");
 			else if (clipped.has(c.index)) preserved.set(c.index, "clipped");
@@ -540,6 +568,7 @@ export async function extractReflowDocument(
 				(c) =>
 					!hidden.has(c.index) &&
 					!clipped.has(c.index) &&
+					!sourcePreservedCharacters.has(c.index) &&
 					!claimed.has(c.index) &&
 					centerInside(c.visualBox, table.rect),
 			);
@@ -566,6 +595,7 @@ export async function extractReflowDocument(
 				y: c.box.y,
 				width: c.box.w,
 				height: c.box.h,
+				size: c.style.size,
 			}));
 			for (const row of rows) {
 				const ordered = row.items.sort((a, b) => a.box.x - b.box.x);
@@ -668,5 +698,5 @@ export async function extractReflowDocument(
 				.map((r) => r.rect),
 		});
 	}
-	return { version: 1, pages };
+	return { version: REFLOW_IR_SCHEMA_VERSION, pages };
 }

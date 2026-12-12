@@ -7,6 +7,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button } from './button'
 import { cn } from './cn'
 import { PDF_CHROME_CHIP } from './pdf-chrome-surface'
+import { scrollToPdfPoint } from './scroll-point'
 import {
   Tooltip,
   TooltipContent,
@@ -80,13 +81,21 @@ export function PdfFindLayer({
     (index: number): void => {
       const result = state.results[index]
       if (result === undefined) return
-      scroll.provides?.scrollToPage({
-        pageNumber: result.pageIndex + 1,
-        behavior: 'instant',
-      })
+      // Anchor to the match rect so it is visible on a zoomed-in page (motif dbd06afd4).
+      scrollToPdfPoint(scroll.provides, result.pageIndex, result.rects[0]?.origin)
     },
     [state.results, scroll.provides],
   )
+
+  // A fresh search activates its first match without a next/prev press; scroll
+  // to it too, or a match below the fold stays invisible on a zoomed-in page.
+  const prevActiveIndexRef = useRef(-1)
+  useEffect(() => {
+    const index = state.activeResultIndex
+    const prev = prevActiveIndexRef.current
+    prevActiveIndexRef.current = index
+    if (prev < 0 && index >= 0) scrollToResult(index)
+  }, [state.activeResultIndex, scrollToResult])
 
   const closeFind = useCallback((): void => {
     setOpen(false)

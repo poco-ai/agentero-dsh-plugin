@@ -14,11 +14,13 @@ import type {
   PdfLinkAnnoObject,
   PdfLinkTarget,
 } from '@embedpdf/models'
+import { useDocumentState } from '@embedpdf/core/react'
 import { useAnnotation } from '@embedpdf/plugin-annotation/react'
 import { useScroll } from '@embedpdf/plugin-scroll/react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { useMemo, type ReactNode } from 'react'
 import { linkTargetUrl } from './link-target'
+import { scrollToPdfPoint } from './scroll-point'
 
 type PdfT = PropsLocale<'agentero.pdf'>['t']
 
@@ -99,6 +101,7 @@ export function PdfLinkLayer({
 }): ReactNode {
   const { state } = useAnnotation(docId)
   const scroll = useScroll(docId)
+  const documentState = useDocumentState(docId)
 
   const links = useMemo(() => {
     return Object.values(state.byUid).flatMap(({ object }) => {
@@ -121,7 +124,7 @@ export function PdfLinkLayer({
             type="button"
             tabIndex={-1}
             aria-label={t('linkAria')}
-            className="absolute z-[2] cursor-pointer rounded-[2px] border-0 bg-transparent p-0 hover:bg-primary/10"
+            className="absolute z-[3] cursor-pointer rounded-[2px] border-0 bg-transparent p-0 hover:bg-primary/10"
             style={{
               left: `${(rect.origin.x / pageWidth) * 100}%`,
               top: `${(rect.origin.y / pageHeight) * 100}%`,
@@ -137,10 +140,16 @@ export function PdfLinkLayer({
               }
               const destination = getLinkDestination(link.target)
               if (destination === null) return
-              scroll.provides?.scrollToPage({
-                pageNumber: destination.pageIndex + 1,
-                behavior: 'instant',
-              })
+              // Land on the destination's anchor, not the page top, at any zoom
+              // (motif dbd06afd4). PDF y grows upward from the page bottom.
+              const height = documentState?.document?.pages[destination.pageIndex]?.size.height
+              scrollToPdfPoint(
+                scroll.provides,
+                destination.pageIndex,
+                height === undefined || !Number.isFinite(destination.pdfY) || destination.pdfY <= 0
+                  ? undefined
+                  : { x: destination.pdfX ?? 0, y: Math.max(0, height - destination.pdfY) },
+              )
             }}
           />
         )

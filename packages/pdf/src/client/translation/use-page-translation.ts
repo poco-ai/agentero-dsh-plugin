@@ -1,19 +1,42 @@
 import type { PdfDocumentObject, PdfEngine } from '@embedpdf/models'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { extractReflowDocument } from './extract'
-import { browserReflowFonts } from './fonts'
-import { layoutReflowDocument } from './layout'
-import { parseLayoutRegions, regionsFromRuns } from './regions'
-import { type ParagraphLayout, type ReflowPage } from './types'
+import { browserReflowFontResolver } from './fonts'
+import { layoutReflowDocument, type ReflowFontResolver } from './layout'
+import { parseLayoutRegions, regionsFromRuns, type PdfLayoutRegion } from './regions'
+import { listTranslatableLayoutRegions } from './translatable'
+import { validReflowTranslation, type Paragraph, type ReflowPage } from './types'
+import {
+  EMPTY_SNAPSHOT,
+  FAILURE_BREAKER,
+  nextPageIndex,
+  PARAGRAPH_CONCURRENCY,
+  runPool,
+  translationRun,
+  type TranslatedPage,
+  type TranslationRun,
+  type TranslationSnapshot,
+} from './run-store'
+
 import { translateParagraph } from './translate-paragraph'
 
-export interface TranslatedPage {
-  source: ReflowPage
-  layouts: ParagraphLayout[]
-  formulas: Map<string, string>
-  translations: Map<string, string>
-  error: string
-  done: boolean
+export { translationRun, type TranslatedPage, type TranslationRun, type TranslationSnapshot } from './run-store'
+
+type Translate = (text: string, signal?: AbortSignal) => Promise<string>
+
+function noopSubscribe(): () => void {
+  return () => {}
+}
+
+function emptySnapshot(): TranslationSnapshot {
+  return EMPTY_SNAPSHOT
+}
+
+/** Subscribe to one identity's pages and progress; an empty identity reads as idle. */
+export function useTranslationSnapshot(identity: string): TranslationSnapshot & { run: TranslationRun | undefined } {
+  const run = identity === '' ? undefined : translationRun(identity)
+  const snapshot = useSyncExternalStore(run?.subscribe ?? noopSubscribe, run?.getSnapshot ?? emptySnapshot)
+  return { ...snapshot, run }
 }
 
 /** Crop formula pixels once; formula layout uses original dimensions and baselines. */
@@ -38,103 +61,188 @@ async function formulaImages(engine: PdfEngine, document: PdfDocumentObject, sou
   return result
 }
 
-export function usePageTranslation(options: {
-  open: boolean
+function isAbort(cause: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || (cause instanceof Error && cause.name === 'AbortError')
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+function emptyPage(pageIndex: number): TranslatedPage {
+  return {
+    source: { index: pageIndex, width: 1, height: 1, paragraphs: [], obstacles: [] },
+    layouts: [],
+    formulas: new Map(),
+    translations: new Map(),
+    failed: new Set(),
+    error: '',
+    done: true,
+  }
+}
+
+async function extractPage(
+  engine: PdfEngine,
+  document: PdfDocumentObject,
+  pageIndex: number,
+  run: Pick<TranslationRun, 'regions' | 'items'>,
+  signal: AbortSignal,
+): Promise<TranslatedPage | undefined> {
+  const page = document.pages[pageIndex]
+  if (page === undefined) return undefined
+  const regions = run.regions ?? []
+  const semantic = regions.some(r => r.pageIndex === pageIndex)
+  let allRegions: readonly PdfLayoutRegion[] = regions
+  let items = run.items.filter(item => item.pageIndex === pageIndex)
+  if (!semantic) {
+    const { runs: textRuns } = await engine.getPageTextRuns(document, page).toPromise()
+    signal.throwIfAborted()
+    allRegions = regionsFromRuns(textRuns, pageIndex, page.size.width, page.size.height)
+    items = listTranslatableLayoutRegions(allRegions)
+  }
+  // A zero-sized seed lets motif's character coverage recover text when layout has no prose regions.
+  const seed = items.length ? items : [{ id: `${pageIndex}:seed`, pageIndex, kind: 'text', bbox: { x: 0, y: 0, w: 0, h: 0 } }]
+  const ir = await extractReflowDocument(engine, { ...document, pages: [page] }, seed, allRegions, signal)
+  signal.throwIfAborted()
+  const source = ir.pages[0]
+  if (source === undefined) return undefined
+  // Without semantic layout, do not expand over an undetected figure or table.
+  if (!semantic) for (const p of source.paragraphs) p.fixedBox = true
+  const formulas = await formulaImages(engine, document, source, signal)
+  signal.throwIfAborted()
+  return { source, layouts: [], formulas, translations: new Map(), failed: new Set(), error: '', done: false }
+}
+
+export interface PageTranslationOptions {
+  /** Run identity (paper × target × engine); empty disables the runner. */
+  identity: string
+  active: boolean
   currentPage: number
   document: PdfDocumentObject | null | undefined
   engine: PdfEngine
   loadLayout: (signal?: AbortSignal) => Promise<unknown>
-  translate: (text: string, signal?: AbortSignal) => Promise<string>
-}) {
-  const { open, currentPage, document, engine, loadLayout, translate } = options
-  const cache = useRef(new Map<number, TranslatedPage>())
-  const [pages, setPages] = useState<ReadonlyMap<number, TranslatedPage>>(new Map())
-  const [running, setRunning] = useState(false)
-  const [error, setError] = useState('')
-  const [retry, setRetry] = useState(0)
-  const loadRef = useRef(loadLayout)
-  loadRef.current = loadLayout
+  translate: Translate
+}
+
+/**
+ * Drive one identity's translation from the reader that owns the document.
+ * Pages are taken nearest-first from the reader's page and paragraphs go out
+ * {@link PARAGRAPH_CONCURRENCY} at a time. Scrolling re-prioritizes without
+ * aborting requests already in flight, and pages finished in 译文 are reused
+ * as-is by 对照 (motif 3d4fa8318).
+ */
+export function usePageTranslation(options: PageTranslationOptions): TranslationSnapshot & { run: TranslationRun | undefined } {
+  const { identity, active, currentPage, document, engine } = options
+  const snapshot = useTranslationSnapshot(identity)
+  const { run, paused, generation } = snapshot
+  const currentRef = useRef(currentPage)
+  currentRef.current = currentPage
+  const loadRef = useRef(options.loadLayout)
+  loadRef.current = options.loadLayout
+  const translateRef = useRef(options.translate)
+  translateRef.current = options.translate
 
   useEffect(() => {
-    cache.current.clear()
-    setPages(new Map())
-  }, [document?.id])
-
-  useEffect(() => {
-    if (!open || !document) { setRunning(false); return }
+    if (run === undefined || !active || !document || paused) return undefined
     const controller = new AbortController()
     const { signal } = controller
-    const publish = (): void => {
-      if (!signal.aborted) setPages(new Map([...cache.current].map(([index, state]) => [index, { ...state }])))
-    }
-    const run = async (): Promise<void> => {
-      setRunning(true)
-      setError('')
-      await window.document.fonts.ready
-      signal.throwIfAborted()
-      const fonts = browserReflowFonts()
-      const regions = parseLayoutRegions(await loadRef.current(signal))
-      const order = [currentPage - 1, ...document.pages.map(p => p.index).filter(i => i !== currentPage - 1)]
-      for (const pageIndex of order) {
+    const translate: Translate = (text, requestSignal) => translateRef.current(text, requestSignal ?? signal)
+    let fonts: ReflowFontResolver | undefined
+    let streak = 0
+
+    // Pages are replaced, never mutated, so memoized overlays repaint only the page that changed.
+    const translateOne = async (pageIndex: number, paragraph: Paragraph): Promise<void> => {
+      try {
+        const cached = run.cache.get(paragraph.protectedText)
+        const result = cached !== undefined && validReflowTranslation(paragraph, cached)
+          ? cached
+          : await translateParagraph(paragraph, translate, signal)
         signal.throwIfAborted()
-        const page = document.pages[pageIndex]
-        if (!page || cache.current.get(pageIndex)?.done) continue
-        try {
-          let state = cache.current.get(pageIndex)
-          if (!state) {
-            let pageRegions = regions.filter(r => r.pageIndex === pageIndex)
-            if (!pageRegions.length) {
-              const { runs } = await engine.getPageTextRuns(document, page).toPromise()
-              signal.throwIfAborted()
-              pageRegions = regionsFromRuns(runs, pageIndex, page.size.width, page.size.height)
-            }
-            const items = pageRegions.filter(r => ['text', 'abstract', 'header', 'figure_title'].includes(r.kind) && r.score >= 0.5)
-            // A zero-sized seed lets motif's character coverage recover text when layout has no prose regions.
-            const seed = items.length ? items : [{ id: `${pageIndex}:seed`, pageIndex, kind: 'text', bbox: { x: 0, y: 0, w: 0, h: 0 } }]
-            const ir = await extractReflowDocument(engine, { ...document, pages: [page] }, seed, pageRegions, signal)
-            signal.throwIfAborted()
-            const source = ir.pages[0]
-            if (!source) continue
-            // Without semantic layout, do not expand over an undetected figure or table.
-            if (!regions.some(r => r.pageIndex === pageIndex)) for (const p of source.paragraphs) p.fixedBox = true
-            state = { source, layouts: [], formulas: await formulaImages(engine, document, source, signal), translations: new Map(), error: '', done: false }
-            signal.throwIfAborted()
-            cache.current.set(pageIndex, state)
-          }
-          state.error = ''
-          for (const paragraph of state.source.paragraphs) {
-            signal.throwIfAborted()
-            if (state.translations.has(paragraph.id)) continue
-            try {
-              const result = await translateParagraph(paragraph, translate, signal)
-              signal.throwIfAborted()
-              const next = new Map(state.translations).set(paragraph.id, result)
-              const layouts = layoutReflowDocument({ version: 1, pages: [state.source] }, next, fonts)[0]?.paragraphs ?? []
-              if (layouts.some(p => !p.fits)) throw new Error('Translation does not fit its page region')
-              state.translations = next
-              state.layouts = layouts
-              publish()
-            } catch (cause) {
-              signal.throwIfAborted()
-              state.error = cause instanceof Error ? cause.message : String(cause)
-              setError(state.error)
-              // A failed paragraph keeps its original pixels; continue with the rest.
-            }
-          }
-          state.done = true
-          cache.current.set(pageIndex, { ...state })
-          publish()
-        } catch (cause) {
-          signal.throwIfAborted()
+        const state = run.pages.get(pageIndex)!
+        const next = new Map(state.translations).set(paragraph.id, result)
+        const layouts = layoutReflowDocument({ version: 1, pages: [state.source] }, next, fonts!)[0]?.paragraphs ?? []
+        if (layouts.find(layout => layout.id === paragraph.id)?.fits !== true) {
+          throw new Error('Translation does not fit its page region')
+        }
+        run.pages.set(pageIndex, { ...state, translations: next, layouts })
+        run.cache.set(paragraph.protectedText, result)
+        streak = 0
+        run.publish()
+      } catch (cause) {
+        if (isAbort(cause, signal)) throw cause
+        // A failed paragraph keeps its original pixels; continue with the rest.
+        const state = run.pages.get(pageIndex)!
+        const error = messageOf(cause)
+        run.pages.set(pageIndex, { ...state, failed: new Set(state.failed).add(paragraph.id), error })
+        streak += 1
+        if (streak >= FAILURE_BREAKER) {
+          run.error = error
+          run.paused = true
+          controller.abort()
+          run.publish()
           throw cause
         }
       }
     }
-    void run().catch((cause: unknown) => {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
-    }).finally(() => { if (!signal.aborted) setRunning(false) })
-    return () => { controller.abort() }
-  }, [open, currentPage, document, engine, translate, retry])
 
-  return { pages, running, error, retry: () => setRetry(value => value + 1) }
+    const go = async (): Promise<void> => {
+      run.running = true
+      run.error = ''
+      run.total = document.pages.length
+      if (run.regions === undefined) run.preparing = true
+      run.publish()
+      await window.document.fonts.ready
+      signal.throwIfAborted()
+      fonts = browserReflowFontResolver()
+      if (run.regions === undefined) {
+        const regions = parseLayoutRegions(await loadRef.current(signal))
+        signal.throwIfAborted()
+        run.regions = regions
+        run.items = listTranslatableLayoutRegions(regions)
+      }
+      run.preparing = false
+      run.publish()
+      for (;;) {
+        signal.throwIfAborted()
+        const pageIndex = nextPageIndex(
+          document.pages.length,
+          index => run.pages.get(index)?.done === true,
+          Math.max(0, currentRef.current - 1),
+        )
+        if (pageIndex === undefined) break
+        let state = run.pages.get(pageIndex)
+        if (state === undefined) {
+          state = await extractPage(engine, document, pageIndex, run, signal)
+          if (state === undefined) {
+            run.pages.set(pageIndex, emptyPage(pageIndex))
+            run.publish()
+            continue
+          }
+          run.pages.set(pageIndex, state)
+          run.publish()
+        }
+        const page = state
+        const pending = page.source.paragraphs.filter(p => !page.translations.has(p.id) && !page.failed.has(p.id))
+        await runPool(pending, PARAGRAPH_CONCURRENCY, signal, paragraph => translateOne(pageIndex, paragraph))
+        const finished = run.pages.get(pageIndex)!
+        run.pages.set(pageIndex, { ...finished, done: true, error: finished.failed.size === 0 ? '' : finished.error })
+        run.publish()
+      }
+      run.cache.flush()
+    }
+
+    void go().catch((cause: unknown) => {
+      if (!isAbort(cause, signal)) run.error = messageOf(cause)
+    }).finally(() => {
+      run.running = false
+      run.preparing = false
+      run.publish()
+    })
+    return () => {
+      controller.abort()
+      run.cache.flush()
+    }
+  }, [run, active, document, engine, paused, generation])
+
+  return snapshot
 }

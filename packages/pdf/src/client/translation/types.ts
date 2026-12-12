@@ -1,4 +1,13 @@
 // Ported from motif (Copyright (c) 2026 poco-ai, MIT). See MOTIF-LICENSE.txt.
+/** Mirrors motif `ReflowFontRole` (src/lib/core/bindings.ts). */
+export type ReflowFontRole =
+	| "regular"
+	| "bold"
+	| "italic"
+	| "boldItalic"
+	| "cjk"
+	| "cjkBold";
+
 /** Coordinates throughout the IR are page points, top-left origin. */
 export type Box = { x: number; y: number; w: number; h: number };
 export type CharacterStyle = {
@@ -60,6 +69,7 @@ export type Paragraph = {
 	layoutBox?: Box;
 	origin?: "detected" | "table" | "fallback";
 };
+export type ReflowStructure = Pick<Paragraph, "formulas" | "styles">;
 export type ReflowPage = {
 	index: number;
 	width: number;
@@ -68,16 +78,18 @@ export type ReflowPage = {
 	obstacles: Box[];
 	coverage?: CharacterCoverage[];
 };
-export type ReflowDocument = { version: 1; pages: ReflowPage[] };
-export type FontKey =
-	| "regular"
-	| "bold"
-	| "italic"
-	| "boldItalic"
-	| "cjk"
-	| "cjkBold";
+/** Bump when persisted character IR shape or extraction semantics change. */
+export const REFLOW_IR_SCHEMA_VERSION = 2;
+export type ReflowDocument = {
+	/** DSH keeps the IR in memory only, so any version is accepted. */
+	version: number;
+	pages: ReflowPage[];
+};
+export type FontKey = ReflowFontRole;
 export type PlacedUnit = {
 	text: string;
+	/** Offset in the protected translation before line wrapping drops spaces. */
+	translatedOffset: number;
 	x: number;
 	y: number;
 	width: number;
@@ -121,7 +133,10 @@ export function intersects(a: Box, b: Box): boolean {
 }
 
 /** Formula and style tags are a structural contract, not ordinary prose. */
-export function validReflowTranslation(p: Paragraph, text: string): boolean {
+export function validReflowTranslation(
+	p: ReflowStructure,
+	text: string,
+): boolean {
 	const formulas = new Set<string>(),
 		opened = new Set<string>(),
 		closed = new Set<string>();
@@ -148,6 +163,22 @@ export function validReflowTranslation(p: Paragraph, text: string): boolean {
 		p.formulas.every((f) => formulas.has(f.id)) &&
 		Object.keys(p.styles).every((id) => opened.has(id) && closed.has(id))
 	);
+}
+
+export function reflowStructureForText(
+	p: Paragraph,
+	text: string,
+): ReflowStructure {
+	return {
+		formulas: p.formulas.filter((formula) =>
+			text.includes(formulaToken(formula.id)),
+		),
+		styles: Object.fromEntries(
+			Object.entries(p.styles).filter(
+				([id]) => text.includes(`⟪S${id}⟫`) || text.includes(`⟪/S${id}⟫`),
+			),
+		),
+	};
 }
 
 export function reflowDisplayText(p: Paragraph, text: string): string {

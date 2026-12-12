@@ -11,7 +11,24 @@ export interface PdfLayoutRegion {
   readingOrder: number
   rect: Box
   bbox: Box
+  /** Caption / figure title text from Motif caption merge. */
+  title?: string
+  /** Text-layer body text inside the region; drives reference/front-matter detection. */
+  text?: string
+  captionRole?: 'figure_main' | 'table_main' | 'algorithm_main' | 'subpanel' | 'other'
+  /** Dominant source style; `fontSize` is normalized by page height like motif. */
+  sourceStyle?: LayoutSourceStyle
 }
+export interface LayoutSourceStyle { fontSize: number, bold: boolean, italic: boolean }
+
+function sourceStyle(value: unknown): LayoutSourceStyle | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const s = value as Record<string, unknown>
+  if (typeof s.fontSize !== 'number' || !Number.isFinite(s.fontSize) || s.fontSize <= 0 || s.fontSize > 1
+    || typeof s.bold !== 'boolean' || typeof s.italic !== 'boolean') return undefined
+  return { fontSize: s.fontSize, bold: s.bold, italic: s.italic }
+}
+const captionRoles = new Set(['figure_main', 'table_main', 'algorithm_main', 'subpanel', 'other'])
 export type LayoutTranslateItem = Pick<PdfLayoutRegion, 'id' | 'pageIndex' | 'kind' | 'bbox'>
 
 function box(value: unknown): Box | undefined {
@@ -31,7 +48,9 @@ export function parseLayoutRegions(raw: unknown): PdfLayoutRegion[] {
     if (typeof r.id !== 'string' || typeof r.kind !== 'string' || !Number.isInteger(r.pageIndex) || r.pageIndex < 0 || !rect || !bbox) return []
     if (bbox.x < 0 || bbox.y < 0 || bbox.x + bbox.w > 1.01 || bbox.y + bbox.h > 1.01) return []
     return [{ ...r, rect, bbox, label: typeof r.label === 'string' ? r.label : r.kind,
-      score: Number.isFinite(r.score) ? r.score : 1, readingOrder: Number.isFinite(r.readingOrder) ? r.readingOrder : 0 }]
+      score: Number.isFinite(r.score) ? r.score : 1, readingOrder: Number.isFinite(r.readingOrder) ? r.readingOrder : 0,
+      title: typeof r.title === 'string' ? r.title : undefined, text: typeof r.text === 'string' ? r.text : undefined,
+      captionRole: captionRoles.has(r.captionRole as string) ? r.captionRole : undefined, sourceStyle: sourceStyle(r.sourceStyle) }]
   })
 }
 
@@ -71,7 +90,7 @@ export function regionsFromRuns(runs: readonly PdfTextRun[], pageIndex: number, 
   return groups.filter(g => /\p{L}{2}/u.test(g.text)).map((g, index) => ({
     id: `${pageIndex}:text:${index}`, pageIndex, readingOrder: index, score: 1,
     kind: g.size > bodySize * 1.2 || (g.bold && g.text.length < 100) ? 'header' : 'text',
-    label: 'text', rect: g.box,
+    label: 'text', rect: g.box, text: g.text, sourceStyle: { fontSize: g.size / height, bold: g.bold, italic: false },
     bbox: { x: g.box.x / width, y: g.box.y / height, w: g.box.w / width, h: g.box.h / height },
   }))
 }
