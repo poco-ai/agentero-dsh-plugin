@@ -69,17 +69,26 @@ function nextUntitledPath(paperDir: string, existing: readonly PaperNoteItem[], 
 export function PaperNotes({
   paperPath,
   t,
+  getWorkspaceCwd,
+  subscribeWorkspace,
   readNote,
   writeNote,
   createNote,
   renameNote,
   deleteNote,
   listPaperNotes,
+  searchWikiTargets,
+  resolveWikiTarget,
+  uploadNoteAsset,
+  fetchAssetDataUrl,
+  fetchCjkFont,
+  openTarget,
   sendToChat,
 }: PropsRuntime<'agentero.pdf.notes'> & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
   const paperDir = useMemo(() => normalizePaperDir(paperPath), [paperPath])
   const canonicalPath = `${paperDir}/NOTES.md`
 
+  const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(() => getWorkspaceCwd?.())
   const [entries, setEntries] = useState<PaperNoteItem[]>(() => [defaultNoteEntry(paperDir, t('mainNote'))])
   const [activePath, setActivePath] = useState<string>(() =>
     takeNoteRequest(path => paperDirOfNote(path) === paperDir)
@@ -94,6 +103,14 @@ export function PaperNotes({
   const [text, setText] = useState('')
   const [failure, setFailure] = useState('')
   const [loaded, setLoaded] = useState(false)
+
+  useEffect(() => {
+    if (subscribeWorkspace === undefined) return
+    setWorkspaceCwd(getWorkspaceCwd?.())
+    return subscribeWorkspace((nextCwd) => {
+      setWorkspaceCwd(nextCwd)
+    })
+  }, [getWorkspaceCwd, subscribeWorkspace])
 
   const saveMarkdown = useAutosave(activePath, writeNote, (message) => {
     setFailure(message === '' ? '' : shown(message, t('saveFailed'), t))
@@ -111,7 +128,7 @@ export function PaperNotes({
     return nextEntries
   }, [canonicalPath, listPaperNotes, paperDir, t])
 
-  // Reset state cleanly when the open paper changes.
+  // Reset state cleanly when the open paper or session workspace changes.
   useEffect(() => {
     let cancelled = false
     const initial = takeNoteRequest(path => paperDirOfNote(path) === paperDir)
@@ -129,7 +146,7 @@ export function PaperNotes({
         nextEntries.some(item => item.path === current) ? current : (nextEntries[0]?.path ?? canonicalPath))
     })
     return () => { cancelled = true }
-  }, [canonicalPath, listPaperNotes, paperDir, t])
+  }, [canonicalPath, listPaperNotes, paperDir, t, workspaceCwd])
 
   useEffect(() => {
     rememberPaperNote(paperDir, activePath)
@@ -176,7 +193,7 @@ export function PaperNotes({
         setFailure(shown(message, t('readFailed'), t))
       })
     return () => { cancelled = true }
-  }, [activePath, readNote, writeNote, t])
+  }, [activePath, readNote, writeNote, t, workspaceCwd])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -210,7 +227,6 @@ export function PaperNotes({
       const created = await createNote(target, '')
       await refreshNotes(created.path)
       setActivePath(created.path)
-      // Mirrors Motif 2186204a2: creating a paper note puts its header straight into rename mode.
       setRenameDraft(noteStem(created.path))
       setRenaming(true)
     } catch (error) {
@@ -397,12 +413,25 @@ export function PaperNotes({
       {failure === '' ? null : <p className="px-3 pt-1.5 text-destructive text-xs">{failure}</p>}
       {loaded ? (
         <PlateNote
-          key={activePath}
+          key={`${workspaceCwd ?? ''}:${activePath}`}
           markdown={text}
           notePath={activePath}
           placeholder={t('paperEmpty')}
           onMarkdown={saveMarkdown}
           onSendToChat={sendToChat}
+          searchWikiTargets={searchWikiTargets}
+          resolveWikiTarget={resolveWikiTarget}
+          uploadNoteAsset={uploadNoteAsset}
+          fetchAssetDataUrl={fetchAssetDataUrl}
+          fetchCjkFont={fetchCjkFont}
+          openTarget={(kind, id) => {
+            if (kind === 'note' && paperDirOfNote(id) === paperDir) {
+              void refreshNotes(id)
+              switchNote(id)
+              return true
+            }
+            return openTarget?.(kind, id) ?? false
+          }}
           t={t}
         />
       ) : null}

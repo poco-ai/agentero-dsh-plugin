@@ -1,6 +1,7 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   FilePlus2,
+  FolderOpen,
   FolderPlus,
   PanelRight,
   PanelRightClose,
@@ -12,6 +13,7 @@ import { useAutosave } from './autosave'
 import { discardAutosaves, flushAutosaves, waitForAutosave } from './autosave-queue'
 import { buildNotesTree, FileTree, InlineNameInput, NotesTreeBranch, type TreeNode } from './file-tree'
 import {
+  baseName,
   cleanEntryName,
   markdownFileName,
   messageOf,
@@ -75,6 +77,8 @@ function ancestorFoldersOf(notePath: string): string[] {
 
 export function NotesPanel({
   t,
+  getWorkspaceCwd,
+  subscribeWorkspace,
   loadNotes,
   readNote,
   writeNote,
@@ -82,8 +86,15 @@ export function NotesPanel({
   createFolder,
   renameNote,
   deleteNote,
+  searchWikiTargets,
+  resolveWikiTarget,
+  uploadNoteAsset,
+  fetchAssetDataUrl,
+  fetchCjkFont,
+  openTarget,
   sendToChat,
 }: PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
+  const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(() => getWorkspaceCwd?.())
   const [list, setList] = useState<ListStatus>({ kind: 'loading' })
   const [selected, setSelected] = useState<string | undefined>(() =>
     takeNoteRequest(path => paperDirOfNote(path) === undefined))
@@ -96,6 +107,15 @@ export function NotesPanel({
   const [writeError, setWriteError] = useState<string | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const ticket = useRef(0)
+  const prevWorkspaceRef = useRef(workspaceCwd)
+
+  useEffect(() => {
+    if (subscribeWorkspace === undefined) return
+    setWorkspaceCwd(getWorkspaceCwd?.())
+    return subscribeWorkspace((nextCwd) => {
+      setWorkspaceCwd(nextCwd)
+    })
+  }, [getWorkspaceCwd, subscribeWorkspace])
 
   const saveMarkdown = useAutosave(doc.kind === 'ready' ? doc.path : '', writeNote, (message) => {
     setWriteError(message === '' ? undefined : message)
@@ -114,18 +134,30 @@ export function NotesPanel({
 
   useEffect(() => {
     let cancelled = false
+    const workspaceChanged = prevWorkspaceRef.current !== workspaceCwd
+    prevWorkspaceRef.current = workspaceCwd
+    if (workspaceChanged) {
+      setDoc({ kind: 'idle' })
+      setActionError(undefined)
+      setWriteError(undefined)
+    }
     setList({ kind: 'loading' })
     loadNotes()
       .then((listing) => {
         if (cancelled) return
         setList({ kind: 'ready', notes: listing.notes, folders: listing.folders })
-        setSelected(current => current ?? listing.notes[0]?.path)
+        setSelected((current) => {
+          if (!workspaceChanged && current !== undefined && listing.notes.some(item => item.path === current)) {
+            return current
+          }
+          return listing.notes[0]?.path
+        })
       })
       .catch((error: unknown) => {
         if (!cancelled) setList({ kind: 'error', message: messageOf(error) })
       })
     return () => { cancelled = true }
-  }, [loadNotes])
+  }, [loadNotes, workspaceCwd])
 
   const selectNote = useCallback((nextPath: string) => {
     setActionError(undefined)
@@ -169,7 +201,7 @@ export function NotesPanel({
       cancelled = true
       ticket.current += 1
     }
-  }, [selected, readNote, writeNote])
+  }, [selected, readNote, writeNote, workspaceCwd])
 
   const tree = useMemo(() => {
     if (list.kind !== 'ready') return []
@@ -276,6 +308,7 @@ export function NotesPanel({
   }
 
   const notes = list.notes
+  const workspaceName = workspaceCwd ? baseName(workspaceCwd.replace(/\/+$/, '')) : ''
   const listToggle = (
     <button
       type="button"
@@ -290,6 +323,15 @@ export function NotesPanel({
 
   const listPane = (
     <div className="flex h-full w-56 shrink-0 flex-col border-s border-border bg-sidebar/40">
+      {workspaceName !== '' ? (
+        <div
+          title={`${t('workspaceFollowing')}: ${workspaceCwd}`}
+          className="flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-muted/20 px-2.5 py-1 text-[11px] text-muted-foreground"
+        >
+          <FolderOpen className="size-3 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{workspaceName}</span>
+        </div>
+      ) : null}
       <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
         <div className="relative flex min-w-0 flex-1 items-center">
           <Search className="pointer-events-none absolute left-2 size-3 text-muted-foreground" aria-hidden />
@@ -415,13 +457,25 @@ export function NotesPanel({
           <p className="px-3 pt-2 text-destructive text-sm">{shown(writeError, t('saveFailed'), t)}</p>
         )}
         <PlateNote
-          key={doc.path}
+          key={`${workspaceCwd ?? ''}:${doc.path}`}
           markdown={doc.text}
           notePath={doc.path}
           trailing={listToggle}
           aside={listOpen ? listPane : null}
           onMarkdown={saveMarkdown}
           onSendToChat={sendToChat}
+          searchWikiTargets={searchWikiTargets}
+          resolveWikiTarget={resolveWikiTarget}
+          uploadNoteAsset={uploadNoteAsset}
+          fetchAssetDataUrl={fetchAssetDataUrl}
+          fetchCjkFont={fetchCjkFont}
+          openTarget={(kind, id) => {
+            if (kind === 'note' && paperDirOfNote(id) === undefined) {
+              selectNote(id)
+              return true
+            }
+            return openTarget?.(kind, id) ?? false
+          }}
           t={t}
         />
       </>

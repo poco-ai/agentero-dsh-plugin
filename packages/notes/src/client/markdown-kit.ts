@@ -1,10 +1,10 @@
 /**
- * Markdown pipeline shared by the Vault notes panel and the PDF paper-note
- * rail. Mirrors Motif `deserialize-md.ts` / `serialize.ts` / `markdown-kit.tsx`
- * without desktop-only grammars (callouts, wiki embeds, research tables).
+ * Markdown pipeline shared by the Vault notes panel, the PDF paper-note rail,
+ * read-only note embed projections, and Node unit tests.
+ * Mirrors Motif `deserialize-md.ts` / `serialize.ts` / `markdown-kit.tsx`.
  * This module has no React imports so tests can load it in Node.
  */
-import { MarkdownPlugin, type MdRules } from '@platejs/markdown'
+import { defaultRules, MarkdownPlugin, type MdRules } from '@platejs/markdown'
 import {
   ElementApi,
   KEYS,
@@ -19,7 +19,10 @@ import {
 } from 'platejs'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { repairNoteEquation } from './math'
+import { CALLOUT_KEY, obsidianCalloutRules, remarkCallouts } from './callout'
+import { COLUMN_GROUP_KEY, COLUMN_KEY, columnsRules, remarkColumns } from './columns'
+import { highlightMarkdownRule, remarkHighlightMark } from './highlight'
+import { imgMarkdownRule } from './image'
 import {
   hasTexDelimiterMark,
   readTexDelimiter,
@@ -27,9 +30,25 @@ import {
   stripTexDelimiterMarks,
   type TexDelimiter,
 } from './markdown-source'
+import { repairNoteEquation } from './math'
+import { remarkWikiLinks, wikiLinkRules } from './wikilink-model'
 
-/** remark-math must come before the note-source pass, which reads its tokens. */
-export const noteRemarkPlugins = [remarkMath, remarkGfm, remarkNoteSource] as unknown as never[]
+/**
+ * Pipeline order matters:
+ * 1. `remarkMath` + `remarkGfm` register micromark syntax extensions.
+ * 2. `remarkNoteSource` normalizes `\[…\]` / `\(…\)` and compact `$$…$$`.
+ * 3. `remarkColumns` extracts `::::columns` / `:::columns` containers using the math-aware parser.
+ * 4. `remarkHighlightMark`, `remarkWikiLinks`, and `remarkCallouts` transform mdast nodes and attach `toMarkdownExtensions`.
+ */
+export const noteRemarkPlugins = [
+  remarkMath,
+  remarkGfm,
+  remarkNoteSource,
+  remarkColumns,
+  remarkHighlightMark,
+  remarkWikiLinks,
+  remarkCallouts,
+] as unknown as never[]
 
 type DelimitedEquation = TEquationElement & { texDelimiter?: TexDelimiter }
 
@@ -38,12 +57,39 @@ function delimiterOf(node: TEquationElement): TexDelimiter | undefined {
   return value === 'bracket' || value === 'paren' ? value : undefined
 }
 
+function isEmptyText(child: Descendant): boolean {
+  return TextApi.isText(child) && child.text === ''
+}
+
+function isMarkedEmptyText(child: Descendant): boolean {
+  return isEmptyText(child) && Object.keys(child).length > 1
+}
+
+const serializeParagraph = defaultRules.p?.serialize
+
+const paragraphMarkdownRule: NonNullable<MdRules['p']> = {
+  ...defaultRules.p,
+  ...(!serializeParagraph
+    ? {}
+    : {
+        serialize: (node, options) => {
+          if (!node.children.some(isMarkedEmptyText)) {
+            return serializeParagraph(node, options)
+          }
+          const children = node.children.every(isEmptyText)
+            ? [{ text: '' }]
+            : node.children.map(child => (isMarkedEmptyText(child) ? { text: '' } : child))
+          return serializeParagraph({ ...node, children }, options)
+        },
+      }),
+}
+
 /**
- * `\[…\]` / `\(…\)` are not Markdown nodes. Hand them to the serializer as
- * verbatim HTML so the original delimiter is written back (Motif #1171).
- * Dollar formulas and new equations keep `$` / `$$`.
+ * `\[…\]` / `\(…\)` equations, `==highlight==`, `[[wikilink]]` / `![[embed]]`,
+ * `> [!CALLOUT]`, `::::columns`, and `![alt|width](url)` rules.
  */
 export const noteMarkdownRules = {
+  p: paragraphMarkdownRule,
   equation: {
     serialize: (node: TEquationElement) => {
       const tex = node.texExpression ?? ''
@@ -62,6 +108,11 @@ export const noteMarkdownRules = {
       return { type: 'inlineMath', value: tex }
     },
   },
+  highlight: highlightMarkdownRule,
+  ...wikiLinkRules,
+  ...obsidianCalloutRules,
+  ...columnsRules,
+  img: imgMarkdownRule,
 } as unknown as MdRules
 
 /** Same stringify choices as Motif `noteStringifyOptions`, so both apps write the same Markdown. */
@@ -85,16 +136,14 @@ const ESCAPED_WIKI_LINK = /(!?)\\\[\\\[((?:\\.|[^\]\\\n])+)\]\]/g
 
 function restoreWikiLinksInLine(line: string): string {
   if (!line.includes('\\[\\[')) return line
-  // Leave inline code spans alone.
   return line.split(/(`+[^`]*`+)/).map((part, index) => index % 2 === 1
     ? part
     : part.replace(ESCAPED_WIKI_LINK, (_match, bang: string, body: string) => `${bang}[[${body}]]`)).join('')
 }
 
 /**
- * Plate has no wiki-link grammar here, so `[[target|alias]]` stays text and
- * the serializer escapes its brackets. Put Obsidian links back as written,
- * keeping `\|` inside table cells (Motif 8c4021da4). Code is never touched.
+ * Fallback unescaper if a partial/malformed wikilink stayed literal text and
+ * remark-stringify escaped its opening brackets. Code spans/fences stay untouched.
  */
 export function restoreWikiLinks(markdown: string): string {
   if (!markdown.includes('\\[\\[')) return markdown
@@ -118,7 +167,7 @@ export function restoreWikiLinks(markdown: string): string {
 const INLINE_DISPLAY_ONLY =
   /(?<!\\)\\tag\*?(?![a-zA-Z])|(?<!\\)\\begin\{(?:align|alignat|eqnarray|equation|flalign|gather|multline)\*?\}/
 
-const BLOCK_CONTAINERS = new Set(['blockquote'])
+const BLOCK_CONTAINERS = new Set(['blockquote', CALLOUT_KEY, COLUMN_GROUP_KEY, COLUMN_KEY])
 
 /** Move the parser's delimiter marks onto equation nodes and repair escaped TeX. */
 function adoptTexDelimiters(nodes: Descendant[]): void {
@@ -202,8 +251,6 @@ export function deserializeNoteMarkdown(editor: SlateEditor, body: string): Valu
   if (body.trim() === '') return [{ type: KEYS.p, children: [{ text: '' }] }]
   try {
     const value = editor.getApi(MarkdownPlugin).markdown.deserialize(body, {
-      // Notes are CommonMark + GFM + math. The MDX pre-pass would rewrite
-      // braces and `<` as entities inside formulas.
       withoutMdx: true,
       onError(error) {
         throw error

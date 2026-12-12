@@ -1,11 +1,11 @@
 /**
  * YAML frontmatter that lives outside the Plate AST. The editor keeps the
- * block as a byte-exact string and puts it back on save, so properties and
- * aliases written by the desktop app survive a round trip unchanged.
+ * block as a byte-exact string when untouched and re-serializes structured
+ * properties when edited visually in Rich mode.
  * Mirrors Motif `src/lib/markdown/frontmatter.ts`.
  */
 
-/** A note's YAML header, kept out of the editor and written back unchanged. */
+/** A note's YAML header, kept out of the editor and written back on save. */
 export interface NoteFrontmatter {
   /** Original fenced block (BOM, fences and the newline after the closing fence included). Empty when absent. */
   raw: string
@@ -38,7 +38,7 @@ export function splitNoteFrontmatter(markdown: string): NoteFrontmatter {
   return { raw: '', body: markdown }
 }
 
-/** Put the original header back in front of an edited body. */
+/** Put the header back in front of an edited body. */
 export function joinNoteFrontmatter(raw: string, body: string): string {
   if (raw === '') return body
   const fence = raw.endsWith('\n') ? raw : `${raw}\n`
@@ -53,6 +53,13 @@ export function frontmatterInterior(raw: string): string {
   const close = lines.findIndex(line => CLOSE_FENCE.test(line))
   if (close >= 0) lines.splice(close)
   return lines.join('\n').replace(/\n+$/, '')
+}
+
+/** Build a disk-ready `---\n...\n---\n` frontmatter block from YAML interior. */
+export function wrapFrontmatter(interior: string): string {
+  const body = interior.replace(/^\uFEFF/, '').replace(/\s+$/, '')
+  if (body.trim() === '') return ''
+  return `---\n${body}\n---\n`
 }
 
 export type FrontmatterPropertyKind = 'scalar' | 'list' | 'checkbox' | 'date'
@@ -99,6 +106,37 @@ function unquote(raw: string): string {
   }
   if (value.length >= 2 && value.startsWith('\'') && value.endsWith('\'')) return value.slice(1, -1).replace(/''/g, '\'')
   return value
+}
+
+export function quoteYamlScalar(value: string): string {
+  if (value === '') return '""'
+  if (
+    /^[A-Za-z0-9_./+-][A-Za-z0-9_./+ -]*$/.test(value)
+    && !/^[-?:]/.test(value)
+    && !/:\s/.test(value)
+    && !/^(?:true|false|null|~)$/i.test(value)
+    && !ISO_DATE.test(value)
+  ) {
+    return value
+  }
+  return `"${value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\n')}"`
+}
+
+function normalizeCheckboxValue(value: string): 'true' | 'false' {
+  return /^(true|yes|1)$/i.test(value.trim()) ? 'true' : 'false'
+}
+
+function isIsoDate(value: string): boolean {
+  if (!ISO_DATE.test(value.trim())) return false
+  const parts = value.trim().split('-').map(Number)
+  const y = parts[0] ?? 0
+  const m = parts[1] ?? 0
+  const d = parts[2] ?? 0
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
 }
 
 function inlineList(raw: string): string[] | undefined {
@@ -181,9 +219,90 @@ export function parseFrontmatterProperties(interior: string): FrontmatterParseRe
     }
     const value = unquote(rest)
     if (/^(true|false)$/i.test(value)) properties.push({ key, kind: 'checkbox', value: value.toLowerCase(), items: [] })
-    else if (ISO_DATE.test(value)) properties.push({ key, kind: 'date', value, items: [] })
+    else if (isIsoDate(value)) properties.push({ key, kind: 'date', value: value.trim(), items: [] })
     else properties.push({ key, kind: 'scalar', value, items: [] })
     index += 1
   }
   return { ok: true, properties }
+}
+
+/** Count top-level `key:` lines for the Properties badge. */
+export function countFrontmatterProperties(
+  interior: string,
+  parsed: FrontmatterParseResult = parseFrontmatterProperties(interior),
+): number {
+  if (parsed.ok) return parsed.properties.length
+  return interior
+    .split(/\r?\n/)
+    .filter(line => line.trim() !== '' && !/^\s/.test(line) && !line.trimStart().startsWith('#') && /^[^:\s#][^:]*:/.test(line))
+    .length
+}
+
+/** Serialize structured properties to a YAML interior (no fences). */
+export function serializeFrontmatterProperties(properties: readonly FrontmatterProperty[]): string {
+  const lines: string[] = []
+  for (const property of properties) {
+    const key = property.key.trim()
+    if (key === '') continue
+    if (property.kind === 'list') {
+      lines.push(`${key}:`)
+      for (const item of property.items) {
+        const text = item.trim()
+        if (text === '') continue
+        lines.push(`  - ${quoteYamlScalar(text)}`)
+      }
+      continue
+    }
+    if (property.kind === 'checkbox') {
+      lines.push(`${key}: ${normalizeCheckboxValue(property.value)}`)
+      continue
+    }
+    if (property.kind === 'date') {
+      const date = property.value.trim()
+      lines.push(date === '' ? `${key}:` : `${key}: ${date}`)
+      continue
+    }
+    if (property.value === '') {
+      lines.push(`${key}:`)
+    } else {
+      lines.push(`${key}: ${quoteYamlScalar(property.value)}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+export function createEmptyProperty(key = '', kind?: FrontmatterPropertyKind): FrontmatterProperty {
+  const resolved: FrontmatterPropertyKind = kind ?? (LIST_KEYS.has(key.trim()) ? 'list' : 'scalar')
+  return {
+    key,
+    kind: resolved,
+    value: resolved === 'checkbox' ? 'false' : '',
+    items: [],
+  }
+}
+
+export function convertPropertyKind(property: FrontmatterProperty, kind: FrontmatterPropertyKind): FrontmatterProperty {
+  if (property.kind === kind) return property
+  const asText = (): string => {
+    if (property.kind === 'list') return property.items.join(', ')
+    if (property.kind === 'checkbox') return property.value === 'true' ? 'true' : 'false'
+    return property.value
+  }
+  if (kind === 'list') {
+    const text = asText().trim()
+    return {
+      ...property,
+      kind: 'list',
+      value: '',
+      items: text === '' ? [] : text.split(',').map(item => item.trim()).filter(Boolean),
+    }
+  }
+  if (kind === 'checkbox') {
+    return { ...property, kind: 'checkbox', value: normalizeCheckboxValue(asText() || 'false'), items: [] }
+  }
+  if (kind === 'date') {
+    const text = asText().trim()
+    return { ...property, kind: 'date', value: isIsoDate(text) ? text : '', items: [] }
+  }
+  return { ...property, kind: 'scalar', value: asText(), items: [] }
 }

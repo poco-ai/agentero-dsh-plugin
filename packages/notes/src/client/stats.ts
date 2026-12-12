@@ -20,8 +20,14 @@ export function countChars(text: string): number {
 }
 
 interface PlateNodeLike {
+  type?: unknown
   text?: unknown
   texExpression?: unknown
+  value?: unknown
+  alias?: unknown
+  embed?: unknown
+  calloutType?: unknown
+  title?: unknown
   children?: readonly unknown[]
 }
 
@@ -32,6 +38,16 @@ function nodeText(raw: unknown): string {
   if (typeof node.text === 'string') out += node.text.replaceAll('\u200b', '')
   // Equation nodes are void: their TeX lives in `texExpression`, not in a leaf.
   if (typeof node.texExpression === 'string') out += node.texExpression
+  // Void wikilink pills keep their label in `alias` or `value`.
+  if (node.type === 'wikiLink' && !node.embed) {
+    const label = typeof node.alias === 'string' && node.alias !== ''
+      ? node.alias
+      : (typeof node.value === 'string' ? node.value : '')
+    out += label
+  }
+  if (node.type === 'callout' && typeof node.title === 'string' && node.title !== '') {
+    out += `${node.title}\n`
+  }
   if (Array.isArray(node.children)) for (const child of node.children) out += nodeText(child)
   return out
 }

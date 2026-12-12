@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  convertPropertyKind,
+  countFrontmatterProperties,
+  createEmptyProperty,
   frontmatterInterior,
   joinNoteFrontmatter,
   parseFrontmatterProperties,
+  serializeFrontmatterProperties,
   splitNoteFrontmatter,
+  wrapFrontmatter,
 } from '../src/client/frontmatter.ts'
 
 const note = `---
@@ -85,4 +90,31 @@ test('column-0 ... closes frontmatter and properties parse cleanly', () => {
       { key: 'tags', kind: 'list', value: '', items: ['nlp', 'attention'] },
     ])
   }
+})
+
+test('visual frontmatter properties serialize, convert kinds, and round-trip cleanly', () => {
+  const props = [
+    { key: 'title', kind: 'scalar', value: 'Wave-2: Research Overview', items: [] },
+    { key: 'tags', kind: 'list', value: '', items: ['transformer', 'catalysis', 'wave2'] },
+    { key: 'date', kind: 'date', value: '2026-12-12', items: [] },
+    { key: 'reviewed', kind: 'checkbox', value: 'true', items: [] },
+  ]
+  const interior = serializeFrontmatterProperties(props)
+  const wrapped = wrapFrontmatter(interior)
+  assert.equal(wrapped.startsWith('---\n'), true)
+  assert.equal(wrapped.endsWith('\n---\n'), true)
+
+  const split = splitNoteFrontmatter(`${wrapped}# Heading\n`)
+  assert.equal(split.body, '# Heading\n')
+  const reparsed = parseFrontmatterProperties(frontmatterInterior(split.raw))
+  assert.equal(reparsed.ok, true)
+  assert.equal(countFrontmatterProperties(interior, reparsed), 4)
+  if (reparsed.ok) {
+    assert.deepEqual(reparsed.properties, props)
+  }
+
+  const emptyTags = createEmptyProperty('tags')
+  assert.equal(emptyTags.kind, 'list')
+  const asList = convertPropertyKind({ key: 'keywords', kind: 'scalar', value: 'alpha, beta', items: [] }, 'list')
+  assert.deepEqual(asList.items, ['alpha', 'beta'])
 })

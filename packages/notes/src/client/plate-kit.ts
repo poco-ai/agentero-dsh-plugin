@@ -17,6 +17,7 @@ import {
   H4Plugin,
   H5Plugin,
   H6Plugin,
+  HighlightPlugin,
   HorizontalRulePlugin,
   ItalicPlugin,
   StrikethroughPlugin,
@@ -34,6 +35,11 @@ import { TableCellHeaderPlugin, TableCellPlugin, TablePlugin, TableRowPlugin } f
 import { common, createLowlight } from 'lowlight'
 import { KEYS, TrailingBlockPlugin, type AnyPluginConfig } from 'platejs'
 import { ParagraphPlugin } from 'platejs/react'
+import { CalloutPlugin } from './callout-node'
+import { ColumnGroupPlugin, ColumnPlugin } from './column-group-node'
+import { BlockDndPlugin } from './dnd-kit'
+import { highlightInputRule } from './highlight'
+import { ImagePlugin } from './image-node'
 import { noteMarkdownPlugin } from './markdown-kit'
 import {
   BlockList,
@@ -49,6 +55,7 @@ import {
   H4Element,
   H5Element,
   H6Element,
+  HighlightLeaf,
   HrElement,
   InlineEquationElement,
   LinkElement,
@@ -59,6 +66,7 @@ import {
   TableElement,
   TableRowElement,
 } from './plate-nodes'
+import { registerNotePreviewPlugins, WikiLinkPlugin } from './wikilink-node'
 
 const lowlight = createLowlight(common)
 
@@ -75,8 +83,9 @@ const listTargets = [
 
 const headingBreak = { break: { empty: 'reset' } } as const
 
-/** Plate nodes that round-trip through Markdown. Desktop-only kits stay out. */
+/** Plate nodes that round-trip through Markdown, including Wave-2 blocks & embeds. */
 export const notePlugins = [
+  BlockDndPlugin,
   ParagraphPlugin.withComponent(ParagraphElement),
   H1Plugin.configure({ inputRules: [HeadingRules.markdown()], node: { component: H1Element }, rules: headingBreak }),
   H2Plugin.configure({ inputRules: [HeadingRules.markdown()], node: { component: H2Element }, rules: headingBreak }),
@@ -88,6 +97,11 @@ export const notePlugins = [
     inputRules: [BlockquoteRules.markdown()],
     node: { component: BlockquoteElement },
   }),
+  CalloutPlugin,
+  ColumnGroupPlugin,
+  ColumnPlugin,
+  ImagePlugin,
+  WikiLinkPlugin,
   HorizontalRulePlugin.configure({
     inputRules: [
       HorizontalRuleRules.markdown({ variant: '-' }),
@@ -102,6 +116,10 @@ export const notePlugins = [
     inputRules: [ItalicRules.markdown({ variant: '*' }), ItalicRules.markdown({ variant: '_' })],
   }),
   StrikethroughPlugin.configure({ inputRules: [StrikethroughRules.markdown()] }),
+  HighlightPlugin.configure({
+    inputRules: [highlightInputRule],
+    node: { component: HighlightLeaf },
+  }),
   CodePlugin.configure({ inputRules: [CodeRules.markdown()], node: { component: CodeLeaf } }),
   IndentPlugin.configure({
     inject: { targetPlugins: listTargets },
@@ -160,3 +178,5 @@ export const notePlugins = [
   TrailingBlockPlugin.configure({ options: { type: KEYS.p } }),
   noteMarkdownPlugin,
 ] as AnyPluginConfig[]
+
+registerNotePreviewPlugins(notePlugins)

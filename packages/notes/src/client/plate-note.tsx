@@ -1,25 +1,34 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { ListStyleType, toggleList } from '@platejs/list'
 import { insertTable } from '@platejs/table'
 import {
   Bold,
   Code,
+  Columns2,
+  Download,
   Eye,
   FileCode2,
   Heading2,
+  Highlighter,
+  ImagePlus,
+  Info,
   Italic,
   Link,
+  Link2,
   List,
   ListOrdered,
+  ListTodo,
+  ListTree,
   MessageSquarePlus,
   Quote,
   Radical,
   Search,
   Sigma,
+  SlidersHorizontal,
   Strikethrough,
   Table,
+  Workflow,
 } from 'lucide-react'
-import { ElementApi, KEYS, NodeApi, type TElement, type TRange } from 'platejs'
+import { KEYS, type TCodeBlockElement } from 'platejs'
 import {
   Plate,
   PlateContent,
@@ -28,55 +37,48 @@ import {
   usePlateEditor,
   type PlateEditor,
 } from 'platejs/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { editorClassName, editorContainerClassName, editorContentClassName, editorTextStyle } from './editor-surface'
 import {
-  frontmatterInterior,
-  joinNoteFrontmatter,
-  parseFrontmatterProperties,
-  splitNoteFrontmatter,
-} from './frontmatter'
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type ReactNode,
+} from 'react'
+import { CALLOUT_KEY, type TCalloutElement } from './callout'
+import { insertColumnGroup } from './columns'
+import { editorClassName, editorContainerClassName, editorContentClassName, editorTextStyle } from './editor-surface'
+import { FindReplaceBar } from './find-replace-bar'
+import { joinNoteFrontmatter, splitNoteFrontmatter } from './frontmatter'
+import { FrontmatterPanel } from './frontmatter-panel'
 import { deserializeNoteMarkdown, serializeNoteMarkdown } from './markdown-kit'
-import { messageOf, shown } from './messages'
-import { noteFindPlugin, notePlugins } from './plate-kit'
+import { MarkdownExportDialog } from './markdown-export-dialog'
+import { messageOf, noteStem, shown } from './messages'
+import {
+  blobToBase64,
+  NoteDocContext,
+  type NoteDocContextValue,
+  type NotesT,
+} from './note-doc-context'
+import { notePlugins } from './plate-kit'
+import {
+  detectEditorSlashTrigger,
+  SlashCommandMenu,
+  type SlashTrigger,
+} from './slash-command-menu'
 import { plateDocumentText, textStats, type NoteStats } from './stats'
+import { TocSidebar } from './toc-sidebar'
 import { Toolbar, ToolbarButton } from './toolbar'
 import { TooltipProvider } from './tooltip'
-
-type NotesT = PropsLocale<'agentero.notes'>['t']
-
-function findMatches(editor: PlateEditor, search: string): TRange[] {
-  const query = search.trim().toLowerCase()
-  if (query === '') return []
-  const matches: TRange[] = []
-  for (const [node, path] of editor.api.nodes({
-    at: [],
-    match: candidate => ElementApi.isElement(candidate) && editor.api.isBlock(candidate),
-  })) {
-    const block = node as TElement
-    if (block.children.some(child => ElementApi.isElement(child) && editor.api.isBlock(child))) continue
-    const texts = [...NodeApi.texts(block)]
-    if (texts.length === 0) continue
-    const bounds: { path: number[], start: number, end: number }[] = []
-    let pos = 0
-    for (const [text, relative] of texts) {
-      bounds.push({ path: [...path, ...relative], start: pos, end: pos + text.text.length })
-      pos += text.text.length
-    }
-    const content = texts.map(([text]) => text.text).join('').toLowerCase()
-    let index = content.indexOf(query)
-    while (index !== -1) {
-      const end = index + query.length
-      const pointAt = (offset: number) => {
-        const segment = bounds.find(item => offset <= item.end) ?? bounds[bounds.length - 1]
-        return { offset: offset - (segment?.start ?? 0), path: segment?.path ?? path }
-      }
-      matches.push({ anchor: pointAt(index), focus: pointAt(end) })
-      index = content.indexOf(query, end)
-    }
-  }
-  return matches
-}
+import type { AssetUploadResult, NotesWikiFace, WikiResolveResult } from './types'
+import {
+  detectEditorWikiTrigger,
+  WikiLinkSuggestion,
+  type OverlayKeyController,
+  type WikiCompletionTrigger,
+} from './wiki-link-suggestion'
 
 function formatChatContext(notePath: string | undefined, content: string, selection: boolean): string {
   const trimmed = content.trim()
@@ -87,6 +89,32 @@ function formatChatContext(notePath: string | undefined, content: string, select
     : `Note ${label}:\n\n\`\`\`markdown\n${trimmed}\n\`\`\``
 }
 
+function extractTargetFragment(rawTarget: string): { markId?: string, page?: number } {
+  const markMatch = /#mark=([A-Za-z0-9_-]+)/.exec(rawTarget)
+  if (markMatch?.[1]) return { markId: markMatch[1] }
+  const pageMatch = /#page=(\d+)/.exec(rawTarget)
+  if (pageMatch?.[1]) return { page: Number(pageMatch[1]) }
+  const atIndex = rawTarget.lastIndexOf('@')
+  if (atIndex >= 0) {
+    const candidate = rawTarget.slice(atIndex + 1).trim()
+    if (/^[A-Za-z0-9_-]+$/.test(candidate)) return { markId: candidate }
+  }
+  return {}
+}
+
+function extractMarkIdFromResolved(resolved: WikiResolveResult, rawTarget: string): string | undefined {
+  const mark = resolved.mark
+  if (mark !== null && typeof mark === 'object') {
+    const rec = mark as Record<string, unknown>
+    if (typeof rec.id === 'string' && rec.id.trim() !== '') return rec.id.trim()
+    if (rec.annotation !== null && typeof rec.annotation === 'object') {
+      const annId = (rec.annotation as Record<string, unknown>).id
+      if (typeof annId === 'string' && annId.trim() !== '') return annId.trim()
+    }
+  }
+  return extractTargetFragment(rawTarget).markId
+}
+
 export function PlateNote({
   markdown,
   notePath,
@@ -95,6 +123,12 @@ export function PlateNote({
   aside,
   onMarkdown,
   onSendToChat,
+  searchWikiTargets,
+  resolveWikiTarget,
+  uploadNoteAsset,
+  fetchAssetDataUrl,
+  fetchCjkFont,
+  openTarget,
   t,
 }: {
   markdown: string
@@ -105,9 +139,10 @@ export function PlateNote({
   onMarkdown: (value: string) => void
   onSendToChat?: (text: string) => Promise<void>
   t: NotesT
-}): ReactNode {
+} & NotesWikiFace): ReactNode {
   const initialSplit = useMemo(() => splitNoteFrontmatter(markdown), [markdown])
   const [frontmatterRaw, setFrontmatterRaw] = useState(initialSplit.raw)
+  const [propertiesExpanded, setPropertiesExpanded] = useState(false)
   const frontmatterRef = useRef(initialSplit.raw)
   frontmatterRef.current = frontmatterRaw
 
@@ -123,18 +158,169 @@ export function PlateNote({
   const [mode, setMode] = useState<'rich' | 'source'>('rich')
   const [sourceText, setSourceText] = useState(markdown)
   const sourceInputRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
   const [findOpen, setFindOpen] = useState(false)
-  const [chatNotice, setChatNotice] = useState<{ kind: 'ok' | 'err', text: string } | undefined>(undefined)
+  const [findFocusTick, setFindFocusTick] = useState(0)
+  const [tocOpen, setTocOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err', text: string } | undefined>(undefined)
+
+  const [wikiTrigger, setWikiTrigger] = useState<WikiCompletionTrigger | null>(null)
+  const [slashTrigger, setSlashTrigger] = useState<SlashTrigger | null>(null)
+  const wikiControllerRef = useRef<OverlayKeyController | null>(null)
+  const slashControllerRef = useRef<OverlayKeyController | null>(null)
 
   useEffect(() => {
     baseline.current = serializeNoteMarkdown(editor)
   }, [editor])
 
   useEffect(() => {
-    if (chatNotice === undefined) return
-    const timer = setTimeout(() => { setChatNotice(undefined) }, 2400)
-    return () => { clearTimeout(timer) }
-  }, [chatNotice])
+    if (statusNotice === undefined) return
+    const timer = window.setTimeout(() => { setStatusNotice(undefined) }, 2600)
+    return () => { window.clearTimeout(timer) }
+  }, [statusNotice])
+
+  const openFindBar = useCallback(() => {
+    setFindOpen(true)
+    setFindFocusTick(tick => tick + 1)
+  }, [])
+
+  const handleFrontmatterChange = useCallback((nextRaw: string) => {
+    frontmatterRef.current = nextRaw
+    setFrontmatterRaw(nextRaw)
+    richDirty.current = true
+    const currentBody = baseline.current ?? serializeNoteMarkdown(editor)
+    const joined = joinNoteFrontmatter(nextRaw, currentBody)
+    latestRaw.current = joined
+    onMarkdown(joined)
+  }, [editor, onMarkdown])
+
+  const uploadImageBlob = useCallback(async (blob: Blob, preferredName?: string): Promise<AssetUploadResult> => {
+    if (uploadNoteAsset === undefined) throw new Error('unsupported')
+    const ext = blob.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png'
+    const name = preferredName && preferredName.trim() !== '' ? preferredName.trim() : `image-${Date.now()}.${ext}`
+    const dataBase64 = await blobToBase64(blob)
+    return uploadNoteAsset({ baseNotePath: notePath, name, dataBase64 })
+  }, [notePath, uploadNoteAsset])
+
+  const insertImageFiles = useCallback(async (files: readonly File[]) => {
+    const images = files.filter(file => file.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg)$/i.test(file.name))
+    if (images.length === 0) return
+    setStatusNotice({ kind: 'ok', text: t('imageUploading') })
+    try {
+      for (const file of images) {
+        const uploaded = await uploadImageBlob(file, file.name)
+        const targetUrl = uploaded.markdownPath || uploaded.path
+        const stem = noteStem(file.name).replace(/\.[^.]+$/, '') || 'image'
+        if (mode === 'source') {
+          const snippet = `![${stem}](${targetUrl})`
+          setSourceText((prev) => {
+            const next = prev.endsWith('\n') || prev === '' ? `${prev}${snippet}\n` : `${prev}\n${snippet}\n`
+            latestRaw.current = next
+            onMarkdown(next)
+            return next
+          })
+        } else {
+          editor.tf.insertNodes({
+            type: KEYS.img,
+            url: targetUrl,
+            alt: stem,
+            caption: [{ text: stem }],
+            children: [{ text: '' }],
+          })
+        }
+      }
+      setStatusNotice(undefined)
+    } catch (error) {
+      setStatusNotice({ kind: 'err', text: shown(messageOf(error), t('imageUploadFailed'), t) })
+    }
+  }, [editor, mode, onMarkdown, t, uploadImageBlob])
+
+  const navigateWikiTarget = useCallback(async (rawTarget: string, preResolved?: WikiResolveResult) => {
+    const trimmed = rawTarget.trim()
+    if (trimmed === '') return
+    const resolved = preResolved ?? (resolveWikiTarget ? await resolveWikiTarget(trimmed) : { kind: 'missing' as const })
+    const fragment = extractTargetFragment(trimmed)
+
+    if (resolved.kind === 'annotation') {
+      const paperBase = (resolved.paperPath ?? resolved.path ?? trimmed.split(/[#@]/)[0] ?? '').replace(/\/+$/, '')
+      if (paperBase !== '') {
+        const markId = extractMarkIdFromResolved(resolved, trimmed)
+        const jump = markId
+          ? `${paperBase}#mark=${markId}`
+          : resolved.page !== undefined
+            ? `${paperBase}#page=${resolved.page}`
+            : paperBase
+        openTarget?.('paper', jump)
+        return
+      }
+    }
+
+    if (resolved.kind === 'paper') {
+      const paperBase = (resolved.paperPath ?? resolved.path ?? trimmed.split(/[#@]/)[0] ?? '').replace(/\/+$/, '')
+      if (paperBase !== '') {
+        const page = fragment.page ?? resolved.page
+        const jump = fragment.markId
+          ? `${paperBase}#mark=${fragment.markId}`
+          : page !== undefined
+            ? `${paperBase}#page=${page}`
+            : paperBase
+        openTarget?.('paper', jump)
+        return
+      }
+    }
+
+    if (resolved.kind === 'note' && resolved.path) {
+      openTarget?.('note', resolved.path)
+      return
+    }
+
+    // Client-side fallback if host returned missing or is offline.
+    const cleanPath = (trimmed.split(/[#@]/)[0] ?? trimmed).replace(/\/+$/, '')
+    if (cleanPath.startsWith('papers/') && (!cleanPath.toLowerCase().endsWith('.md') || fragment.markId !== undefined || fragment.page !== undefined)) {
+      const paperDir = cleanPath.toLowerCase().endsWith('.md')
+        ? cleanPath.slice(0, cleanPath.lastIndexOf('/'))
+        : cleanPath
+      const jump = fragment.markId
+        ? `${paperDir}#mark=${fragment.markId}`
+        : fragment.page !== undefined
+          ? `${paperDir}#page=${fragment.page}`
+          : paperDir
+      openTarget?.('paper', jump)
+      return
+    }
+
+    const candidateNote = cleanPath.toLowerCase().endsWith('.md')
+      ? cleanPath
+      : (cleanPath.startsWith('notes/') ? `${cleanPath}.md` : `notes/${cleanPath}.md`)
+    openTarget?.('note', candidateNote)
+  }, [openTarget, resolveWikiTarget])
+
+  const docContextValue = useMemo<NoteDocContextValue>(() => ({
+    notePath,
+    t,
+    embedDepth: 0,
+    embedAncestry: notePath ? [notePath] : [],
+    exportMode: false,
+    expandEmbeds: false,
+    searchWikiTargets: async query => (searchWikiTargets ? searchWikiTargets(query) : []),
+    resolveWikiTarget: async target => (resolveWikiTarget ? resolveWikiTarget(target) : { kind: 'missing' }),
+    uploadImageBlob,
+    loadAssetDataUrl: async pathOrUrl => (fetchAssetDataUrl ? fetchAssetDataUrl(pathOrUrl) : null),
+    loadCjkFont: async () => (fetchCjkFont ? fetchCjkFont() : null),
+    navigateWikiTarget,
+    openImagePicker: () => { fileInputRef.current?.click() },
+  }), [
+    fetchAssetDataUrl,
+    fetchCjkFont,
+    navigateWikiTarget,
+    notePath,
+    resolveWikiTarget,
+    searchWikiTargets,
+    t,
+    uploadImageBlob,
+  ])
 
   const enterSource = useCallback(() => {
     const full = richDirty.current
@@ -143,6 +329,8 @@ export function PlateNote({
     latestRaw.current = full
     setSourceText(full)
     setFindOpen(false)
+    setWikiTrigger(null)
+    setSlashTrigger(null)
     setMode('source')
   }, [editor])
 
@@ -183,196 +371,203 @@ export function PlateNote({
     if (payload === '') return
     try {
       await onSendToChat(payload)
-      setChatNotice({ kind: 'ok', text: t('sentToChat') })
+      setStatusNotice({ kind: 'ok', text: t('sentToChat') })
     } catch (error) {
-      setChatNotice({ kind: 'err', text: shown(messageOf(error), t('sendFailed'), t) })
+      setStatusNotice({ kind: 'err', text: shown(messageOf(error), t('sendFailed'), t) })
     }
   }, [editor, mode, notePath, onSendToChat, sourceText, t])
 
+  const syncCompletionOverlays = useCallback(() => {
+    if (mode !== 'rich') return
+    const nextWiki = detectEditorWikiTrigger(editor)
+    setWikiTrigger(nextWiki)
+    setSlashTrigger(nextWiki === null ? detectEditorSlashTrigger(editor) : null)
+  }, [editor, mode])
+
+  const exportSplit = useMemo(() => {
+    if (!exportOpen) return { raw: '', body: '' }
+    if (mode === 'source') return splitNoteFrontmatter(sourceText)
+    return {
+      raw: frontmatterRaw,
+      body: serializeNoteMarkdown(editor),
+    }
+  }, [editor, exportOpen, frontmatterRaw, mode, sourceText])
+
   return (
-    <Plate
-      editor={editor}
-      onChange={() => {
-        if (mode !== 'rich' || baseline.current === null) return
-        const next = serializeNoteMarkdown(editor)
-        if (next === baseline.current) return
-        baseline.current = next
-        richDirty.current = true
-        const joined = joinNoteFrontmatter(frontmatterRef.current, next)
-        latestRaw.current = joined
-        onMarkdown(joined)
-      }}
-    >
-      <NoteSurface
-        mode={mode}
-        sourceText={sourceText}
-        sourceInputRef={sourceInputRef}
-        frontmatterRaw={frontmatterRaw}
-        findOpen={findOpen}
-        placeholder={placeholder}
-        trailing={trailing}
-        aside={aside}
-        chatNotice={chatNotice}
-        t={t}
-        onFind={setFindOpen}
-        onToggleMode={handleToggleMode}
-        onEnterSource={enterSource}
-        onSourceChange={(value) => {
-          setSourceText(value)
-          latestRaw.current = value
-          onMarkdown(value)
+    <NoteDocContext.Provider value={docContextValue}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(event) => {
+          const picked = event.target.files ? [...event.target.files] : []
+          event.target.value = ''
+          if (picked.length > 0) void insertImageFiles(picked)
         }}
-        onSendToChat={onSendToChat === undefined ? undefined : () => { void handleSendToChat() }}
       />
-    </Plate>
-  )
-}
+      <Plate
+        editor={editor}
+        onChange={() => {
+          syncCompletionOverlays()
+          if (mode !== 'rich' || baseline.current === null) return
+          const next = serializeNoteMarkdown(editor)
+          if (next === baseline.current) return
+          baseline.current = next
+          richDirty.current = true
+          const joined = joinNoteFrontmatter(frontmatterRef.current, next)
+          latestRaw.current = joined
+          onMarkdown(joined)
+        }}
+      >
+        <div className="@container/editor relative flex min-h-0 flex-1 flex-col" style={editorTextStyle}>
+          <NoteFormatBar
+            mode={mode}
+            findOpen={findOpen}
+            tocOpen={tocOpen}
+            propertiesActive={frontmatterRaw !== '' || propertiesExpanded}
+            trailing={trailing}
+            t={t}
+            onFind={() => {
+              if (findOpen) setFindOpen(false)
+              else openFindBar()
+            }}
+            onToggleToc={() => { setTocOpen(open => !open) }}
+            onToggleProperties={() => { setPropertiesExpanded(open => !open) }}
+            onUploadImage={() => { fileInputRef.current?.click() }}
+            onOpenWikiTrigger={syncCompletionOverlays}
+            onOpenExport={() => { setExportOpen(true) }}
+            onToggleMode={handleToggleMode}
+            onSendToChat={onSendToChat === undefined ? undefined : () => { void handleSendToChat() }}
+          />
 
-function NoteSurface({
-  mode,
-  sourceText,
-  sourceInputRef,
-  frontmatterRaw,
-  findOpen,
-  placeholder,
-  trailing,
-  aside,
-  chatNotice,
-  t,
-  onFind,
-  onToggleMode,
-  onEnterSource,
-  onSourceChange,
-  onSendToChat,
-}: {
-  mode: 'rich' | 'source'
-  sourceText: string
-  sourceInputRef: React.RefObject<HTMLTextAreaElement>
-  frontmatterRaw: string
-  findOpen: boolean
-  placeholder?: string
-  trailing?: ReactNode
-  aside?: ReactNode
-  chatNotice?: { kind: 'ok' | 'err', text: string }
-  t: NotesT
-  onFind: (open: boolean) => void
-  onToggleMode: () => void
-  onEnterSource: () => void
-  onSourceChange: (next: string) => void
-  onSendToChat?: () => void
-}): ReactNode {
-  return (
-    <div className="@container/editor relative flex min-h-0 flex-1 flex-col" style={editorTextStyle}>
-      <NoteFormatBar
-        mode={mode}
-        trailing={trailing}
-        t={t}
-        onFind={() => { onFind(true) }}
-        onToggleMode={onToggleMode}
-        onSendToChat={onSendToChat}
-      />
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {mode === 'rich' && findOpen ? <FindBar t={t} onClose={() => { onFind(false) }} /> : null}
-          {mode === 'rich' ? (
-            <>
-              {frontmatterRaw !== '' ? (
-                <FrontmatterBanner raw={frontmatterRaw} t={t} onEditInSource={onEnterSource} />
+          <div className="flex min-h-0 flex-1">
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+              {mode === 'rich' && findOpen ? (
+                <FindReplaceBar
+                  focusTick={findFocusTick}
+                  t={t}
+                  onClose={() => { setFindOpen(false) }}
+                />
               ) : null}
-              <PlateContent
-                className={`${editorContainerClassName} ${editorClassName} ${editorContentClassName} min-h-0 flex-1 h-auto!`}
-                placeholder={placeholder}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-                    event.preventDefault()
-                    onFind(true)
-                  }
-                  if (event.key === 'Escape') onFind(false)
-                }}
-              />
-            </>
-          ) : (
-            <textarea
-              ref={sourceInputRef}
-              aria-label={t('sourceLabel')}
-              value={sourceText}
-              placeholder={placeholder}
-              spellCheck={false}
-              onChange={(event) => { onSourceChange(event.target.value) }}
-              className="min-h-0 w-full flex-1 resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-12 font-mono text-foreground text-sm leading-relaxed outline-none"
-            />
-          )}
-          <NoteStatusFooter mode={mode} sourceText={sourceText} chatNotice={chatNotice} t={t} />
-        </div>
-        {aside}
-      </div>
-    </div>
-  )
-}
 
-function FrontmatterBanner({
-  raw,
-  t,
-  onEditInSource,
-}: {
-  raw: string
-  t: NotesT
-  onEditInSource: () => void
-}): ReactNode {
-  const [expanded, setExpanded] = useState(false)
-  const interior = useMemo(() => frontmatterInterior(raw), [raw])
-  const parsed = useMemo(() => parseFrontmatterProperties(interior), [interior])
-  if (interior.trim() === '') return null
-  const count = parsed.ok ? parsed.properties.length : interior.split('\n').filter(line => /^[^:\s#][^:]*:/.test(line)).length
+              {mode === 'rich' ? (
+                <>
+                  <FrontmatterPanel
+                    raw={frontmatterRaw}
+                    expanded={propertiesExpanded}
+                    t={t}
+                    onExpandedChange={setPropertiesExpanded}
+                    onFrontmatterChange={handleFrontmatterChange}
+                  />
+                  <PlateContent
+                    className={`${editorContainerClassName} ${editorClassName} ${editorContentClassName} min-h-0 flex-1 h-auto!`}
+                    placeholder={placeholder}
+                    onKeyDownCapture={(event) => {
+                      if (wikiControllerRef.current?.onKeyDown(event)) return
+                      if (slashControllerRef.current?.onKeyDown(event)) return
+                      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+                        event.preventDefault()
+                        openFindBar()
+                      }
+                    }}
+                    onBlur={() => {
+                      window.setTimeout(() => {
+                        setWikiTrigger(null)
+                        setSlashTrigger(null)
+                      }, 150)
+                    }}
+                    onPaste={(event: ClipboardEvent<HTMLDivElement>) => {
+                      const items = [...(event.clipboardData?.items ?? [])]
+                      const imageFiles: File[] = []
+                      for (const item of items) {
+                        if (item.kind === 'file' && item.type.startsWith('image/')) {
+                          const file = item.getAsFile()
+                          if (file !== null) imageFiles.push(file)
+                        }
+                      }
+                      if (imageFiles.length > 0 && uploadNoteAsset !== undefined) {
+                        event.preventDefault()
+                        void insertImageFiles(imageFiles)
+                      }
+                    }}
+                    onDragOver={(event: DragEvent<HTMLDivElement>) => {
+                      if (event.dataTransfer.types.includes('Files')) {
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = 'copy'
+                      }
+                    }}
+                    onDrop={(event: DragEvent<HTMLDivElement>) => {
+                      const files = [...(event.dataTransfer?.files ?? [])]
+                      const images = files.filter(f => f.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg)$/i.test(f.name))
+                      if (images.length > 0 && uploadNoteAsset !== undefined) {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        void insertImageFiles(images)
+                      }
+                    }}
+                  />
+                </>
+              ) : (
+                <textarea
+                  ref={sourceInputRef}
+                  aria-label={t('sourceLabel')}
+                  value={sourceText}
+                  placeholder={placeholder}
+                  spellCheck={false}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setSourceText(value)
+                    latestRaw.current = value
+                    onMarkdown(value)
+                  }}
+                  className="min-h-0 w-full flex-1 resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-12 font-mono text-foreground text-sm leading-relaxed outline-none"
+                />
+              )}
 
-  return (
-    <div className="shrink-0 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground"
-          onClick={() => { setExpanded(open => !open) }}
-        >
-          <span>{t('properties')}</span>
-          {count > 0 ? <span className="rounded bg-muted px-1.5 py-0.2 text-[11px] tabular-nums">{count}</span> : null}
-        </button>
-        <button
-          type="button"
-          className="text-muted-foreground hover:text-foreground hover:underline"
-          onClick={onEditInSource}
-        >
-          {t('editInSource')}
-        </button>
-      </div>
-      {expanded ? (
-        parsed.ok && parsed.properties.length > 0 ? (
-          <div className="mt-1.5 flex flex-col gap-1">
-            {parsed.properties.map(prop => (
-              <div key={prop.key} className="flex items-baseline gap-2">
-                <span className="w-20 shrink-0 truncate font-mono text-[11px] text-muted-foreground">{prop.key}</span>
-                <span className="min-w-0 flex-1 truncate text-foreground">
-                  {prop.kind === 'list' ? prop.items.join(', ') : prop.value}
-                </span>
-              </div>
-            ))}
+              <NoteStatusFooter mode={mode} sourceText={sourceText} notice={statusNotice} t={t} />
+            </div>
+
+            {mode === 'rich' && tocOpen ? (
+              <TocSidebar t={t} onClose={() => { setTocOpen(false) }} />
+            ) : null}
+            {aside}
           </div>
-        ) : (
-          <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">{interior}</pre>
-        )
-      ) : null}
-    </div>
+
+          <WikiLinkSuggestion
+            trigger={mode === 'rich' ? wikiTrigger : null}
+            controllerRef={wikiControllerRef}
+            onClose={() => { setWikiTrigger(null) }}
+          />
+          <SlashCommandMenu
+            trigger={mode === 'rich' ? slashTrigger : null}
+            controllerRef={slashControllerRef}
+            onClose={() => { setSlashTrigger(null) }}
+            onOpenWikiMenu={syncCompletionOverlays}
+          />
+          <MarkdownExportDialog
+            open={exportOpen}
+            notePath={notePath}
+            frontmatterRaw={exportSplit.raw}
+            bodyMarkdown={exportSplit.body}
+            onClose={() => { setExportOpen(false) }}
+          />
+        </div>
+      </Plate>
+    </NoteDocContext.Provider>
   )
 }
 
 function NoteStatusFooter({
   mode,
   sourceText,
-  chatNotice,
+  notice,
   t,
 }: {
   mode: 'rich' | 'source'
   sourceText: string
-  chatNotice?: { kind: 'ok' | 'err', text: string }
+  notice?: { kind: 'ok' | 'err', text: string }
   t: NotesT
 }): ReactNode {
   const children = useEditorSelector(editor => editor.children, [])
@@ -381,14 +576,14 @@ function NoteStatusFooter({
   ))
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       const nextText = mode === 'source'
         ? splitNoteFrontmatter(sourceText).body
         : plateDocumentText(children)
       const next = textStats(nextText)
-      setStats(prev => prev.words === next.words && prev.chars === next.chars ? prev : next)
+      setStats(prev => (prev.words === next.words && prev.chars === next.chars ? prev : next))
     }, 180)
-    return () => { clearTimeout(timer) }
+    return () => { window.clearTimeout(timer) }
   }, [children, mode, sourceText])
 
   return (
@@ -397,8 +592,8 @@ function NoteStatusFooter({
       className="flex h-6 shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-background/90 px-3 text-muted-foreground text-xs tabular-nums"
     >
       <div className="min-w-0 truncate">
-        {chatNotice !== undefined ? (
-          <span className={chatNotice.kind === 'err' ? 'text-destructive' : 'text-foreground'}>{chatNotice.text}</span>
+        {notice !== undefined ? (
+          <span className={notice.kind === 'err' ? 'text-destructive' : 'text-foreground'}>{notice.text}</span>
         ) : mode === 'source' ? (
           <span>{t('sourceLabel')}</span>
         ) : null}
@@ -414,16 +609,32 @@ function NoteStatusFooter({
 
 function NoteFormatBar({
   mode,
+  findOpen,
+  tocOpen,
+  propertiesActive,
   trailing,
   t,
   onFind,
+  onToggleToc,
+  onToggleProperties,
+  onUploadImage,
+  onOpenWikiTrigger,
+  onOpenExport,
   onToggleMode,
   onSendToChat,
 }: {
   mode: 'rich' | 'source'
+  findOpen: boolean
+  tocOpen: boolean
+  propertiesActive: boolean
   trailing?: ReactNode
   t: NotesT
   onFind: () => void
+  onToggleToc: () => void
+  onToggleProperties: () => void
+  onUploadImage: () => void
+  onOpenWikiTrigger: () => void
+  onOpenExport: () => void
   onToggleMode: () => void
   onSendToChat?: () => void
 }): ReactNode {
@@ -449,6 +660,9 @@ function NoteFormatBar({
               <FormatButton label={t('strike')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.strikethrough) }) }}>
                 <Strikethrough />
               </FormatButton>
+              <FormatButton label={t('highlight')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.highlight) }) }}>
+                <Highlighter />
+              </FormatButton>
               <FormatButton label={t('code')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.code) }) }}>
                 <Code />
               </FormatButton>
@@ -462,12 +676,41 @@ function NoteFormatBar({
               <FormatButton label={t('numberedList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: ListStyleType.Decimal }) }) }}>
                 <ListOrdered />
               </FormatButton>
+              <FormatButton label={t('todoList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: 'todo' }) }) }}>
+                <ListTodo />
+              </FormatButton>
               <FormatButton label={t('quote')} onClick={() => { run(() => { editor.tf.toggleBlock(KEYS.blockquote) }) }}>
                 <Quote />
               </FormatButton>
+              <FormatButton label={t('callout')} onClick={() => {
+                run(() => {
+                  editor.tf.insertNodes({
+                    type: CALLOUT_KEY,
+                    calloutType: 'note',
+                    calloutTypeRaw: 'NOTE',
+                    children: [{ type: editor.getType(KEYS.p), children: [{ text: '' }] }],
+                  } as TCalloutElement)
+                })
+              }}>
+                <Info />
+              </FormatButton>
+              <FormatButton label={t('columns2')} onClick={() => { run(() => { insertColumnGroup(editor, 2) }) }}>
+                <Columns2 />
+              </FormatButton>
               <BarGap />
-              <FormatButton label={t('link')} onClick={() => { run(() => { insertLink(editor) }) }}>
+              <FormatButton label={t('link')} onClick={() => { run(() => { insertExternalLink(editor) }) }}>
                 <Link />
+              </FormatButton>
+              <FormatButton label={t('wikilink')} onClick={() => {
+                run(() => {
+                  editor.tf.insertText('[[')
+                  window.requestAnimationFrame(onOpenWikiTrigger)
+                })
+              }}>
+                <Link2 />
+              </FormatButton>
+              <FormatButton label={t('uploadImage')} onClick={onUploadImage}>
+                <ImagePlus />
               </FormatButton>
               <FormatButton label={t('table')} onClick={() => { run(() => { insertTable(editor, { rowCount: 3, colCount: 3 }) }) }}>
                 <Table />
@@ -494,12 +737,36 @@ function NoteFormatBar({
               }}>
                 <Radical />
               </FormatButton>
+              <FormatButton label={t('mermaidDiagram')} onClick={() => {
+                run(() => {
+                  const codeLineType = editor.getType(KEYS.codeLine)
+                  editor.tf.insertNodes({
+                    type: editor.getType(KEYS.codeBlock),
+                    lang: 'mermaid',
+                    children: [
+                      { type: codeLineType, children: [{ text: 'flowchart LR' }] },
+                      { type: codeLineType, children: [{ text: '  A["Start"] --> B["Result"]' }] },
+                    ],
+                  } as TCodeBlockElement)
+                })
+              }}>
+                <Workflow />
+              </FormatButton>
               <BarGap />
-              <FormatButton label={t('find')} onClick={onFind}>
+              <FormatButton label={t('properties')} active={propertiesActive} onClick={onToggleProperties}>
+                <SlidersHorizontal />
+              </FormatButton>
+              <FormatButton label={t('find')} active={findOpen} onClick={onFind}>
                 <Search />
+              </FormatButton>
+              <FormatButton label={t('outline')} active={tocOpen} onClick={onToggleToc}>
+                <ListTree />
               </FormatButton>
             </>
           ) : null}
+          <FormatButton label={t('exportNote')} onClick={onOpenExport}>
+            <Download />
+          </FormatButton>
           <FormatButton label={rich ? t('sourceMode') : t('richMode')} active={!rich} onClick={onToggleMode}>
             {rich ? <FileCode2 /> : <Eye />}
           </FormatButton>
@@ -516,7 +783,7 @@ function NoteFormatBar({
 }
 
 function BarGap(): ReactNode {
-  return <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border" />
+  return <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
 }
 
 function FormatButton({
@@ -544,7 +811,7 @@ function FormatButton({
   )
 }
 
-function insertLink(editor: PlateEditor): void {
+function insertExternalLink(editor: PlateEditor): void {
   const selected = editor.api.string(editor.selection ?? undefined).trim()
   const url = window.prompt('https://', selected.startsWith('http') ? selected : 'https://')
   if (url === null || url.trim() === '') return
@@ -553,97 +820,4 @@ function insertLink(editor: PlateEditor): void {
     url: url.trim(),
     children: [{ text: selected === '' ? url.trim() : selected }],
   })
-}
-
-function FindBar({ t, onClose }: { t: NotesT, onClose: () => void }): ReactNode {
-  const editor = useEditorRef()
-  const [query, setQuery] = useState('')
-  const [replacement, setReplacement] = useState('')
-  const [index, setIndex] = useState(0)
-  const matches = findMatches(editor, query)
-  const current = matches.length === 0 ? -1 : index % matches.length
-
-  useEffect(() => {
-    editor.setOption(noteFindPlugin, 'search', query.trim())
-    editor.api.redecorate()
-    return () => {
-      editor.setOption(noteFindPlugin, 'search', '')
-      editor.api.redecorate()
-    }
-  }, [editor, query])
-
-  const go = (target: number): void => {
-    if (matches.length === 0) return
-    const next = (target + matches.length) % matches.length
-    const range = matches[next]
-    if (range === undefined) return
-    setIndex(next)
-    editor.tf.select(range)
-    const node = editor.api.node(range.anchor)?.[0]
-    if (node !== undefined) editor.api.toDOMNode(node)?.scrollIntoView({ block: 'nearest' })
-  }
-
-  const replaceCurrent = (): void => {
-    const range = matches[current]
-    if (range === undefined) return
-    editor.tf.select(range)
-    editor.tf.insertText(replacement)
-    setIndex(current)
-  }
-
-  const replaceAll = (): void => {
-    editor.tf.withoutNormalizing(() => {
-      for (const range of [...matches].reverse()) editor.tf.insertText(replacement, { at: range })
-    })
-  }
-
-  useEffect(() => {
-    document.querySelector<HTMLInputElement>('[data-note-find]')?.focus()
-  }, [])
-
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2 py-1">
-      <input
-        data-note-find
-        value={query}
-        aria-label={t('find')}
-        placeholder={t('find')}
-        className="h-7 w-28 rounded-md border border-border bg-transparent px-2 text-sm outline-none"
-        onChange={(event) => {
-          setQuery(event.target.value)
-          setIndex(0)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            onClose()
-          }
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            go(event.shiftKey ? current - 1 : current + 1)
-          }
-        }}
-      />
-      <span className="text-muted-foreground text-xs">{matches.length === 0 ? '0' : `${current + 1}/${matches.length}`}</span>
-      <TextButton label={t('findPrevious')} onClick={() => { go(current - 1) }} />
-      <TextButton label={t('findNext')} onClick={() => { go(current + 1) }} />
-      <input
-        value={replacement}
-        aria-label={t('replace')}
-        placeholder={t('replace')}
-        className="h-7 w-28 rounded-md border border-border bg-transparent px-2 text-sm outline-none"
-        onChange={(event) => { setReplacement(event.target.value) }}
-      />
-      <TextButton label={t('replaceOne')} onClick={replaceCurrent} />
-      <TextButton label={t('replaceAll')} onClick={replaceAll} />
-    </div>
-  )
-}
-
-function TextButton({ label, onClick }: { label: string, onClick: () => void }): ReactNode {
-  return (
-    <button type="button" className="h-7 rounded-md border-0 bg-transparent px-1.5 text-muted-foreground text-xs shadow-none hover:bg-muted hover:text-foreground" onMouseDown={(event) => { event.preventDefault() }} onClick={onClick}>
-      {label}
-    </button>
-  )
 }

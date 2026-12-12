@@ -3,10 +3,21 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { flushAutosaves } from './autosave-queue'
-import { NotesArtwork, NotesPanel } from './notes-panel'
+import { blobToDataUrl } from './note-doc-context'
 import { paperDirOfNote, rememberPaperNote, requestNote } from './note-requests'
+import { NotesArtwork, NotesPanel } from './notes-panel'
 import { PaperNotes } from './paper-notes'
-import type { NoteFile, NoteListItem, NotesChat, NotesFace, NotesListing, PaperNoteItem } from './types'
+import type {
+  AssetUploadResult,
+  NoteFile,
+  NoteListItem,
+  NotesChat,
+  NotesFace,
+  NotesListing,
+  PaperNoteItem,
+  WikiResolveResult,
+  WikiTargetItem,
+} from './types'
 
 /** Right-sidebar tab identity. The body registers under this key. */
 const TAB_ID = 'agentero-dsh-notes'
@@ -44,11 +55,83 @@ const zh = {
   italic: '斜体',
   strike: '删除线',
   code: '代码',
+  highlight: '高亮',
   heading: '标题',
+  heading1: '一级标题',
+  heading2: '二级标题',
+  heading3: '三级标题',
   bulletList: '无序列表',
   numberedList: '有序列表',
+  todoList: '待办列表',
   quote: '引用',
+  callout: '提示块',
+  calloutType: '切换提示类型',
+  calloutTitlePlaceholder: '提示标题',
+  calloutNote: '备注',
+  calloutTip: '技巧',
+  calloutImportant: '重要',
+  calloutWarning: '警告',
+  calloutCaution: '注意',
+  calloutAbstract: '摘要',
+  calloutInfo: '信息',
+  calloutTodo: '待办',
+  calloutSuccess: '成功',
+  calloutQuestion: '问题',
+  calloutDanger: '危险',
+  calloutExample: '示例',
+  calloutQuote: '引述',
+  codeBlock: '代码块',
+  copyCode: '复制代码',
+  copied: '已复制',
+  mermaidDiagram: 'Mermaid 图表',
+  mermaidPreview: '预览',
+  mermaidCode: '源码',
+  mermaidSplit: '分栏',
+  mermaidCopySource: '复制源码',
+  mermaidCopySvg: '复制 SVG',
+  mermaidFullscreen: '全屏查看',
+  mermaidExitFullscreen: '退出全屏',
+  mermaidZoomIn: '放大',
+  mermaidZoomOut: '缩小',
+  mermaidResetZoom: '重置缩放',
+  mermaidFit: '适应窗口',
+  mermaidError: 'Mermaid 语法错误，请检查图表源码',
+  image: '图片',
+  uploadImage: '上传图片',
+  imageUploading: '正在上传图片…',
+  imageUploadFailed: '图片上传失败',
+  imageCaptionPlaceholder: '添加图片说明…',
+  imageWidth: '图片宽度',
+  imageResetWidth: '自动宽度',
+  columns2: '双栏布局',
+  columns3: '三栏布局',
+  addColumn: '添加一栏',
+  unwrapColumns: '取消分栏',
+  horizontalRule: '分割线',
   link: '链接',
+  wikilink: '双链引用',
+  wikiSuggestTitle: '链接或嵌入知识库内容',
+  wikiSuggestEmpty: '没有匹配项',
+  wikiSuggestHint: '↑↓ 选择 · Enter 插入 · | 添加别名 · Esc 关闭',
+  wikiKindNote: '笔记',
+  wikiKindPaper: '论文',
+  wikiKindAnnotation: '批注',
+  wikiKindImage: '图片',
+  embedLoading: '正在加载嵌入内容…',
+  embedMissing: '找不到嵌入的目标',
+  embedMaxDepth: '已达到最大嵌套深度',
+  locateInPdf: '在 PDF 中定位',
+  openNote: '打开笔记',
+  pageBadge: '第 {page} 页',
+  slashMenuLabel: '插入块命令',
+  slashEmpty: '没有匹配的命令',
+  findClose: '关闭查找',
+  findToggleReplace: '展开/收起替换',
+  findNoResults: '无结果',
+  outline: '大纲目录',
+  outlineEmpty: '当前笔记暂无标题',
+  dragBlock: '拖动排序块',
+  insertBlockBelow: '在下方插入段落',
   table: '表格',
   equation: '公式',
   inlineEquation: '行内公式',
@@ -65,6 +148,32 @@ const zh = {
   sendFailed: '无法添加到对话',
   properties: '属性',
   editInSource: '在源码中编辑',
+  addProperty: '添加属性',
+  removeProperty: '删除属性',
+  propertyKeyPlaceholder: '属性名',
+  propertyValuePlaceholder: '属性值',
+  propertyItemPlaceholder: '输入后按回车添加…',
+  propertyType: '属性类型',
+  propertyTypeText: '文本',
+  propertyTypeList: '列表 / 标签',
+  propertyTypeCheckbox: '复选框',
+  propertyTypeDate: '日期',
+  propertyYamlMode: 'YAML 源码',
+  propertyFormMode: '表单视图',
+  propertyComplexFallback: '包含多行或嵌套 YAML，使用源码编辑',
+  exportNote: '导出笔记',
+  exportTitle: '导出笔记',
+  exportFormat: '导出格式',
+  exportFormatPng: 'PNG 长图',
+  exportFormatPdf: 'PDF 文档（可选中文字）',
+  exportFormatMd: 'Markdown (.md)',
+  exportExpandEmbeds: '完整展开内嵌卡片',
+  exportIncludeFrontmatter: '包含 YAML 属性头',
+  exportWatermark: '显示页脚水印',
+  exportConfirm: '导出',
+  exporting: '正在导出…',
+  exportFailed: '导出失败',
+  workspaceFollowing: '当前工作区',
   newNote: '新建笔记',
   newFolder: '新建文件夹',
   newNoteIn: '在此文件夹中新建笔记',
@@ -116,11 +225,83 @@ const en: typeof zh = {
   italic: 'Italic',
   strike: 'Strikethrough',
   code: 'Code',
+  highlight: 'Highlight',
   heading: 'Heading',
+  heading1: 'Heading 1',
+  heading2: 'Heading 2',
+  heading3: 'Heading 3',
   bulletList: 'Bulleted list',
   numberedList: 'Numbered list',
+  todoList: 'Todo list',
   quote: 'Quote',
+  callout: 'Callout',
+  calloutType: 'Change callout type',
+  calloutTitlePlaceholder: 'Callout title',
+  calloutNote: 'Note',
+  calloutTip: 'Tip',
+  calloutImportant: 'Important',
+  calloutWarning: 'Warning',
+  calloutCaution: 'Caution',
+  calloutAbstract: 'Abstract',
+  calloutInfo: 'Info',
+  calloutTodo: 'Todo',
+  calloutSuccess: 'Success',
+  calloutQuestion: 'Question',
+  calloutDanger: 'Danger',
+  calloutExample: 'Example',
+  calloutQuote: 'Quote',
+  codeBlock: 'Code block',
+  copyCode: 'Copy code',
+  copied: 'Copied',
+  mermaidDiagram: 'Mermaid diagram',
+  mermaidPreview: 'Preview',
+  mermaidCode: 'Code',
+  mermaidSplit: 'Split',
+  mermaidCopySource: 'Copy source',
+  mermaidCopySvg: 'Copy SVG',
+  mermaidFullscreen: 'Fullscreen',
+  mermaidExitFullscreen: 'Exit fullscreen',
+  mermaidZoomIn: 'Zoom in',
+  mermaidZoomOut: 'Zoom out',
+  mermaidResetZoom: 'Reset zoom',
+  mermaidFit: 'Fit to view',
+  mermaidError: 'Mermaid syntax error — check diagram source',
+  image: 'Image',
+  uploadImage: 'Upload image',
+  imageUploading: 'Uploading image…',
+  imageUploadFailed: 'Could not upload image',
+  imageCaptionPlaceholder: 'Add image caption…',
+  imageWidth: 'Image width',
+  imageResetWidth: 'Auto width',
+  columns2: '2-column layout',
+  columns3: '3-column layout',
+  addColumn: 'Add column',
+  unwrapColumns: 'Unwrap columns',
+  horizontalRule: 'Divider',
   link: 'Link',
+  wikilink: 'Wikilink',
+  wikiSuggestTitle: 'Link or embed vault item',
+  wikiSuggestEmpty: 'No matching targets',
+  wikiSuggestHint: '↑↓ Select · Enter insert · | alias · Esc close',
+  wikiKindNote: 'Note',
+  wikiKindPaper: 'Paper',
+  wikiKindAnnotation: 'Annotation',
+  wikiKindImage: 'Image',
+  embedLoading: 'Loading embedded content…',
+  embedMissing: 'Embedded target not found',
+  embedMaxDepth: 'Maximum embed nesting depth reached',
+  locateInPdf: 'Locate in PDF',
+  openNote: 'Open note',
+  pageBadge: 'p. {page}',
+  slashMenuLabel: 'Insert block commands',
+  slashEmpty: 'No matching commands',
+  findClose: 'Close find',
+  findToggleReplace: 'Toggle replace',
+  findNoResults: 'No results',
+  outline: 'Outline',
+  outlineEmpty: 'No headings in this note',
+  dragBlock: 'Drag to reorder block',
+  insertBlockBelow: 'Insert block below',
   table: 'Table',
   equation: 'Equation',
   inlineEquation: 'Inline equation',
@@ -137,6 +318,32 @@ const en: typeof zh = {
   sendFailed: 'Could not add to chat',
   properties: 'Properties',
   editInSource: 'Edit in source',
+  addProperty: 'Add property',
+  removeProperty: 'Delete property',
+  propertyKeyPlaceholder: 'Property name',
+  propertyValuePlaceholder: 'Value',
+  propertyItemPlaceholder: 'Type and press Enter…',
+  propertyType: 'Property type',
+  propertyTypeText: 'Text',
+  propertyTypeList: 'List / Tags',
+  propertyTypeCheckbox: 'Checkbox',
+  propertyTypeDate: 'Date',
+  propertyYamlMode: 'YAML source',
+  propertyFormMode: 'Form view',
+  propertyComplexFallback: 'Complex YAML — editing as raw source',
+  exportNote: 'Export note',
+  exportTitle: 'Export Note',
+  exportFormat: 'Format',
+  exportFormatPng: 'PNG Long Image',
+  exportFormatPdf: 'Searchable PDF Document',
+  exportFormatMd: 'Markdown (.md)',
+  exportExpandEmbeds: 'Expand embedded cards',
+  exportIncludeFrontmatter: 'Include YAML frontmatter',
+  exportWatermark: 'Include footer watermark',
+  exportConfirm: 'Export',
+  exporting: 'Exporting…',
+  exportFailed: 'Export failed',
+  workspaceFollowing: 'Active workspace',
   newNote: 'New note',
   newFolder: 'New folder',
   newNoteIn: 'New note in this folder',
@@ -178,8 +385,20 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 interface AgenteroSource {
   request(url: string, init?: RequestInit): Promise<Response>
+  requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
   registerOpener?(kind: 'paper' | 'note', opener: (id: string) => void): () => void
   open?(kind: 'paper' | 'note', id: string): boolean
+}
+
+interface SessionsSnapshot {
+  byId?: Record<string, { cwd?: string } | undefined>
+}
+
+interface SessionsService {
+  list?: {
+    getSnapshot(): SessionsSnapshot
+    subscribe(listener: () => void): () => void
+  }
 }
 
 function errorText(body: unknown): string | undefined {
@@ -199,6 +418,11 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 function stringField(record: Record<string, unknown>, key: string): string {
   const value = record[key]
   return typeof value === 'string' ? value : ''
+}
+
+function numberField(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 function listingFrom(body: unknown): NotesListing {
@@ -241,7 +465,6 @@ function paperNotesFrom(body: unknown, paperDir: string): PaperNoteItem[] | unde
     const entry = recordOf(item)
     if (entry === undefined) continue
     const path = stringField(entry, 'path')
-    // An older host ignores `?paper=` and answers with `notes/`; never mix those in.
     if (!path.startsWith(prefix) || path.slice(prefix.length).includes('/') || !/\.md$/i.test(path)) continue
     const name = stringField(entry, 'name') || path.slice(prefix.length)
     notes.push({
@@ -253,6 +476,62 @@ function paperNotesFrom(body: unknown, paperDir: string): PaperNoteItem[] | unde
   }
   if (notes.length === 0 && typeof record.paperPath !== 'string') return undefined
   return notes.sort((left, right) => Number(right.isDefault) - Number(left.isDefault) || left.name.localeCompare(right.name))
+}
+
+function wikiTargetsFrom(body: unknown): WikiTargetItem[] {
+  const record = recordOf(body)
+  if (record === undefined || !Array.isArray(record.items)) return []
+  const items: WikiTargetItem[] = []
+  for (const raw of record.items) {
+    const entry = recordOf(raw)
+    if (entry === undefined) continue
+    const target = stringField(entry, 'target')
+    if (target === '') continue
+    const rawKind = stringField(entry, 'kind')
+    const kind: WikiTargetItem['kind'] =
+      rawKind === 'paper' || rawKind === 'annotation' || rawKind === 'image' ? rawKind : 'note'
+    items.push({
+      kind,
+      target,
+      title: stringField(entry, 'title') || target,
+      ...(stringField(entry, 'subtitle') !== '' ? { subtitle: stringField(entry, 'subtitle') } : {}),
+      ...(stringField(entry, 'paperPath') !== '' ? { paperPath: stringField(entry, 'paperPath') } : {}),
+      ...(numberField(entry, 'page') !== undefined ? { page: numberField(entry, 'page') } : {}),
+      ...(stringField(entry, 'markId') !== '' ? { markId: stringField(entry, 'markId') } : {}),
+      ...(stringField(entry, 'excerpt') !== '' ? { excerpt: stringField(entry, 'excerpt') } : {}),
+    })
+  }
+  return items
+}
+
+function wikiResolveFrom(body: unknown): WikiResolveResult {
+  const record = recordOf(body)
+  if (record === undefined) return { kind: 'missing' }
+  const rawKind = stringField(record, 'kind')
+  const kind: WikiResolveResult['kind'] =
+    rawKind === 'note' || rawKind === 'paper' || rawKind === 'annotation' || rawKind === 'image'
+      ? rawKind
+      : 'missing'
+  return {
+    kind,
+    ...(stringField(record, 'path') !== '' ? { path: stringField(record, 'path') } : {}),
+    ...(stringField(record, 'paperPath') !== '' ? { paperPath: stringField(record, 'paperPath') } : {}),
+    ...(stringField(record, 'title') !== '' ? { title: stringField(record, 'title') } : {}),
+    ...(typeof record.content === 'string' ? { content: record.content } : {}),
+    ...(numberField(record, 'page') !== undefined ? { page: numberField(record, 'page') } : {}),
+    ...(record.mark !== undefined ? { mark: record.mark } : {}),
+    ...(stringField(record, 'assetUrl') !== '' ? { assetUrl: stringField(record, 'assetUrl') } : {}),
+  }
+}
+
+function assetUploadFrom(body: unknown): AssetUploadResult {
+  const record = recordOf(body)
+  if (record === undefined) throw new Error('invalid notes response')
+  const path = stringField(record, 'path')
+  const markdownPath = stringField(record, 'markdownPath') || path
+  const url = stringField(record, 'url')
+  if (path === '' && markdownPath === '') throw new Error('invalid notes response')
+  return { path: path || markdownPath, markdownPath, url }
 }
 
 async function bodyOf(response: Response): Promise<unknown> {
@@ -276,6 +555,7 @@ function fileUrl(notePath: string): string {
 }
 
 const CHAT_LIMIT = 40_000
+const ASSET_CACHE_LIMIT = 64
 
 /** Browser plugin name. */
 export const name = 'agentero-notes'
@@ -294,86 +574,226 @@ export const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
 export function apply(ctx: Context): void {
   let source: AgenteroSource | undefined
   const agentero = (): AgenteroSource | undefined => source ??= ctx.get('agentero') as AgenteroSource | undefined
-  const request = (url: string, init?: RequestInit): Promise<Response> => {
+  const sessions = (): SessionsService | undefined => ctx.get('sessions') as SessionsService | undefined
+
+  const getSessionCwd = (sessionId: string | undefined): string | undefined => {
+    if (sessionId === undefined || sessionId === '') return undefined
+    const cwd = sessions()?.list?.getSnapshot()?.byId?.[sessionId]?.cwd
+    return typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : undefined
+  }
+
+  const subscribeSessionWorkspace = (
+    sessionId: string | undefined,
+    listener: (cwd: string | undefined) => void,
+  ): (() => void) => {
+    const list = sessions()?.list
+    if (sessionId === undefined || sessionId === '' || list === undefined) return () => {}
+    let previous = getSessionCwd(sessionId)
+    return list.subscribe(() => {
+      const next = getSessionCwd(sessionId)
+      if (next !== previous) {
+        previous = next
+        listener(next)
+      }
+    })
+  }
+
+  const requestForSession = (
+    sessionId: string | undefined,
+    url: string,
+    init?: RequestInit,
+  ): Promise<Response> => {
     const client = agentero()
     if (client === undefined) return Promise.reject(new Error('vault is not configured'))
-    return client.request(url, init)
+    const cwd = getSessionCwd(sessionId)
+    const headers = new Headers(init?.headers)
+    if (cwd !== undefined && !headers.has('x-agentero-workspace')) {
+      headers.set('x-agentero-workspace', encodeURIComponent(cwd))
+    }
+    const mergedInit: RequestInit = { ...init, headers }
+    if (typeof client.requestForSession === 'function') {
+      return client.requestForSession(sessionId, url, mergedInit)
+    }
+    return client.request(url, mergedInit)
   }
-  const call = async (url: string, init?: RequestInit): Promise<unknown> => {
-    const response = await request(url, { cache: 'no-store', ...init })
-    const body = await bodyOf(response)
-    if (!response.ok) throw failure(response, body)
-    return body
-  }
-  const postFile = (payload: Record<string, unknown>): Promise<unknown> => call('/agentero/api/notes/file', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+
+  const assetCache = new Map<string, Promise<string | null>>()
+  let cjkFontPromise: Promise<Uint8Array | null> | undefined
 
   ctx.effect(() => ctx.locale.register(NS, { zh, en }))
   const t = ctx.locale.bind(NS)
 
-  const face: NotesFace = {
-    async loadNotes() {
-      return listingFrom(await call('/agentero/api/notes'))
-    },
-    async readNote(notePath) {
-      return noteFileFrom(await call(fileUrl(notePath)))
-    },
-    async writeNote(notePath, text) {
-      return pathFrom(await call(fileUrl(notePath), {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      }), notePath)
-    },
-    async createNote(notePath, text = '') {
-      try {
-        return pathFrom(await postFile({ op: 'create', path: notePath, text }), notePath)
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'unsupported') throw error
-        // Older hosts only know PUT: refuse to overwrite an existing note.
-        const exists = await face.readNote(notePath).then(() => true, () => false)
-        if (exists) throw new Error('exists')
-        return face.writeNote(notePath, text)
-      }
-    },
-    async createFolder(folderPath) {
-      return pathFrom(await postFile({ op: 'mkdir', path: folderPath }), folderPath)
-    },
-    async renameNote(from, to) {
-      return pathFrom(await postFile({ op: 'rename', from, to }), to)
-    },
-    async deleteNote(notePath) {
-      try {
-        await call(fileUrl(notePath), { method: 'DELETE' })
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'unsupported') throw error
-        await postFile({ op: 'delete', path: notePath })
-      }
-    },
-    async listPaperNotes(paperPath) {
-      const paperDir = paperPath.replaceAll('\\', '/').replace(/\/+$/, '')
-      try {
-        const body = await call(`/agentero/api/notes?${new URLSearchParams({ paper: paperDir }).toString()}`)
-        return paperNotesFrom(body, paperDir)
-      } catch {
-        return undefined
-      }
-    },
+  const openNotePath = (notePath: string): boolean => {
+    const clean = notePath.split('#')[0] ?? notePath
+    const paperDir = paperDirOfNote(clean)
+    if (paperDir !== undefined) {
+      rememberPaperNote(paperDir, clean)
+      requestNote(clean)
+      return agentero()?.open?.('paper', paperDir) ?? false
+    }
+    requestNote(clean)
+    ctx.sidebarRight.openTab(TAB_KIND)
+    return true
   }
 
-  const chatFor = (sessionId: unknown): NotesChat => ({
-    async sendToChat(text) {
-      const body = text.length > CHAT_LIMIT ? `${text.slice(0, CHAT_LIMIT)}\n…` : text
-      await call('/agentero/api/context', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: String(sessionId), text: body }),
-      })
-    },
-  })
+  const faceCache = new Map<string, NotesFace & NotesChat>()
+
+  const faceFor = (rawSessionId: unknown): NotesFace & NotesChat => {
+    const sessionKey = rawSessionId === undefined || rawSessionId === null ? '' : String(rawSessionId)
+    const existing = faceCache.get(sessionKey)
+    if (existing !== undefined) return existing
+
+    const sessionId = sessionKey === '' ? undefined : sessionKey
+
+    const call = async (url: string, init?: RequestInit): Promise<unknown> => {
+      const response = await requestForSession(sessionId, url, { cache: 'no-store', ...init })
+      const body = await bodyOf(response)
+      if (!response.ok) throw failure(response, body)
+      return body
+    }
+
+    const postFile = (payload: Record<string, unknown>): Promise<unknown> => call('/agentero/api/notes/file', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+
+    const bound: NotesFace & NotesChat = {
+      getWorkspaceCwd: () => getSessionCwd(sessionId),
+      subscribeWorkspace: listener => subscribeSessionWorkspace(sessionId, listener),
+      async loadNotes() {
+        return listingFrom(await call('/agentero/api/notes'))
+      },
+      async readNote(notePath) {
+        return noteFileFrom(await call(fileUrl(notePath)))
+      },
+      async writeNote(notePath, text) {
+        return pathFrom(await call(fileUrl(notePath), {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ text }),
+        }), notePath)
+      },
+      async createNote(notePath, text = '') {
+        try {
+          return pathFrom(await postFile({ op: 'create', path: notePath, text }), notePath)
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'unsupported') throw error
+          const exists = await bound.readNote(notePath).then(() => true, () => false)
+          if (exists) throw new Error('exists')
+          return bound.writeNote(notePath, text)
+        }
+      },
+      async createFolder(folderPath) {
+        return pathFrom(await postFile({ op: 'mkdir', path: folderPath }), folderPath)
+      },
+      async renameNote(from, to) {
+        return pathFrom(await postFile({ op: 'rename', from, to }), to)
+      },
+      async deleteNote(notePath) {
+        try {
+          await call(fileUrl(notePath), { method: 'DELETE' })
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'unsupported') throw error
+          await postFile({ op: 'delete', path: notePath })
+        }
+      },
+      async listPaperNotes(paperPath) {
+        const paperDir = paperPath.replaceAll('\\', '/').replace(/\/+$/, '')
+        try {
+          const body = await call(`/agentero/api/notes?${new URLSearchParams({ paper: paperDir }).toString()}`)
+          return paperNotesFrom(body, paperDir)
+        } catch {
+          return undefined
+        }
+      },
+      async searchWikiTargets(query = '') {
+        const params = query.trim() === '' ? '' : `?${new URLSearchParams({ q: query.trim() }).toString()}`
+        try {
+          return wikiTargetsFrom(await call(`/agentero/api/wiki/targets${params}`))
+        } catch {
+          return []
+        }
+      },
+      async resolveWikiTarget(target) {
+        const trimmed = target.trim()
+        if (trimmed === '') return { kind: 'missing' }
+        try {
+          const url = `/agentero/api/wiki/resolve?${new URLSearchParams({ target: trimmed }).toString()}`
+          return wikiResolveFrom(await call(url))
+        } catch {
+          return { kind: 'missing' }
+        }
+      },
+      async uploadNoteAsset(params) {
+        const body = await call('/agentero/api/notes/asset', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(params),
+        })
+        return assetUploadFrom(body)
+      },
+      async fetchAssetDataUrl(urlOrVaultPath) {
+        const trimmed = urlOrVaultPath.trim()
+        if (trimmed === '') return null
+        if (/^(?:data:|blob:|https?:)/i.test(trimmed)) return trimmed
+        const cwd = getSessionCwd(sessionId) ?? ''
+        const cacheKey = `${cwd}\u0000${trimmed}`
+        const cached = assetCache.get(cacheKey)
+        if (cached !== undefined) return cached
+        const url = trimmed.startsWith('/agentero/api/')
+          ? trimmed
+          : `/agentero/api/notes/asset?${new URLSearchParams({ path: trimmed }).toString()}`
+        const pending = requestForSession(sessionId, url, { cache: 'no-store' })
+          .then(async (response) => {
+            if (!response.ok) return null
+            const blob = await response.blob()
+            if (blob.size === 0) return null
+            return blobToDataUrl(blob)
+          })
+          .catch(() => null)
+          .then((result) => {
+            if (result === null) assetCache.delete(cacheKey)
+            return result
+          })
+        assetCache.set(cacheKey, pending)
+        if (assetCache.size > ASSET_CACHE_LIMIT) {
+          const oldest = assetCache.keys().next().value
+          if (oldest !== undefined) assetCache.delete(oldest)
+        }
+        return pending
+      },
+      async fetchCjkFont() {
+        cjkFontPromise ??= requestForSession(sessionId, '/agentero/api/pdf/cjk-font')
+          .then(async (response) => {
+            if (!response.ok) return null
+            const buffer = await response.arrayBuffer()
+            return buffer.byteLength > 0 ? new Uint8Array(buffer) : null
+          })
+          .catch(() => null)
+        return cjkFontPromise
+      },
+      openTarget(kind, id) {
+        if (kind === 'note') return openNotePath(id)
+        return agentero()?.open?.('paper', id) ?? false
+      },
+      async sendToChat(text) {
+        const body = text.length > CHAT_LIMIT ? `${text.slice(0, CHAT_LIMIT)}\n…` : text
+        await call('/agentero/api/context', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: sessionKey, text: body }),
+        })
+      },
+    }
+
+    faceCache.set(sessionKey, bound)
+    if (faceCache.size > 32) {
+      const oldest = faceCache.keys().next().value
+      if (oldest !== undefined) faceCache.delete(oldest)
+    }
+    return bound
+  }
 
   // Leaving the page or hiding the tab flushes every pending draft.
   ctx.effect(() => {
@@ -395,15 +815,7 @@ export function apply(ctx: Context): void {
     const client = agentero()
     if (client?.registerOpener === undefined) return () => {}
     return client.registerOpener('note', (notePath) => {
-      const paperDir = paperDirOfNote(notePath)
-      if (paperDir !== undefined) {
-        rememberPaperNote(paperDir, notePath)
-        requestNote(notePath)
-        client.open?.('paper', paperDir)
-        return
-      }
-      requestNote(notePath)
-      ctx.sidebarRight.openTab(TAB_KIND)
+      openNotePath(notePath)
     })
   })
 
@@ -423,11 +835,11 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,
     locale: NS,
-    inject: sessionId => ({ ...face, ...chatFor(sessionId) }),
+    inject: sessionId => faceFor(sessionId),
   }, NotesPanel)))
   ctx.effect(() => ctx.slots.inject('agentero.pdf.notes', () => ctx.slots.register({
     name: 'agentero.pdf.notes',
     locale: NS,
-    inject: sessionId => ({ ...face, ...chatFor(sessionId) }),
+    inject: sessionId => faceFor(sessionId),
   }, PaperNotes)))
 }

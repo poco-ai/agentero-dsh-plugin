@@ -22,7 +22,7 @@ export const editorClassName = cn(
  * sit on one line.
  */
 export const editorContentClassName =
-  'min-h-full px-4 pt-2 pb-16 [&>*:first-child]:mt-0'
+  'min-h-full pl-9 pr-4 pt-2 pb-16 [&>*:first-child]:mt-0'
 
 /** Defaults from Agentero settings: `editorFontSize` 14, line-height 1.6. */
 export const editorTextStyle: CSSProperties = {

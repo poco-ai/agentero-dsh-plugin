@@ -1,25 +1,59 @@
 /** Node-side harness: bundles the pure Markdown modules with the base Plate plugins. */
-import { BaseEquationPlugin, BaseInlineEquationPlugin } from '@platejs/math'
+import { BaseHighlightPlugin } from '@platejs/basic-nodes'
 import { BaseListPlugin } from '@platejs/list'
+import { BaseEquationPlugin, BaseInlineEquationPlugin } from '@platejs/math'
 import { BaseTablePlugin } from '@platejs/table'
 import { createSlateEditor, type Value } from 'platejs'
+import { BaseCalloutPlugin } from '../src/client/callout'
+import { BaseColumnGroupPlugin, BaseColumnPlugin } from '../src/client/columns'
+import {
+  convertPropertyKind,
+  createEmptyProperty,
+  frontmatterInterior,
+  joinNoteFrontmatter,
+  parseFrontmatterProperties,
+  serializeFrontmatterProperties,
+  splitNoteFrontmatter,
+  wrapFrontmatter,
+} from '../src/client/frontmatter'
+import { splitHighlightText } from '../src/client/highlight'
+import { BaseImagePlugin, parseImageAltAndWidth, resolveNoteAssetCandidates } from '../src/client/image'
 import { deserializeNoteMarkdown, noteMarkdownPlugin, serializeNoteMarkdown } from '../src/client/markdown-kit'
-import { joinNoteFrontmatter, splitNoteFrontmatter } from '../src/client/frontmatter'
 import { mathHtml } from '../src/client/math'
 import { plateDocumentText, textStats } from '../src/client/stats'
+import {
+  computeBlockMoveIndex,
+  extractTocHeadings,
+  filterSlashItems,
+  findSlashTriggerInText,
+  findWikiTriggerInText,
+} from '../src/client/editor-helpers'
+import { BaseWikiLinkPlugin, parseWikiLinkMarkdown, splitWikiLinkTarget, wikiLinkFullTarget, wikiLinkToMarkdown } from '../src/client/wikilink-model'
 
-function editor() {
+export function createTestEditor() {
   return createSlateEditor({
-    plugins: [BaseEquationPlugin, BaseInlineEquationPlugin, BaseListPlugin, BaseTablePlugin, noteMarkdownPlugin],
+    plugins: [
+      BaseHighlightPlugin,
+      BaseEquationPlugin,
+      BaseInlineEquationPlugin,
+      BaseListPlugin,
+      BaseTablePlugin,
+      BaseWikiLinkPlugin,
+      BaseCalloutPlugin,
+      BaseColumnGroupPlugin,
+      BaseColumnPlugin,
+      BaseImagePlugin,
+      noteMarkdownPlugin,
+    ],
   })
 }
 
 export function read(markdown: string): Value {
-  return deserializeNoteMarkdown(editor(), markdown)
+  return deserializeNoteMarkdown(createTestEditor(), markdown)
 }
 
 export function save(markdown: string): string {
-  const instance = editor()
+  const instance = createTestEditor()
   return serializeNoteMarkdown(instance, deserializeNoteMarkdown(instance, markdown))
 }
 
@@ -43,4 +77,28 @@ export function equations(markdown: string): [string, string][] {
   return out
 }
 
-export { mathHtml, plateDocumentText, textStats }
+export {
+  computeBlockMoveIndex,
+  convertPropertyKind,
+  createEmptyProperty,
+  extractTocHeadings,
+  filterSlashItems,
+  findSlashTriggerInText,
+  findWikiTriggerInText,
+  frontmatterInterior,
+  joinNoteFrontmatter,
+  mathHtml,
+  parseFrontmatterProperties,
+  parseImageAltAndWidth,
+  parseWikiLinkMarkdown,
+  plateDocumentText,
+  resolveNoteAssetCandidates,
+  serializeFrontmatterProperties,
+  splitHighlightText,
+  splitNoteFrontmatter,
+  splitWikiLinkTarget,
+  textStats,
+  wikiLinkFullTarget,
+  wikiLinkToMarkdown,
+  wrapFrontmatter,
+}
