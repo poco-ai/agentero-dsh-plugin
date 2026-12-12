@@ -24,6 +24,9 @@ import { cn } from '@/utils'
 export interface SettingsVault {
   path: string
   canPick: boolean
+  followWorkspace?: boolean
+  source?: 'workspace' | 'configured' | 'none'
+  workspacePath?: string
 }
 
 /** Local CLI state reported by the Host; mirrors `cliStatus` on the Node side. */
@@ -53,6 +56,7 @@ export interface SettingsFace {
   loadVault(): Promise<SettingsVault>
   pickVault(): Promise<string | null>
   saveVault(path: string): Promise<void>
+  setFollowWorkspace?(followWorkspace: boolean): Promise<void>
   createVault(path: string): Promise<void>
   loadCli(): Promise<SettingsCliStatus>
   installCli(): Promise<SettingsCliStatus>
@@ -68,6 +72,7 @@ export type AgenteroSettingsProps =
 export type SettingsLocaleKey =
   | 'pluginSummary'
   | 'nav' | 'vaultTitle' | 'vaultPlaceholder' | 'choose' | 'apply' | 'applying' | 'invalidVault'
+  | 'followWorkspaceLabel' | 'followWorkspaceHint' | 'fallbackVaultLabel' | 'activeWorkspaceVault'
   | 'createVault' | 'creating' | 'createFailed'
   | 'cliTitle' | 'cliPlaceholder' | 'save' | 'saving' | 'saved' | 'saveFailed' | 'reset'
   | 'cliChecking' | 'cliReady' | 'cliMissing' | 'cliOutdated' | 'cliOutdatedHint' | 'cliUpdate' | 'cliStatusFailed'
@@ -91,6 +96,10 @@ export const en: Record<SettingsLocaleKey, string> = {
   nav: 'Agentero',
   pluginSummary: 'Configure the knowledge base, Agentero CLI, and paper translation models.',
   vaultTitle: 'Knowledge base',
+  followWorkspaceLabel: 'Follow active session workspace by default',
+  followWorkspaceHint: 'Automatically opens (or initializes) each DeepSeek Harness session workspace directory as its own Agentero vault.',
+  fallbackVaultLabel: 'Fallback vault directory (used when workspace following is disabled or no workspace is active)',
+  activeWorkspaceVault: 'Active workspace vault: {path}',
   vaultPlaceholder: '/path/to/vault',
   choose: 'Choose folder',
   apply: 'Apply',
@@ -173,6 +182,10 @@ export const zh: Record<SettingsLocaleKey, string> = {
   nav: 'Agentero',
   pluginSummary: '配置知识库、Agentero CLI 与论文翻译模型。',
   vaultTitle: '知识库',
+  followWorkspaceLabel: '默认跟随当前会话工作区',
+  followWorkspaceHint: '打开任意会话时自动打开（或初始化）当前工作区对应的 Agentero 文献与笔记库。',
+  fallbackVaultLabel: '备用默认知识库目录（关闭工作区跟随时或无工作区时使用）',
+  activeWorkspaceVault: '当前工作区知识库：{path}',
   vaultPlaceholder: '/path/to/vault',
   choose: '选择目录',
   apply: '应用',
@@ -309,6 +322,9 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   const state = props.useAgenteroSettings(snapshot => snapshot)
   const [vault, setVault] = useState('')
   const [vaultDraft, setVaultDraft] = useState('')
+  const [followWorkspace, setFollowWorkspace] = useState(true)
+  const [togglingFollow, setTogglingFollow] = useState(false)
+  const [activeWorkspaceVault, setActiveWorkspaceVault] = useState('')
   const [canPick, setCanPick] = useState(false)
   const [picking, setPicking] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -327,14 +343,19 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     let cancelled = false
     props.loadVault().then((info) => {
       if (cancelled) return
-      setVault(info.path)
-      setVaultDraft(info.path)
+      const configuredPath = state.vault.text.trim() !== ''
+        ? state.vault.text.trim()
+        : (info.source === 'configured' ? info.path : '')
+      setVault(configuredPath)
+      setVaultDraft(configuredPath)
+      setFollowWorkspace(info.followWorkspace !== false)
+      setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
       setCanPick(info.canPick)
     }).catch((error: unknown) => {
       if (!cancelled) setVaultError(messageOf(error, t('loadFailed')))
     })
     return () => { cancelled = true }
-  }, [props.loadVault, t])
+  }, [props.loadVault, state.vault.text, t])
 
   useEffect(() => {
     let cancelled = false
@@ -383,18 +404,38 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     return () => { cancelled = true; clearInterval(timer) }
   }, [cli?.installing, props.loadCli])
 
-  const busy = picking || applying || creating
+  const busy = picking || applying || creating || togglingFollow
   const installingCli = installing || cli?.installing === true
   const cliFailure = cliError !== '' ? cliError : cli?.installError ?? ''
   const cliUnusable = cli === null || !cli.available || !cli.supported
   const draft = vaultDraft.trim()
-  const vaultReady = draft !== '' && draft !== vault && !busy
+  const vaultReady = draft !== vault && (draft !== '' || vault !== '') && !busy
   const disabled = !state.writable || state.saving
   const isZh = t('save') === '保存'
 
   const editField = (field: string, value: string): void => {
     props.edit(field, value)
     setSaved(false)
+  }
+
+  const toggleFollowWorkspace = async (next: boolean): Promise<void> => {
+    setFollowWorkspace(next)
+    setTogglingFollow(true)
+    setVaultError('')
+    try {
+      if (props.setFollowWorkspace) {
+        await props.setFollowWorkspace(next)
+        const info = await props.loadVault()
+        setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
+      } else {
+        editField('followWorkspace', next ? 'true' : 'false')
+      }
+    } catch (error) {
+      setFollowWorkspace(!next)
+      setVaultError(messageOf(error, t('saveFailed')))
+    } finally {
+      setTogglingFollow(false)
+    }
   }
 
   const rawEngine = state.translationEngine.text.trim() || 'auto'
@@ -438,7 +479,8 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     setVaultError('')
     try {
       await props.saveVault(draft)
-      props.reload()
+      setVault(draft)
+      if (!followWorkspace) props.reload()
     } catch (error) {
       const message = messageOf(error, t('saveFailed'))
       setVaultError(message === 'invalid vault' ? t('invalidVault') : message)
@@ -454,7 +496,9 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
       const picked = await props.pickVault()
       if (picked === null) return
       await props.createVault(picked)
-      props.reload()
+      setVault(picked)
+      setVaultDraft(picked)
+      if (!followWorkspace) props.reload()
     } catch (error) {
       setVaultError(messageOf(error, t('createFailed')))
     } finally {
@@ -480,27 +524,69 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     : (matchedPreset?.docsUrl ?? 'https://platform.openai.com/api-keys')
 
   return <div className="agentero-settings agentero-surface flex flex-col gap-6 py-1">
-    <section className="flex flex-col gap-2">
+    <section className="flex flex-col gap-3">
       <h3 className="m-0 text-[0.875rem] font-normal">{t('vaultTitle')}</h3>
-      <div className="flex items-center gap-2">
-        <Input
-          value={vaultDraft}
-          aria-label={t('vaultTitle')}
-          placeholder={t('vaultPlaceholder')}
-          spellCheck={false}
+
+      <div className="flex items-start justify-between gap-3 rounded-xl border border-border bg-muted/20 p-3">
+        <div className="flex flex-col gap-0.5">
+          <label htmlFor="agentero-follow-workspace" className="cursor-pointer text-xs font-medium text-foreground">
+            {t('followWorkspaceLabel')}
+          </label>
+          <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">{t('followWorkspaceHint')}</p>
+          {followWorkspace && activeWorkspaceVault !== '' ? (
+            <p className="m-0 mt-1 truncate font-mono text-[11px] text-primary">
+              {t('activeWorkspaceVault', { path: activeWorkspaceVault })}
+            </p>
+          ) : null}
+        </div>
+        <button
+          id="agentero-follow-workspace"
+          type="button"
+          role="switch"
+          aria-checked={followWorkspace}
+          aria-label={t('followWorkspaceLabel')}
           disabled={busy}
-          className="font-mono text-xs"
-          onChange={(event) => { setVaultDraft(event.target.value) }}
-        />
-        {canPick ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { void pick() }}>
-          <FolderOpen aria-hidden />{t('choose')}
-        </Button> : null}
-        {canPick ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { void createVault() }}>
-          <FolderPlus aria-hidden />{creating ? t('creating') : t('createVault')}
-        </Button> : null}
-        <Button type="button" size="sm" disabled={!vaultReady} onClick={() => { void applyVault() }}>
-          {applying ? t('applying') : t('apply')}
-        </Button>
+          onClick={() => { void toggleFollowWorkspace(!followWorkspace) }}
+          className={cn(
+            'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50',
+            followWorkspace ? 'bg-primary' : 'bg-input dark:bg-input/60',
+          )}
+        >
+          <span
+            aria-hidden
+            className={cn(
+              'pointer-events-none block size-4 rounded-full bg-background shadow-xs transition-transform',
+              followWorkspace ? 'translate-x-4' : 'translate-x-0.5',
+            )}
+          />
+        </button>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="agentero-fallback-vault" className="text-xs text-muted-foreground">
+          {t('fallbackVaultLabel')}
+        </label>
+        <div className="flex items-center gap-2">
+          <Input
+            id="agentero-fallback-vault"
+            value={vaultDraft}
+            aria-label={t('vaultTitle')}
+            placeholder={t('vaultPlaceholder')}
+            spellCheck={false}
+            disabled={busy}
+            className="font-mono text-xs"
+            onChange={(event) => { setVaultDraft(event.target.value) }}
+          />
+          {canPick ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { void pick() }}>
+            <FolderOpen aria-hidden />{t('choose')}
+          </Button> : null}
+          {canPick ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { void createVault() }}>
+            <FolderPlus aria-hidden />{creating ? t('creating') : t('createVault')}
+          </Button> : null}
+          <Button type="button" size="sm" disabled={!vaultReady} onClick={() => { void applyVault() }}>
+            {applying ? t('applying') : t('apply')}
+          </Button>
+        </div>
       </div>
       {vaultError !== '' ? <p role="status" className="text-xs text-destructive">{vaultError}</p> : null}
     </section>

@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { locateVaultPath, within } from './notes-files.js'
 
@@ -40,7 +40,7 @@ function classifyVariantFilename(filename: string): { id: string, kind: 'transla
   const kind: 'translated' | 'bilingual' = lower.includes('bilingual') || lower.includes('dual')
     ? 'bilingual'
     : 'translated'
-  const langMatch = /(?:^|[._-])(zh(?:-cn|-tw|-hans|-hant)?|en|ja|ko|de|fr|es|ru)$/i.exec(stem)
+  const langMatch = /(?:^|[._-])(zh(?:-cn|-tw|-hans|-hant)?|en|ja|ko|de|fr|es|ru)(?:[._-](?:translated|bilingual|dual))?$/i.exec(stem)
   let lang: string | undefined
   if (langMatch?.[1] !== undefined) {
     const raw = langMatch[1].toLowerCase()
@@ -51,7 +51,7 @@ function classifyVariantFilename(filename: string): { id: string, kind: 'transla
   const suffixMatch = /\.(translated|bilingual|zh(?:-cn|-tw|-hans|-hant)?|en)$/i.exec(stem)
   const id = suffixMatch?.[1] !== undefined
     ? (lang ?? suffixMatch[1].toLowerCase())
-    : stem
+    : (lang !== undefined && kind === 'bilingual' ? `${lang}-bilingual` : lang ?? stem)
   return { id, kind, ...(lang !== undefined ? { lang } : {}) }
 }
 
@@ -71,11 +71,18 @@ export function pickMainPdfFilename(dirBasename: string, pdfNames: readonly stri
   return nonSidecar ?? sorted[0]
 }
 
-async function resolvePaperDirFromRef(vault: string, rawRef: string): Promise<
+export async function resolvePaperDirFromRef(vault: string, rawRef: string): Promise<
   | { status: 200, root: string, paperRel: string, paperReal: string }
   | { status: 400 | 404, error: string }
 > {
-  const located = await locateVaultPath(vault, rawRef)
+  const cleaned = rawRef.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+  const candidate = cleaned !== '' && !cleaned.startsWith('papers/') && !cleaned.startsWith('notes/')
+    ? `papers/${cleaned}`
+    : cleaned
+  let located = await locateVaultPath(vault, candidate)
+  if (!located.ok && candidate !== cleaned) {
+    located = await locateVaultPath(vault, cleaned)
+  }
   if (!located.ok) return { status: located.status, error: located.error }
   const { root, lexical } = located.location
   let real: string
@@ -83,9 +90,22 @@ async function resolvePaperDirFromRef(vault: string, rawRef: string): Promise<
     real = await realpath(lexical)
   } catch (error) {
     const code = ioCode(error)
-    if (code === 'ENOENT') return { status: 404, error: 'not found' }
-    if (code === 'ELOOP' || code === 'ENOTDIR') return { status: 400, error: 'invalid path' }
-    throw error
+    if (code === 'ENOENT' && candidate !== cleaned) {
+      const fallback = await locateVaultPath(vault, cleaned)
+      if (!fallback.ok) return { status: fallback.status, error: fallback.error }
+      try {
+        real = await realpath(fallback.location.lexical)
+      } catch (err2) {
+        if (ioCode(err2) === 'ENOENT') return { status: 404, error: 'not found' }
+        return { status: 400, error: 'invalid path' }
+      }
+    } else if (code === 'ENOENT') {
+      return { status: 404, error: 'not found' }
+    } else if (code === 'ELOOP' || code === 'ENOTDIR') {
+      return { status: 400, error: 'invalid path' }
+    } else {
+      throw error
+    }
   }
   if (!within(root, real, false)) return { status: 400, error: 'invalid path' }
   const stat = await lstat(real)
@@ -98,6 +118,9 @@ async function resolvePaperDirFromRef(vault: string, rawRef: string): Promise<
   if (rel.endsWith('/translations') && rel.startsWith('papers/')) {
     dirReal = path.dirname(dirReal)
     rel = path.relative(root, dirReal).split(path.sep).join('/')
+  }
+  if (!rel.startsWith('papers/')) {
+    return { status: 400, error: 'invalid path' }
   }
   return { status: 200, root, paperRel: rel, paperReal: dirReal }
 }
@@ -172,6 +195,103 @@ export async function listVaultPdfVariants(vault: string, rawRef: string): Promi
     mainPdf,
     variants,
   }
+}
+
+export interface SaveTranslatedPdfInput {
+  ref: string
+  lang: string
+  kind?: 'translated' | 'bilingual'
+  filename?: string
+  dataBase64: string
+}
+
+export type SaveTranslatedPdfResult =
+  | { status: 200, path: string, variant: PdfVariantItem }
+  | { status: 400 | 404 | 500, error: string }
+
+/**
+ * `POST /agentero/api/pdf/translations`: write `<paperDir>/translations/<filename || stem + '.' + lang + '.pdf'>`
+ * atomically and return `{ path, variant }`.
+ */
+export async function saveVaultTranslatedPdf(
+  vault: string,
+  input: SaveTranslatedPdfInput,
+): Promise<SaveTranslatedPdfResult> {
+  const ref = input.ref.trim()
+  const rawLang = input.lang.trim()
+  if (ref === '' || rawLang === '') {
+    return { status: 400, error: 'ref and lang are required' }
+  }
+  const encoded = input.dataBase64.trim().replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '')
+  if (encoded === '') {
+    return { status: 400, error: 'empty PDF payload' }
+  }
+  const bytes = Buffer.from(encoded, 'base64')
+  if (bytes.length === 0) {
+    return { status: 400, error: 'invalid base64 PDF payload' }
+  }
+
+  const resolved = await resolvePaperDirFromRef(vault, ref)
+  if (resolved.status !== 200) return resolved
+  const { root, paperRel, paperReal } = resolved
+
+  const entries = await readdir(paperReal, { withFileTypes: true }).catch(() => [])
+  const directPdfs = entries
+    .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
+    .map(e => e.name)
+  const mainPdfName = pickMainPdfFilename(path.posix.basename(paperRel), directPdfs)
+  const stem = mainPdfName !== undefined
+    ? mainPdfName.replace(/\.pdf$/i, '')
+    : path.posix.basename(paperRel)
+
+  const cleanLang = rawLang.replace(/[^A-Za-z0-9_-]/g, '') || 'zh-CN'
+  let targetFilename: string
+  if (input.filename !== undefined && input.filename.trim() !== '') {
+    const base = path.posix.basename(input.filename.replaceAll('\\', '/')).trim()
+    const cleanBase = base.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    if (cleanBase === '' || cleanBase.startsWith('.')) {
+      return { status: 400, error: 'invalid filename' }
+    }
+    targetFilename = cleanBase.toLowerCase().endsWith('.pdf') ? cleanBase : `${cleanBase}.pdf`
+  } else if (input.kind === 'bilingual') {
+    targetFilename = `${stem}.${cleanLang}.bilingual.pdf`
+  } else {
+    targetFilename = `${stem}.${cleanLang}.pdf`
+  }
+
+  const translationsDir = path.join(paperReal, 'translations')
+  await mkdir(translationsDir, { recursive: true })
+  const translationsReal = await realpath(translationsDir)
+  if (!within(root, translationsReal, false) || !within(paperReal, translationsReal, false)) {
+    return { status: 400, error: 'invalid translations directory' }
+  }
+
+  const destFile = path.join(translationsReal, targetFilename)
+  const tmpFile = `${destFile}.${process.pid}.${Date.now()}.tmp`
+  try {
+    await writeFile(tmpFile, bytes)
+    await rename(tmpFile, destFile)
+  } catch {
+    await rm(tmpFile, { force: true }).catch(() => undefined)
+    return { status: 500, error: 'could not write translated PDF' }
+  }
+
+  const relPath = `${paperRel}/translations/${targetFilename}`
+  const listed = await listVaultPdfVariants(vault, paperRel)
+  const matchedVariant = listed.status === 200
+    ? listed.variants.find(v => v.path === relPath || v.filename === targetFilename)
+    : undefined
+
+  const fallbackInfo = classifyVariantFilename(targetFilename)
+  const variant: PdfVariantItem = matchedVariant ?? {
+    id: fallbackInfo.id,
+    kind: input.kind === 'bilingual' ? 'bilingual' : fallbackInfo.kind,
+    ...(fallbackInfo.lang !== undefined ? { lang: fallbackInfo.lang } : { lang: cleanLang }),
+    path: relPath,
+    filename: targetFilename,
+  }
+
+  return { status: 200, path: relPath, variant }
 }
 
 /**

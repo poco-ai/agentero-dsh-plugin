@@ -3,13 +3,8 @@
  *
  * The on-disk contract is shared with the desktop reader and `agentero mark`:
  * highlights live in `annotations.json` as the EmbedPDF transfer blob, and
- * per-id marks (ask / translate / visual) live in `marks/<id>.json`. Writes
- * mirror `crates/agentero-core/src/features/pdf/locate/annotations.rs`:
- * 2-space JSON, trailing newline, dedupe by id, atomic replace.
- *
- * Synced with Motif commits `f26d92bdc` (resolve owning paper folder from any
- * note or nested file inside a paper directory) and `5edd2f502` (scope marks
- * by `sourcePdfKey`, attributing legacy records to `'main'`).
+ * per-id marks (ask / translate / visual / region) live in `marks/<id>.json`
+ * (with optional cropped region PNGs stored at `marks/<id>.png` or `marks/assets/<id>.png`).
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -38,6 +33,8 @@ export const MAIN_PDF_KEY = 'main'
 
 const INVALID_PATH = 'invalid path'
 const NOT_FOUND = 'not found'
+const MAX_PNG_BASE64_CHARS = 18_000_000
+const MAX_PNG_BYTES = 13_500_000
 
 /** Page rectangle. `pt` marks use page points, `norm` marks use 0–1. */
 export interface MarkRect {
@@ -55,21 +52,26 @@ export interface MarkItem {
   space: 'pt' | 'norm'
   rects: MarkRect[]
   note: string
+  /** Quoted source text when present. */
+  quote?: string
   /** Highlight palette key when the store has one. */
   color?: string
   /** Vault-relative PNG for visual region marks. */
   asset?: string
   /** Paper-relative PDF key when created on a non-main PDF (e.g. `translations/translated.pdf`). */
   sourcePdfKey?: string
+  createdAt?: string
 }
 
 export type MarksReadResult =
   | { ok: true, paperPath: string, sourcePdfKey: string, marks: MarkItem[] }
   | { ok: false, status: 400 | 404, error: string }
 
+export type MarkKind = 'highlight' | 'ask' | 'translate' | 'visual' | 'region'
+
 export interface MarkWrite {
   ref: string
-  kind: 'highlight' | 'ask' | 'translate' | 'visual'
+  kind: MarkKind
   quote: string
   page: number
   /** Page-point rectangles from the browser selection. */
@@ -81,14 +83,23 @@ export interface MarkWrite {
   question?: string
   /** Completed model translation, persisted in the desktop-compatible mark. */
   result?: string
-  /** Visual region crops: bare base64 PNG, stored under marks/assets. */
+  /** Visual region crops (Wave-2): base64 PNG (with or without `data:image/png;base64,`), saved to `marks/<id>.png`. */
+  imageBase64?: string
+  /** Legacy visual region crops: bare base64 PNG, stored under `marks/assets/<id>.png`. */
   asset?: { mediaType: string, data: string }
   /** Optional explicit source-PDF key (`'main'` or paper-relative PDF path). */
   sourcePdfKey?: string
 }
 
+export interface MarkPatchInput {
+  ref: string
+  id: string
+  comment?: string
+  color?: string
+}
+
 export type MarksWriteResult =
-  | { ok: true, ids: string[], path: string }
+  | { ok: true, ids: string[], path: string, asset?: string }
   | { ok: false, status: 400 | 404, error: string }
 
 function ioCode(error: unknown): string | undefined {
@@ -172,15 +183,26 @@ async function inferSourcePdfFromFile(paperReal: string, paperRel: string, pdfRe
 }
 
 /**
- * Resolve the paper directory behind a `papers/...` directory, a PDF inside it
- * (including `translations/*.pdf` or `attachments/*.pdf`), or any `.md` note
+ * Resolve the paper directory behind a `papers/...` directory, a bare paper slug,
+ * a PDF inside it (including `translations/*.pdf` or `attachments/*.pdf`), or any `.md` note
  * inside the paper folder (`f26d92bdc`).
  */
 async function paperDir(vault: string, ref: string): Promise<
   | { ok: true, dir: PaperDir }
   | { ok: false, status: 400 | 404, error: string }
 > {
-  const located = await locateVaultPath(vault, ref)
+  let located = await locateVaultPath(vault, ref)
+  if (located.ok && !located.location.relative.startsWith('papers') && !located.location.relative.includes('/')) {
+    const underPapers = await locateVaultPath(vault, `papers/${located.location.relative}`)
+    if (underPapers.ok) {
+      try {
+        await lstat(underPapers.location.lexical)
+        located = underPapers
+      } catch {
+        // Keep original location so standard 400/404 behavior applies.
+      }
+    }
+  }
   if (!located.ok) return located
   const { root, lexical } = located.location
   let real: string
@@ -203,12 +225,10 @@ async function paperDir(vault: string, ref: string): Promise<
     return { ok: false, status: 400, error: INVALID_PATH }
   }
 
-  // Walk upward if `ref` pointed inside a subfolder of a paper (e.g. `translations/`,
-  // `attachments/`, `marks/`, or a nested note folder under the paper directory).
   const papersRoot = path.join(root, 'papers')
   let chosenDir = initialDir
   let probe = initialDir
-  const knownInnerSubdirs = new Set(['translations', 'attachments', 'marks', 'source'])
+  const knownInnerSubdirs = new Set(['translations', 'attachments', 'marks', 'source', 'assets', 'images'])
   while (within(papersRoot, probe, false)) {
     const base = path.basename(probe)
     if (!knownInnerSubdirs.has(base) && await looksLikePaperFolder(probe)) {
@@ -267,7 +287,9 @@ function fromAnnotation(value: unknown): MarkItem | undefined {
   }
   const custom = recordOf(annotation.custom)
   const palette = textOr(custom?.paletteKey)
+  const quote = textOr(custom?.quote)
   const sourceKey = normalizeSourcePdfKey(textOr(custom?.sourcePdfKey))
+  const created = textOr(annotation.created)
   return {
     id,
     kind: 'highlight',
@@ -275,9 +297,21 @@ function fromAnnotation(value: unknown): MarkItem | undefined {
     space: 'pt',
     rects,
     note: textOr(annotation.contents),
+    ...(quote !== '' ? { quote } : {}),
     ...(palette !== '' && palette in PALETTE ? { color: palette } : {}),
     ...(sourceKey !== MAIN_PDF_KEY ? { sourcePdfKey: sourceKey } : {}),
+    ...(created !== '' ? { createdAt: created } : {}),
   }
+}
+
+function firstMessageText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ''
+  for (const item of messages) {
+    const rec = recordOf(item)
+    const content = textOr(rec?.content)
+    if (content !== '') return content
+  }
+  return ''
 }
 
 function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
@@ -297,15 +331,22 @@ function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
     if (rect !== undefined) rects.push(rect)
   }
   const sourceKey = normalizeSourcePdfKey(textOr(record.sourcePdfKey))
+  const quote = textOr(record.quote) || textOr(anchor?.quote)
+  const note = textOr(record.comment) || textOr(record.result) || textOr(record.question) || firstMessageText(record.messages)
+  const color = textOr(record.color)
+  const createdAt = textOr(record.createdAt)
   return {
     id: textOr(record.id) || name.replace(/\.json$/, ''),
     kind,
     page,
     space: 'norm',
     rects,
-    note: textOr(record.result) || textOr(record.comment),
+    note,
+    ...(quote !== '' ? { quote } : {}),
+    ...(color !== '' ? { color } : {}),
     ...(textOr(record.asset) === '' ? {} : { asset: textOr(record.asset) }),
     ...(sourceKey !== MAIN_PDF_KEY ? { sourcePdfKey: sourceKey } : {}),
+    ...(createdAt !== '' ? { createdAt } : {}),
   }
 }
 
@@ -470,16 +511,27 @@ function matchingHighlight(
 async function writeAnnotations(dir: string, items: unknown[]): Promise<void> {
   await mkdir(dir, { recursive: true })
   const target = path.join(dir, ANNOTATIONS_FILE)
-  const tmp = `${target}.tmp`
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
   await writeFile(tmp, `${JSON.stringify(items, null, 2)}\n`, 'utf8')
   await rename(tmp, target)
+}
+
+function decodePngBase64(raw: string): Buffer | null {
+  const stripped = raw.trim().replace(/^data:image\/[A-Za-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '')
+  if (stripped === '' || stripped.length > MAX_PNG_BASE64_CHARS) return null
+  const buf = Buffer.from(stripped, 'base64')
+  if (buf.length === 0 || buf.length > MAX_PNG_BYTES) return null
+  return buf
 }
 
 export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWriteResult> {
   const paper = await paperDir(vault, body.ref)
   if (!paper.ok) return paper
   const quote = body.quote.trim()
-  if ((quote === '' && body.kind !== 'visual') || body.rects.length === 0 || body.page < 1) {
+  const hasVisualPayload = (body.imageBase64 !== undefined && body.imageBase64.trim() !== '')
+    || body.asset !== undefined
+  const quoteOptional = body.kind === 'visual' || body.kind === 'region' || hasVisualPayload
+  if ((quote === '' && !quoteOptional) || body.rects.length === 0 || body.page < 1) {
     return { ok: false, status: 400, error: 'invalid body' }
   }
   const sourceKey = body.sourcePdfKey !== undefined && body.sourcePdfKey.trim() !== ''
@@ -563,26 +615,41 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
     return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${id}.json` }
   }
 
-  if (body.kind === 'visual') {
-    const asset = body.asset
-    if (asset === undefined || asset.mediaType !== 'image/png') {
+  const id = newMarkId()
+  let savedPaperRelAsset: string | undefined
+
+  if (body.imageBase64 !== undefined && body.imageBase64.trim() !== '') {
+    const png = decodePngBase64(body.imageBase64)
+    if (png === null) return { ok: false, status: 400, error: 'invalid imageBase64' }
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, `${id}.png`), png)
+    savedPaperRelAsset = `marks/${id}.png`
+  } else if (body.asset !== undefined) {
+    if (!body.asset.mediaType.toLowerCase().startsWith('image/')) {
       return { ok: false, status: 400, error: 'invalid body' }
     }
-    const encoded = asset.data.replace(/\s+/g, '')
-    if (encoded === '' || encoded.length > 6_000_000) {
-      return { ok: false, status: 400, error: 'invalid body' }
+    const png = decodePngBase64(body.asset.data)
+    if (png === null) return { ok: false, status: 400, error: 'invalid body' }
+    if (body.kind === 'region') {
+      await mkdir(dir, { recursive: true })
+      await writeFile(path.join(dir, `${id}.png`), png)
+      savedPaperRelAsset = `marks/${id}.png`
+    } else {
+      const assetDir = path.join(dir, 'assets')
+      await mkdir(assetDir, { recursive: true })
+      await writeFile(path.join(assetDir, `${id}.png`), png)
+      savedPaperRelAsset = `marks/assets/${id}.png`
     }
-    const png = Buffer.from(encoded, 'base64')
-    if (png.length === 0 || png.length > 4_500_000) {
-      return { ok: false, status: 400, error: 'invalid body' }
-    }
-    const id = newMarkId()
-    const assetDir = path.join(dir, 'assets')
-    const relative = `marks/assets/${id}.png`
+  } else if (body.kind === 'visual') {
+    return { ok: false, status: 400, error: 'invalid body' }
+  }
+
+  if (body.kind === 'visual' || body.kind === 'region') {
     const comment = body.comment?.trim() ?? ''
+    const color = body.color !== undefined && body.color.trim() !== '' ? body.color.trim() : undefined
     const mark = {
       version: 2,
-      kind: 'visual',
+      kind: body.kind,
       id,
       paperPath: paper.dir.relative,
       ...sourceField,
@@ -590,25 +657,32 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       updatedAt: now,
       status: 'open',
       geometry: 'resolved',
-      asset: relative,
-      ...(comment === '' ? {} : { comment }),
+      ...(savedPaperRelAsset !== undefined ? { asset: savedPaperRelAsset } : {}),
+      ...(comment !== '' ? { comment } : {}),
+      ...(quote !== '' ? { quote } : {}),
+      ...(color !== undefined ? { color } : {}),
       anchor: {
         page: body.page,
         rects: geometry,
-        quote: comment,
+        quote: quote || comment,
         trigger: 'region',
       },
     }
-    await mkdir(assetDir, { recursive: true })
-    await writeFile(path.join(assetDir, `${id}.png`), png)
+    await mkdir(dir, { recursive: true })
     await writeFile(path.join(dir, `${id}.json`), `${JSON.stringify(mark, null, 2)}\n`, 'utf8')
-    return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${id}.json` }
+    return {
+      ok: true,
+      ids: [id],
+      path: `${paper.dir.relative}/marks/${id}.json`,
+      ...(savedPaperRelAsset !== undefined ? { asset: `${paper.dir.relative}/${savedPaperRelAsset}` } : {}),
+    }
   }
 
-  const id = newMarkId()
   const question = (body.question ?? body.comment ?? '').trim()
+  const comment = body.comment?.trim() ?? ''
+  const color = body.color !== undefined && body.color.trim() !== '' ? body.color.trim() : undefined
   const mark = {
-    version: 1,
+    version: savedPaperRelAsset !== undefined ? 2 : 1,
     kind: 'ask',
     id,
     paperPath: paper.dir.relative,
@@ -617,11 +691,15 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
     updatedAt: now,
     status: 'open',
     geometry: 'resolved',
+    ...(savedPaperRelAsset !== undefined ? { asset: savedPaperRelAsset } : {}),
+    ...(comment !== '' ? { comment } : {}),
+    ...(question !== '' ? { question } : {}),
+    ...(color !== undefined ? { color } : {}),
     anchor: {
       page: body.page,
       rects: geometry,
       quote,
-      trigger: 'selection',
+      trigger: savedPaperRelAsset !== undefined ? 'region' : 'selection',
     },
     messages: question === ''
       ? []
@@ -629,12 +707,82 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
   }
   await mkdir(dir, { recursive: true })
   await writeFile(path.join(dir, `${id}.json`), `${JSON.stringify(mark, null, 2)}\n`, 'utf8')
-  return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${id}.json` }
+  return {
+    ok: true,
+    ids: [id],
+    path: `${paper.dir.relative}/marks/${id}.json`,
+    ...(savedPaperRelAsset !== undefined ? { asset: `${paper.dir.relative}/${savedPaperRelAsset}` } : {}),
+  }
 }
 
 const MARK_ID = /^[A-Za-z0-9_-]{1,80}$/
 
-/** Remove one highlight from `annotations.json`, or one per-id mark file. */
+/**
+ * `PATCH` / `PUT /agentero/api/marks`: edit `comment` and/or `color` on an existing
+ * highlight in `annotations.json` or a per-id mark in `marks/<id>.json`.
+ */
+export async function updateMark(vault: string, patch: MarkPatchInput): Promise<MarksWriteResult> {
+  const id = patch.id.trim()
+  if (!MARK_ID.test(id)) return { ok: false, status: 400, error: 'invalid body' }
+  const paper = await paperDir(vault, patch.ref)
+  if (!paper.ok) return paper
+  const dir = path.join(paper.dir.real, 'marks')
+
+  const existing = await readAnnotations(dir)
+  for (const entry of existing) {
+    const ann = annotationRecord(entry)
+    if (ann !== undefined && textOr(ann.id) === id) {
+      if (patch.comment !== undefined) {
+        const trimmed = patch.comment.trim()
+        if (trimmed === '') delete ann.contents
+        else ann.contents = trimmed
+      }
+      if (patch.color !== undefined) {
+        const c = patch.color.trim()
+        if (c in PALETTE) {
+          ann.strokeColor = PALETTE[c]
+          const custom = recordOf(ann.custom) ?? { app: 'agentero' }
+          custom.paletteKey = c
+          ann.custom = custom
+        }
+      }
+      await writeAnnotations(dir, existing)
+      return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${ANNOTATIONS_FILE}` }
+    }
+  }
+
+  const markFile = path.join(dir, `${id}.json`)
+  let parsed: Record<string, unknown> | undefined
+  try {
+    parsed = recordOf(JSON.parse(await readFile(markFile, 'utf8')))
+  } catch (error) {
+    if (ioCode(error) === 'ENOENT') return { ok: false, status: 404, error: 'not found' }
+    throw error
+  }
+  if (parsed === undefined) return { ok: false, status: 400, error: 'invalid mark record' }
+
+  parsed.updatedAt = nowIso()
+  if (patch.comment !== undefined) {
+    const trimmed = patch.comment.trim()
+    if (trimmed === '') delete parsed.comment
+    else parsed.comment = trimmed
+    if (parsed.kind === 'translate' && trimmed !== '') {
+      parsed.comment = trimmed
+    }
+  }
+  if (patch.color !== undefined) {
+    const trimmed = patch.color.trim()
+    if (trimmed === '') delete parsed.color
+    else parsed.color = trimmed
+  }
+
+  const tmp = `${markFile}.${process.pid}.${Date.now()}.tmp`
+  await writeFile(tmp, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+  await rename(tmp, markFile)
+  return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${id}.json` }
+}
+
+/** Remove one highlight from `annotations.json`, or one per-id mark file (and its PNG crop if present). */
 export async function deleteMark(vault: string, ref: string, id: string): Promise<MarksWriteResult> {
   if (!MARK_ID.test(id)) return { ok: false, status: 400, error: 'invalid body' }
   const paper = await paperDir(vault, ref)
@@ -651,6 +799,8 @@ export async function deleteMark(vault: string, ref: string, id: string): Promis
     const code = ioCode(error)
     if (code !== 'ENOENT') throw error
   }
+  await rm(path.join(dir, `${id}.png`), { force: true }).catch(() => undefined)
+  await rm(path.join(dir, 'assets', `${id}.png`), { force: true }).catch(() => undefined)
   if (!removed) return { ok: false, status: 404, error: 'not found' }
   return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${ANNOTATIONS_FILE}` }
 }

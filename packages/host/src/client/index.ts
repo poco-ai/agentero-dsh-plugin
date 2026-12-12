@@ -4,13 +4,23 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import { AgenteroPluginSettings, AgenteroSettings, en as settingsEn, zh as settingsZh, type SettingsCliStatus, type SettingsFace } from './settings'
+import {
+  AgenteroPluginSettings,
+  AgenteroSettings,
+  en as settingsEn,
+  zh as settingsZh,
+  type SettingsCliStatus,
+  type SettingsFace,
+} from './settings'
 import { AgenteroSettingsModel, type AgenteroCliSettings } from './settings-model'
 
 export interface VaultInfo {
   path: string
   name: string
   scope: string
+  source?: 'workspace' | 'configured' | 'none'
+  workspacePath?: string
+  followWorkspace?: boolean
   recentVaults: { path: string, name: string }[]
   canPick: boolean
 }
@@ -24,8 +34,10 @@ export type AgenteroOpener = (id: string) => void
 /** Browser service other Agentero panels reach through `ctx.get('agentero')`. */
 export interface AgenteroClient {
   getVault(): Promise<VaultInfo>
-  /** Requests remain tied to the source opened by this page, even if another page switches vaults. */
+  getVaultForSession?(sessionId?: string): Promise<VaultInfo>
+  /** Requests remain tied to the workspace/vault resolved for the active or specified session. */
   request(url: string, init?: RequestInit): Promise<Response>
+  requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
   /**
    * Replace the opener for one kind.
    * @param kind - Document kind.
@@ -67,8 +79,22 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Agentero document openers. Panels register later. */
+    /** Agentero document openers and workspace-aware HTTP client. */
     agentero: AgenteroClient
+  }
+}
+
+interface OptionalSessionsService {
+  list?: {
+    getSnapshot(): {
+      byId?: Record<string, { cwd?: string } | undefined>
+    }
+  }
+}
+
+interface OptionalSidebarRightService {
+  mounted?: {
+    getSnapshot(): unknown
   }
 }
 
@@ -98,6 +124,17 @@ function failureText(body: unknown): string | undefined {
   return undefined
 }
 
+function decodeWorkspaceHeaderValue(raw: string | null): string {
+  if (raw === null) return ''
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  try {
+    return decodeURIComponent(trimmed).trim()
+  } catch {
+    return trimmed
+  }
+}
+
 /**
  * Provide the `agentero` service. Openers stay empty until a later step.
  * @param ctx - Browser plugin context.
@@ -114,44 +151,132 @@ export function apply(ctx: Context): void {
     },
   }))
   const t = ctx.locale.bind('agentero.host')
-  let source: Promise<VaultInfo> | undefined
-  const getVault = (): Promise<VaultInfo> => {
-    source ??= fetch('/agentero/api/vault', { cache: 'no-store' }).then(async (response) => {
-      // A missing route or a crash can answer with an empty body; reading JSON
-      // directly would surface the browser's parser error as the toast.
-      const text = await response.text()
-      let body: unknown
-      try {
-        body = text.trim() === '' ? undefined : JSON.parse(text) as unknown
-      } catch {
-        body = undefined
+
+  const resolveSessionTarget = (explicitSessionId?: string): { sessionId: string, cwd: string } => {
+    let sessionId = explicitSessionId?.trim() ?? ''
+    try {
+      const getService = (ctx as unknown as { get?: (key: string) => unknown }).get?.bind(ctx)
+      if (getService === undefined) return { sessionId, cwd: '' }
+      if (sessionId === '') {
+        const sidebarRight = getService('sidebarRight') as OptionalSidebarRightService | undefined
+        const mountedRaw = sidebarRight?.mounted?.getSnapshot()
+        sessionId = typeof mountedRaw === 'string' ? mountedRaw.trim() : ''
       }
-      if (!response.ok || body === null || typeof body !== 'object'
-        || !('path' in body) || typeof body.path !== 'string'
-        || !('scope' in body) || typeof body.scope !== 'string') throw new Error(t('unavailable'))
-      return body as VaultInfo
-    }).catch((error: unknown) => {
-      source = undefined
-      throw error
-    })
-    return source
+      const sessions = getService('sessions') as OptionalSessionsService | undefined
+      const byId = sessions?.list?.getSnapshot()?.byId
+      const cwd = sessionId !== '' && byId !== undefined
+        ? (byId[sessionId]?.cwd?.trim() ?? '')
+        : ''
+      return { sessionId, cwd }
+    } catch {
+      // Optional session services may be absent in standalone harness tests.
+      return { sessionId, cwd: '' }
+    }
   }
+
+  const vaultByWorkspace = new Map<string, Promise<VaultInfo>>()
+
+  const fetchVaultForTarget = (
+    target: { sessionId: string, cwd: string },
+    forceRefresh = false,
+  ): Promise<VaultInfo> => {
+    const cwd = target.cwd.trim()
+    const sessionId = target.sessionId.trim()
+    const key = cwd !== '' ? `cwd:${cwd}` : sessionId !== '' ? `sid:${sessionId}` : ''
+    if (forceRefresh) {
+      vaultByWorkspace.delete(key)
+    }
+    let pending = vaultByWorkspace.get(key)
+    if (pending === undefined) {
+      const headers: Record<string, string> = {}
+      if (cwd !== '') {
+        headers['x-agentero-workspace'] = encodeURIComponent(cwd)
+      }
+      if (sessionId !== '') {
+        headers['x-agentero-session'] = encodeURIComponent(sessionId)
+      }
+      pending = fetch('/agentero/api/vault', {
+        cache: 'no-store',
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      }).then(async (response) => {
+        const text = await response.text()
+        let body: unknown
+        try {
+          body = text.trim() === '' ? undefined : JSON.parse(text) as unknown
+        } catch {
+          body = undefined
+        }
+        if (!response.ok || body === null || typeof body !== 'object'
+          || !('path' in body) || typeof body.path !== 'string'
+          || !('scope' in body) || typeof body.scope !== 'string') throw new Error(t('unavailable'))
+        return body as VaultInfo
+      }).catch((error: unknown) => {
+        vaultByWorkspace.delete(key)
+        throw error
+      })
+      vaultByWorkspace.set(key, pending)
+    }
+    return pending
+  }
+
+  const getVaultForSession = (sessionId?: string): Promise<VaultInfo> =>
+    fetchVaultForTarget(resolveSessionTarget(sessionId))
+
+  const getVault = (): Promise<VaultInfo> => getVaultForSession(undefined)
+
+  const requestForSession = async (
+    sessionId: string | undefined,
+    url: string,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const headers = new Headers(init?.headers)
+    const explicitHeaderCwd = decodeWorkspaceHeaderValue(headers.get('x-agentero-workspace'))
+    const explicitHeaderSid = decodeWorkspaceHeaderValue(headers.get('x-agentero-session'))
+    const resolved = resolveSessionTarget(sessionId)
+    const cwd = explicitHeaderCwd !== '' ? explicitHeaderCwd : resolved.cwd
+    const sid = explicitHeaderSid !== '' ? explicitHeaderSid : resolved.sessionId
+    if (cwd !== '') {
+      headers.set('x-agentero-workspace', encodeURIComponent(cwd))
+    }
+    if (sid !== '') {
+      headers.set('x-agentero-session', encodeURIComponent(sid))
+    }
+    const target = { sessionId: sid, cwd }
+    const cacheKey = cwd !== '' ? `cwd:${cwd}` : sid !== '' ? `sid:${sid}` : ''
+    const vault = await fetchVaultForTarget(target)
+    headers.set('x-agentero-vault', vault.scope)
+    let response = await fetch(url, { ...init, headers })
+
+    if (response.status === 409) {
+      const body = await response.clone().json().catch(() => undefined) as { error?: unknown } | undefined
+      if (body?.error === 'vault changed') {
+        vaultByWorkspace.delete(cacheKey)
+        if (cwd !== '' || sid !== '') {
+          const refreshed = await fetchVaultForTarget(target, true).catch(() => undefined)
+          if (refreshed !== undefined && refreshed.scope !== vault.scope) {
+            const retryHeaders = new Headers(headers)
+            retryHeaders.set('x-agentero-vault', refreshed.scope)
+            response = await fetch(url, { ...init, headers: retryHeaders })
+            if (response.status !== 409) return response
+          }
+        }
+        return new Response(JSON.stringify({ error: t('vaultChanged') }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+    }
+    return response
+  }
+
   const openers = new Map<AgenteroOpenerKind, AgenteroOpener>()
   const agentero: AgenteroClient = {
     getVault,
-    async request(url, init) {
-      const vault = await getVault()
-      const headers = new Headers(init?.headers)
-      headers.set('x-agentero-vault', vault.scope)
-      const response = await fetch(url, { ...init, headers })
-      if (response.status === 409) {
-        const body = await response.clone().json() as { error?: unknown }
-        if (body.error === 'vault changed') return new Response(JSON.stringify({ error: t('vaultChanged') }), {
-          status: 409, headers: { 'content-type': 'application/json' },
-        })
-      }
-      return response
+    getVaultForSession,
+    request(url, init) {
+      return requestForSession(undefined, url, init)
     },
+    requestForSession,
     registerOpener(kind, opener) {
       openers.set(kind, opener)
       return () => {
@@ -170,8 +295,14 @@ export function apply(ctx: Context): void {
   const tSettings = ctx.locale.bind(SETTINGS_NS)
   const settingsFace: SettingsFace = {
     async loadVault() {
-      const vault = await getVault()
-      return { path: vault.path, canPick: vault.canPick }
+      const vault = await fetchVaultForTarget(resolveSessionTarget(), true)
+      return {
+        path: vault.path,
+        canPick: vault.canPick,
+        followWorkspace: vault.followWorkspace !== false,
+        source: vault.source ?? (vault.path !== '' ? 'configured' : 'none'),
+        workspacePath: vault.workspacePath ?? '',
+      }
     },
     async pickVault() {
       const response = await agentero.request('/agentero/api/vault/pick', {
@@ -187,12 +318,23 @@ export function apply(ctx: Context): void {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
       })
       if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'invalid vault')
+      vaultByWorkspace.clear()
+    },
+    async setFollowWorkspace(followWorkspace) {
+      const response = await agentero.request('/agentero/api/vault', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ followWorkspace }),
+      })
+      if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'invalid vault')
+      vaultByWorkspace.clear()
     },
     async createVault(path) {
       const response = await agentero.request('/agentero/api/vault/create', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
       })
       if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'could not create vault')
+      vaultByWorkspace.clear()
     },
     async loadCli() {
       const response = await agentero.request('/agentero/api/cli', { cache: 'no-store' })

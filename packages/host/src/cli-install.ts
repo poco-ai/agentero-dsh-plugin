@@ -201,14 +201,42 @@ async function installedBinary(version: string): Promise<string | null> {
   return await exists(binary) ? binary : null
 }
 
+async function findOnPath(command: string): Promise<string | null> {
+  const names = process.platform === 'win32' && !/\.[a-z0-9]+$/i.test(command)
+    ? [command, `${command}.exe`, `${command}.cmd`, `${command}.bat`]
+    : [command]
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (dir === '') continue
+    for (const name of names) {
+      const candidate = path.join(dir, name)
+      if (await exists(candidate)) return candidate
+    }
+  }
+  return null
+}
+
 /**
  * Executable the Host runs for a configured value. Two configured paths can
  * dangle: one under the managed root, which a desktop upgrade replaces, and
  * the shim, which an uninstall removes. Either falls back to the newest
  * install, as does the flat binary earlier plugin versions downloaded.
+ *
+ * GUI desktop hosts (macOS Electron launched from Dock/Spotlight) often lack
+ * `~/.local/bin` on `process.env.PATH`; when `configured` is the default
+ * `'agentero'` and is absent from `PATH`, fall back to the managed install or
+ * user-local shim so CLI commands work without manual configuration.
  */
 export async function resolveCliBin(configured: string): Promise<string> {
   const value = configured.trim() === '' ? 'agentero' : configured.trim()
+  if (value === 'agentero') {
+    const pathHit = await findOnPath(innerBinaryName())
+    if (pathHit !== null) return value
+    const managed = await newestManagedBinary()
+    if (managed !== null) return managed
+    const shim = managedShimPath()
+    if (process.platform !== 'win32' && await exists(shim)) return shim
+    return value
+  }
   if (!within(managedCliDir(), value, false) && value !== managedShimPath()) return value
   if (value !== legacyManagedBinary() && await exists(value)) return value
   return await newestManagedBinary() ?? value

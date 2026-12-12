@@ -1,6 +1,9 @@
 import type { ChildProcess } from 'node:child_process'
 import type { Context } from '@deepseek-ai/cordis'
 import { discoverArxiv, exportPapers, importId, type CatalogSettings } from './catalog.js'
+import { resolveCliBin } from './cli-install.js'
+import { runCliJson } from './cli-run.js'
+import { readMarks } from './marks-store.js'
 import { listPaperNotes, listVaultNotes, readVaultFile, writeVaultNote } from './notes-files.js'
 import { listEnrichedPapers } from './paper-list.js'
 
@@ -16,6 +19,21 @@ const HIT_CAP = 20
 /** Note text returned to the model, in characters. */
 const TEXT_CAP = 12_000
 
+/** CLI search / read / annotation timeout. */
+const TOOL_CLI_MS = 30_000
+
+export interface ToolExecutionContext {
+  readonly agent?: {
+    readonly id?: string
+    readonly session?: {
+      readonly header?: {
+        readonly cwd?: string
+      }
+    }
+  }
+  readonly signal?: AbortSignal
+}
+
 interface ToolRegistry {
   register(definition: {
     name: string
@@ -25,7 +43,7 @@ interface ToolRegistry {
       schema: Record<string, unknown>
       render: (args: unknown, value: unknown) => { type: 'text', text: string }[]
     }
-    execute: (args: unknown) => Promise<unknown>
+    execute: (args: unknown, exec?: ToolExecutionContext) => Promise<unknown>
   }): () => void
 }
 
@@ -69,21 +87,36 @@ function boolArg(args: unknown, key: string, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
 
+function numberArg(args: unknown, key: string): number | undefined {
+  const row = record(args)
+  const value = row?.[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
 /**
- * Register model tools that read, organize, export, and annotate the same vault as the panels.
+ * Register model tools that read, search, organize, export, and annotate the same vault as the panels.
  * @returns Disposer that unregisters every tool.
  */
 export function registerTools(
   ctx: Context,
   settings: CatalogSettings,
   children: Set<ChildProcess>,
+  resolveVault?: (exec?: ToolExecutionContext) => Promise<string>,
 ): () => void {
   const tools = (ctx as Context & { tools: ToolRegistry }).tools
   const dispose: (() => void)[] = []
 
+  const effectiveSettings = async (exec?: ToolExecutionContext): Promise<CatalogSettings> => {
+    const resolvedVault = resolveVault !== undefined
+      ? (await resolveVault(exec))
+      : settings.vault
+    if (resolvedVault === '') throw new Error('vault is not configured')
+    return { vault: resolvedVault, agenteroBin: settings.agenteroBin }
+  }
+
   dispose.push(tools.register({
     name: 'agentero_list_papers',
-    description: 'List papers in the Agentero vault, newest first and at most 40 rows. Each row has id, vault-relative path (papers/<id>), folder, title, authors, year, venue, doi, arxivId, citationCount, hasPdf, noteCount, tags, state (read or unread), and revision. Pass a query or folder to filter; do not invent a second catalog.',
+    description: 'List papers in the Agentero vault, newest first and at most 40 rows. Each row has id, vault-relative path (papers/<id>), folder, title, authors, year, venue, venueMetrics, doi, arxivId, citationCount, hasPdf, noteCount, tags, state (read or unread), customProperties, and revision. Pass a query or folder to filter; do not invent a second catalog.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -93,10 +126,10 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const folder = stringArg(args, 'folder').replace(/\/+$/, '').toLowerCase()
-      const listed = await listEnrichedPapers(settings, children, {
+      const listed = await listEnrichedPapers(active, children, {
         query: stringArg(args, 'query'),
         limit: folder === '' ? PAPER_CAP : undefined,
       })
@@ -127,11 +160,11 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const text = stringArg(args, 'text')
       if (text === '') throw new Error('text is required')
-      const result = await importId(settings, text, children)
+      const result = await importId(active, text, children)
       if (result.status !== 200) throw new Error(result.error)
       return JSON.parse(result.raw) as unknown
     },
@@ -173,15 +206,15 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const format = stringArg(args, 'format') || 'bibtex'
       const style = stringArg(args, 'style') || undefined
       const papers = stringsArg(args, 'papers')
       const folder = stringArg(args, 'folder') || undefined
       const flat = boolArg(args, 'flat', false)
       const tags = stringsArg(args, 'tags')
-      const res = await exportPapers(settings, {
+      const res = await exportPapers(active, {
         format,
         ...(style !== undefined ? { style } : {}),
         ...(papers.length > 0 ? { papers } : {}),
@@ -205,11 +238,11 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const paperPath = stringArg(args, 'paperPath')
       if (paperPath === '') throw new Error('paperPath is required')
-      const listed = await listPaperNotes(settings.vault, paperPath)
+      const listed = await listPaperNotes(active.vault, paperPath)
       if (listed.status !== 200) throw new Error(listed.error)
       return { paperPath: listed.paperPath, notes: listed.notes }
     },
@@ -227,11 +260,11 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const notePath = stringArg(args, 'path')
       if (notePath === '') throw new Error('path is required')
-      const file = await readVaultFile(settings.vault, notePath)
+      const file = await readVaultFile(active.vault, notePath)
       if (file.status !== 200) throw new Error(file.error)
       const truncated = file.text.length > TEXT_CAP
       return {
@@ -255,12 +288,12 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const notePath = stringArg(args, 'path')
       const text = rawStringArg(args, 'text')
       if (notePath === '' || text === undefined) throw new Error('path and text are required')
-      const written = await writeVaultNote(settings.vault, notePath, text)
+      const written = await writeVaultNote(active.vault, notePath, text)
       if (written.status !== 200) throw new Error(written.error)
       return { path: written.path }
     },
@@ -279,17 +312,17 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const query = stringArg(args, 'query').toLowerCase()
       if (query === '') throw new Error('query is required')
       const includePaper = boolArg(args, 'includePaperNotes', true)
-      const candidates: { path: string, title: string }[] = [...await listVaultNotes(settings.vault)]
+      const candidates: { path: string, title: string }[] = [...await listVaultNotes(active.vault)]
       if (includePaper) {
-        const listed = await listEnrichedPapers(settings, children, { limit: PAPER_CAP })
+        const listed = await listEnrichedPapers(active, children, { limit: PAPER_CAP })
         if (listed.ok) {
           for (const row of listed.rows) {
-            const pNotes = await listPaperNotes(settings.vault, row.path)
+            const pNotes = await listPaperNotes(active.vault, row.path)
             if (pNotes.status === 200) {
               for (const item of pNotes.notes) {
                 candidates.push({ path: item.path, title: item.title })
@@ -304,7 +337,7 @@ export function registerTools(
         if (hits.length >= HIT_CAP || scanned >= SEARCH_CAP) break
         const titleHit = note.title.toLowerCase().includes(query) || note.path.toLowerCase().includes(query)
         scanned += 1
-        const file = await readVaultFile(settings.vault, note.path)
+        const file = await readVaultFile(active.vault, note.path)
         if (file.status !== 200) continue
         const body = file.text
         const at = body.toLowerCase().indexOf(query)
@@ -332,13 +365,157 @@ export function registerTools(
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args) {
-      if (settings.vault === '') throw new Error('vault is not configured')
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
       const keyword = stringArg(args, 'keyword')
       if (keyword === '') throw new Error('keyword is required')
-      const result = await discoverArxiv(settings, keyword, children)
+      const result = await discoverArxiv(active, keyword, children)
       if (result.status !== 200) throw new Error(result.error)
       return JSON.parse(result.raw) as unknown
+    },
+  }))
+
+  dispose.push(tools.register({
+    name: 'agentero_search',
+    description: 'Search citable evidence across papers (metadata and extracted PDF bodies), notes, files, and tables in the Agentero vault via `agentero search`.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'Text or keywords to match.' },
+        in: { type: 'string', description: 'Optional paper or folder path to restrict search, e.g. papers/1706.03762.' },
+        kind: {
+          type: 'string',
+          enum: ['metadata', 'body', 'note', 'file', 'table'],
+          description: 'Optional resource kind filter.',
+        },
+        tag: { type: 'string', description: 'Optional paper tag filter.' },
+        match: {
+          type: 'string',
+          enum: ['all', 'any'],
+          description: 'Combine search terms with all (default) or any.',
+        },
+        limit: { type: 'number', description: 'Maximum hits to return (default 20, max 50).' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
+      const query = stringArg(args, 'query')
+      if (query === '') throw new Error('query is required')
+      const inScope = stringArg(args, 'in')
+      const kind = stringArg(args, 'kind')
+      const tag = stringArg(args, 'tag')
+      const match = stringArg(args, 'match')
+      const rawLimit = numberArg(args, 'limit')
+      const limit = rawLimit !== undefined ? Math.max(1, Math.min(50, Math.trunc(rawLimit))) : 20
+
+      const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'search', '--limit', String(limit)]
+      if (inScope !== '') cliArgs.push('--in', inScope)
+      if (['metadata', 'body', 'note', 'file', 'table'].includes(kind)) cliArgs.push('--kind', kind)
+      if (tag !== '') cliArgs.push('--tag', tag)
+      if (match === 'all' || match === 'any') cliArgs.push('--match', match)
+      cliArgs.push('--', query)
+
+      const bin = await resolveCliBin(active.agenteroBin)
+      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero search')
+      if (!result.ok) throw new Error(result.failure.message)
+      return result.data
+    },
+  }))
+
+  dispose.push(tools.register({
+    name: 'agentero_read_paper',
+    description: 'Read original paper body, specific physical PDF pages, layout regions, notes, or metadata by paper ref or citation via `agentero read`.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['source'],
+      properties: {
+        source: { type: 'string', description: 'Paper ID, citation, or vault-relative path (e.g. papers/1706.03762).' },
+        page: { type: 'string', description: 'Optional physical page selection (1-based), e.g. "1-3" or "7".' },
+        part: {
+          type: 'string',
+          enum: ['auto', 'body', 'notes', 'metadata', 'layout'],
+          description: 'Representation to read (default auto).',
+        },
+        section: { type: 'string', description: 'Optional section name or ID.' },
+        region: { type: 'string', description: 'Optional layout region ID.' },
+        quote: { type: 'string', description: 'Optional exact text to locate.' },
+        maxChars: { type: 'number', description: 'Maximum characters to return (default 6000, max 24000).' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
+      const source = stringArg(args, 'source')
+      if (source === '') throw new Error('source is required')
+      const page = stringArg(args, 'page')
+      const part = stringArg(args, 'part')
+      const section = stringArg(args, 'section')
+      const region = stringArg(args, 'region')
+      const quote = stringArg(args, 'quote')
+      const rawMax = numberArg(args, 'maxChars')
+      const maxChars = rawMax !== undefined ? Math.max(200, Math.min(24_000, Math.trunc(rawMax))) : 6000
+
+      const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'read', '--max-chars', String(maxChars)]
+      if (page !== '') cliArgs.push('--page', page)
+      if (['auto', 'body', 'notes', 'metadata', 'layout'].includes(part)) cliArgs.push('--part', part)
+      if (section !== '') cliArgs.push('--section', section)
+      if (region !== '') cliArgs.push('--region', region)
+      if (quote !== '') cliArgs.push('--quote', quote)
+      cliArgs.push('--', source)
+
+      const bin = await resolveCliBin(active.agenteroBin)
+      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero read')
+      if (!result.ok) throw new Error(result.failure.message)
+      return result.data
+    },
+  }))
+
+  dispose.push(tools.register({
+    name: 'agentero_paper_annotations',
+    description: 'List all PDF highlights, comments, visual region annotations, translations, and questions saved on a paper.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ref'],
+      properties: {
+        ref: { type: 'string', description: 'Paper ID or vault-relative paper folder path (e.g. papers/1706.03762).' },
+        page: { type: 'number', description: 'Optional 1-based page filter.' },
+        kind: { type: 'string', description: 'Optional kind filter (highlight, region, visual, ask, translate).' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      const active = await effectiveSettings(exec)
+      const ref = stringArg(args, 'ref')
+      if (ref === '') throw new Error('ref is required')
+      const pageFilter = numberArg(args, 'page')
+      const kindFilter = stringArg(args, 'kind').toLowerCase()
+
+      const marksRes = await readMarks(active.vault, ref, '*')
+      if (marksRes.ok) {
+        const filtered = marksRes.marks.filter((m) => {
+          if (pageFilter !== undefined && m.page !== Math.trunc(pageFilter)) return false
+          if (kindFilter !== '' && m.kind.toLowerCase() !== kindFilter) return false
+          return true
+        })
+        return {
+          paperPath: marksRes.paperPath,
+          count: filtered.length,
+          annotations: filtered,
+        }
+      }
+
+      // Fallback to `agentero annotation list` if `ref` is a catalog paper ID not matching a literal path
+      const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'annotation', 'list', ref]
+      if (pageFilter !== undefined && pageFilter >= 1) cliArgs.push('--page', String(Math.trunc(pageFilter)))
+      const bin = await resolveCliBin(active.agenteroBin)
+      const cliRes = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero annotation list')
+      if (!cliRes.ok) throw new Error(marksRes.error)
+      return cliRes.data
     },
   }))
 

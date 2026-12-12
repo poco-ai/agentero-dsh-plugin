@@ -37,7 +37,7 @@ const INVALID_PATH = 'invalid path'
 const NOT_FOUND = 'not found'
 const ALREADY_EXISTS = 'already exists'
 
-const RESERVED_PAPER_DIRS = new Set(['marks', 'source', 'translations', 'attachments'])
+const RESERVED_PAPER_DIRS = new Set(['marks', 'source', 'translations', 'attachments', 'assets', 'images'])
 
 function ioCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined

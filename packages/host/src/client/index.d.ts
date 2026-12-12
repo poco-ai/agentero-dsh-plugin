@@ -1,10 +1,26 @@
 import type { Context } from '@deepseek-ai/cordis';
+
+export interface VaultInfo {
+    path: string;
+    name: string;
+    scope: string;
+    source?: 'workspace' | 'configured' | 'none';
+    workspacePath?: string;
+    followWorkspace?: boolean;
+    recentVaults: { path: string; name: string }[];
+    canPick: boolean;
+}
+
 /** Document a later panel can open. */
 export type AgenteroOpenerKind = 'paper' | 'note';
 /** Open one document id. The host does not register openers in this step. */
 export type AgenteroOpener = (id: string) => void;
 /** Browser service other Agentero panels reach through `ctx.get('agentero')`. */
 export interface AgenteroClient {
+    getVault(): Promise<VaultInfo>;
+    getVaultForSession?(sessionId?: string): Promise<VaultInfo>;
+    request(url: string, init?: RequestInit): Promise<Response>;
+    requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>;
     /**
      * Replace the opener for one kind.
      * @param kind - Document kind.
@@ -33,20 +49,20 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
          */
         'agentero.pdf.notes': {
             kind: 'single';
-            scope: 'root';
+            scope: 'session';
             owner: PdfNotesOwner;
         };
     }
 }
 declare module '@deepseek-ai/cordis' {
     interface Context {
-        /** Agentero document openers. Panels register later. */
+        /** Agentero document openers and workspace-aware HTTP client. */
         agentero: AgenteroClient;
     }
 }
 /** Browser plugin name. The service key is the same name. */
 export declare const name = "agentero";
-/** This entry provides `agentero` and waits on no other service. */
+/** This entry provides `agentero` and waits on locale, slots, and configForms. */
 export declare const inject: readonly string[];
 /**
  * Provide the `agentero` service. Openers stay empty until a later step.

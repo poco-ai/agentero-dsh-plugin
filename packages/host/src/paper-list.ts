@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
-import { lstat, readdir } from 'node:fs/promises'
+import { lstat, readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { resolveCliBin } from './cli-install.js'
@@ -7,6 +7,14 @@ import type { CatalogSettings } from './catalog.js'
 import { CLI_PAGE_LIMIT, collectPages, runCliJson, type CliCall, type CliFailure } from './cli-run.js'
 import { listVaultPdfVariants } from './pdf-file.js'
 import type { ExportablePaperRecord } from './paper-export.js'
+import {
+  extractCustomPropertiesFromFrontmatter,
+  parsePaperFrontmatter,
+  readCustomPropertiesSchema,
+  readPaperReadingLog,
+  resolveVenueMetrics,
+  type VenueMetrics,
+} from './venue-metrics.js'
 
 /** Bound for one listing page or one `paper get`. */
 const CALL_TIMEOUT_MS = 20_000
@@ -49,6 +57,7 @@ export interface EnrichedPaperRow extends PaperRow {
   /** Vault-relative parent folder under `papers/`, e.g. `papers/nlp` or `papers`. */
   folder: string
   venue: string
+  venueMetrics?: VenueMetrics
   date: string
   doi: string
   arxivId: string
@@ -56,12 +65,14 @@ export interface EnrichedPaperRow extends PaperRow {
   abstract: string
   addedAt?: string
   updatedAt?: string
+  readAt?: string
   citationCount?: number
   hasPdf: boolean
   pdfPath: string | null
   translatedPdfs: string[]
   noteCount: number
   notesPath: string | null
+  customProperties: Record<string, unknown>
 }
 
 export type PaperList =
@@ -133,6 +144,14 @@ interface SqliteSupplement {
 }
 
 const details = new Map<string, Detail>()
+
+export function invalidatePaperDetailCache(revision?: string): void {
+  if (revision !== undefined && revision !== '') {
+    details.delete(revision)
+  } else {
+    details.clear()
+  }
+}
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -253,16 +272,64 @@ export function paperFolderOf(paperPath: string): string {
   return dir === '.' || dir === '' ? 'papers' : dir
 }
 
-export function collectPaperFolders(paperPaths: readonly string[]): string[] {
+export function collectPaperFolders(paperPaths: readonly string[], extraFolders: readonly string[] = []): string[] {
   const set = new Set<string>()
-  for (const rawPath of paperPaths) {
-    let folder = paperFolderOf(rawPath)
-    while (folder.startsWith('papers/') && folder.length > 'papers/'.length) {
-      set.add(folder)
-      folder = path.posix.dirname(folder)
+  const addWithAncestors = (folder: string): void => {
+    let cur = folder.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+    while (cur.startsWith('papers/') && cur.length > 'papers/'.length) {
+      set.add(cur)
+      cur = path.posix.dirname(cur)
     }
   }
+  for (const rawPath of paperPaths) {
+    addWithAncestors(paperFolderOf(rawPath))
+  }
+  for (const rawFolder of extraFolders) {
+    addWithAncestors(rawFolder)
+  }
   return [...set].sort((a, b) => a.localeCompare(b))
+}
+
+const PAPER_ITEM_MARKERS = new Set(['PAPER.md', 'NOTES.md', 'metadata.json', 'marks', 'translations', 'source', 'attachments'])
+
+async function scanDiskPaperCollectionFolders(
+  vault: string,
+  catalogPaperPaths: ReadonlySet<string>,
+): Promise<string[]> {
+  if (vault.trim() === '') return []
+  const papersDir = path.join(vault, 'papers')
+  const discovered: string[] = []
+
+  const walk = async (dirLexical: string, relPosix: string, depth: number): Promise<void> => {
+    if (depth > 8 || discovered.length >= 400) return
+    let entries
+    try {
+      entries = await readdir(dirLexical, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      const childRel = `${relPosix}/${entry.name}`
+      if (catalogPaperPaths.has(childRel)) continue
+      const childLexical = path.join(dirLexical, entry.name)
+      let childEntries
+      try {
+        childEntries = await readdir(childLexical, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      const looksLikePaper = childEntries.some(sub =>
+        PAPER_ITEM_MARKERS.has(sub.name)
+        || (sub.isFile() && sub.name.toLowerCase().endsWith('.pdf')))
+      if (looksLikePaper) continue
+      discovered.push(childRel)
+      await walk(childLexical, childRel, depth + 1)
+    }
+  }
+
+  await walk(papersDir, 'papers', 0)
+  return discovered
 }
 
 function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
@@ -330,11 +397,16 @@ async function probeDiskPaperAssets(
   vault: string,
   paperPath: string,
   detail: Detail | undefined,
+  definedPropertyIds: ReadonlySet<string>,
 ): Promise<{
   pdfPath: string | null
   translatedPdfs: string[]
   noteCount: number
   notesPath: string | null
+  frontmatterFields: Record<string, unknown>
+  frontmatterAbstract?: string
+  frontmatterReadAt?: string
+  customProperties: Record<string, unknown>
 }> {
   if (vault.trim() === '') {
     return {
@@ -342,6 +414,8 @@ async function probeDiskPaperAssets(
       translatedPdfs: [],
       noteCount: detail?.notesAsset ? 1 : 0,
       notesPath: detail?.notesAsset ?? null,
+      frontmatterFields: {},
+      customProperties: {},
     }
   }
   const pdfVariants = await listVaultPdfVariants(vault, paperPath)
@@ -354,6 +428,11 @@ async function probeDiskPaperAssets(
 
   let noteCount = 0
   let notesPath: string | null = detail?.notesAsset ?? null
+  let frontmatterFields: Record<string, unknown> = {}
+  let frontmatterAbstract: string | undefined
+  let frontmatterReadAt: string | undefined
+  let customProperties: Record<string, unknown> = {}
+
   const dirLexical = path.join(vault, ...paperPath.split('/'))
   try {
     const stat = await lstat(dirLexical)
@@ -367,12 +446,43 @@ async function probeDiskPaperAssets(
       if (mdNames[0] !== undefined) {
         notesPath = `${paperPath}/${mdNames[0]}`
       }
+      const hasPaperMd = entries.some((e) => e.isFile() && !e.isSymbolicLink() && e.name === 'PAPER.md')
+      if (hasPaperMd) {
+        try {
+          const rawPaperMd = await readFile(path.join(dirLexical, 'PAPER.md'), 'utf8')
+          if (rawPaperMd.startsWith('---') || rawPaperMd.startsWith('\ufeff---')) {
+            const parsed = parsePaperFrontmatter(rawPaperMd)
+            if (parsed.hasFrontmatter) {
+              frontmatterFields = parsed.fields
+              if (typeof parsed.fields.abstract === 'string' && parsed.fields.abstract.trim() !== '') {
+                frontmatterAbstract = parsed.fields.abstract.trim()
+              }
+              const rawReadAt = parsed.fields.readAt ?? parsed.fields.read_at
+              if (typeof rawReadAt === 'string' && rawReadAt.trim() !== '') {
+                frontmatterReadAt = rawReadAt.trim()
+              }
+              customProperties = extractCustomPropertiesFromFrontmatter(parsed.fields, definedPropertyIds)
+            }
+          }
+        } catch {
+          // Ignore unreadable PAPER.md
+        }
+      }
     }
   } catch {
     // Directory missing or inaccessible.
   }
 
-  return { pdfPath, translatedPdfs, noteCount, notesPath }
+  return {
+    pdfPath,
+    translatedPdfs,
+    noteCount,
+    notesPath,
+    frontmatterFields,
+    ...(frontmatterAbstract !== undefined ? { frontmatterAbstract } : {}),
+    ...(frontmatterReadAt !== undefined ? { frontmatterReadAt } : {}),
+    customProperties,
+  }
 }
 
 /**
@@ -405,7 +515,8 @@ export async function queryPapers(call: CliCall, options: PaperListOptions = {})
 
 /**
  * Enriched catalog listing combining `paper list`, cached `paper get`, `paper tag list`,
- * optional read-only `.agentero/catalog.sqlite` supplements, and on-disk PDF/note probes.
+ * optional read-only `.agentero/catalog.sqlite` supplements, custom properties, venue metrics,
+ * and on-disk PDF/note/folder probes.
  */
 export async function queryEnrichedPapers(
   call: CliCall,
@@ -424,15 +535,20 @@ export async function queryEnrichedPapers(
     if (brief !== undefined) briefs.push(brief)
   }
   const selected = briefs.slice(0, limit)
-  const [found, tagData] = await Promise.all([
+  const [found, tagData, customSchema, readingLog] = await Promise.all([
     mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => detailOf(call, brief)),
     fetchVaultTags(call),
+    readCustomPropertiesSchema(vault),
+    readPaperReadingLog(vault),
   ])
+  const definedPropIds = new Set(customSchema.map(prop => prop.id))
   const supplements = readCatalogSupplements(vault)
-  const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief, ) => {
+  const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => {
     const idx = selected.indexOf(brief)
-    return probeDiskPaperAssets(vault, brief.path, found[idx])
+    return probeDiskPaperAssets(vault, brief.path, found[idx], definedPropIds)
   })
+  const allCatalogPaths = new Set(briefs.map(b => b.path))
+  const extraDiskFolders = await scanDiskPaperCollectionFolders(vault, allCatalogPaths)
 
   const seenTags = new Map<string, VaultTagInfo>()
   for (const tag of tagData.list) {
@@ -452,23 +568,34 @@ export async function queryEnrichedPapers(
         seenTags.set(tag.name.toLowerCase(), { name: tag.name, ...(tag.color ? { color: tag.color } : {}) })
       }
     }
+    const venue = detail?.venue ?? ''
+    const venueMetrics = resolveVenueMetrics(venue, brief.tagNames, assets.frontmatterFields)
+    const abstract = assets.frontmatterAbstract ?? detail?.abstract ?? ''
+    const readAt = assets.frontmatterReadAt
+      ?? readingLog[brief.path]
+      ?? (brief.id !== '' ? readingLog[brief.id] : undefined)
+      ?? (brief.state === 'read' ? supp?.updatedAt : undefined)
+
     const enriched: EnrichedPaperRow = {
       ...base,
       folder: paperFolderOf(brief.path),
-      venue: detail?.venue ?? '',
+      venue,
+      ...(venueMetrics !== undefined ? { venueMetrics } : {}),
       date: detail?.date ?? '',
       doi: detail?.doi ?? '',
       arxivId: detail?.arxivId ?? '',
       status: detail?.status ?? '',
-      abstract: detail?.abstract ?? '',
+      abstract,
       ...(supp?.addedAt !== undefined ? { addedAt: supp.addedAt } : {}),
       ...(supp?.updatedAt !== undefined ? { updatedAt: supp.updatedAt } : {}),
+      ...(readAt !== undefined ? { readAt } : {}),
       ...(supp?.citationCount !== undefined ? { citationCount: supp.citationCount } : {}),
       hasPdf: assets.pdfPath !== null,
       pdfPath: assets.pdfPath,
       translatedPdfs: assets.translatedPdfs,
       noteCount: assets.noteCount,
       notesPath: assets.notesPath,
+      customProperties: assets.customProperties,
     }
     rows.push(enriched)
     exportRecords.push({
@@ -508,7 +635,7 @@ export async function queryEnrichedPapers(
     ok: true,
     rows,
     exportRecords,
-    folders: collectPaperFolders(rows.map((r) => r.path)),
+    folders: collectPaperFolders(rows.map((r) => r.path), extraDiskFolders),
     allTags: [...seenTags.values()],
     truncated: listed.more || briefs.length > selected.length,
   }
