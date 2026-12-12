@@ -33,6 +33,7 @@ import { formatLabel, type CustomPropertyDef, type LibraryFolder, type LibraryT,
 import { cn } from './utils'
 
 export interface RowActions {
+  thumbnail: (ref: string, signal: AbortSignal) => Promise<Blob | undefined>
   onOpen: (ref: string) => void
   onOpenNotes: (paper: PaperRow) => void
   onDownload: (ref: string) => void

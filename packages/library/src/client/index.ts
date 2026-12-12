@@ -43,6 +43,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Document opener & workspace-aware HTTP client provided by `agentero-host`. */
 interface AgenteroLike {
+  thumbnail?(bytes: ArrayBuffer): Promise<Blob | undefined>
   open(kind: 'paper' | 'note', id: string): boolean
   getVault(): Promise<VaultInfo>
   getVaultForSession?(sessionId?: string): Promise<VaultInfo>
@@ -193,6 +194,24 @@ export function apply(ctx: Context): void {
         if (body === undefined) throw new Error('invalid papers response')
         return body
       },
+      async thumbnail(ref, signal) {
+        const service = agentero()
+        if (!service.thumbnail) return
+        const response = await request('/agentero/api/pdf?' + new URLSearchParams({ ref, thumbnail: '1' }), { signal })
+        const size = Number(response.headers.get('content-length'))
+        if (!response.ok || size > 16 * 1024 * 1024) {
+          await response.body?.cancel()
+          return
+        }
+        const bytes = await response.arrayBuffer()
+        signal.throwIfAborted()
+        return service.thumbnail(bytes)
+      },
+      async openCitation(uri) {
+        const cwd = getWorkspace()
+        const result = await post('/agentero/api/citation/resolve', { uri }) as { kind: 'paper' | 'note', target: string }
+        if (cwd !== getWorkspace() || !opener()?.open(result.kind, result.target)) throw new Error(t('vaultMissing'))
+      },
       openPaper(id) { return opener()?.open('paper', id) ?? false },
       openNote(path) { return opener()?.open('note', path) ?? false },
       async importId(text) {
@@ -266,11 +285,19 @@ export function apply(ctx: Context): void {
         return getJson(`/agentero/api/papers/relations?${params.toString()}`, request)
       },
       async analyzePaper(ref) {
-        await post('/agentero/api/papers/analyze', { ref, refresh: true })
+        const result = await post('/agentero/api/papers/analyze', { ref, refresh: true }) as { extractError?: string, analyzeError?: string }
+        return result.extractError ? 'Extract: ' + result.extractError : result.analyzeError ? 'Analyze: ' + result.analyzeError : undefined
       },
-      async addToChat(text) {
-        if (sid === '') throw new Error(t('noSession'))
-        await post('/agentero/api/context', { sessionId: sid, text })
+      activeSession: () => sid,
+      async addToChat(text, target = sid, scope) {
+        if (!sid || !target) throw new Error(t('noSession'))
+        const service = agentero()
+        if (!scope || (await service.getVaultForSession?.(target))?.scope !== scope) throw new Error(t('vaultMissing'))
+        if (target !== sid && (!sessions()?.list?.getSnapshot().byId?.[target] || !service.requestForSession)) {
+          throw new Error(t('noSession'))
+        }
+        await postJson('/agentero/api/context', { sessionId: target, text, scope }, (url, init) =>
+          service.requestForSession ? service.requestForSession(target, url, init) : request(url, init))
       },
       copyText,
     }

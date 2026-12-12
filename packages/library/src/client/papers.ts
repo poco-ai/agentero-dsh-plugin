@@ -45,6 +45,7 @@ export const VENUE_METRIC_KEYS: readonly VenueMetricKey[] = ['ccf', 'jcr', 'cas'
 export interface PaperUpdatePatch {
   ref: string
   revision?: string
+  paperRevision?: string
   title?: string
   authors?: string[]
   venue?: string
@@ -85,6 +86,8 @@ export interface LibraryFace {
   notify(message: string): void
   loadVault(): Promise<VaultInfo>
   loadPapers(): Promise<unknown>
+  thumbnail(ref: string, signal: AbortSignal): Promise<Blob | undefined>
+  openCitation(uri: string): Promise<void>
   openPaper(id: string): boolean
   /** Open a vault-relative Markdown note; false when no notes opener is loaded. */
   openNote(path: string): boolean
@@ -120,9 +123,10 @@ export interface LibraryFace {
   /** Citation graph scan (`references` or `cited-by`). */
   loadRelations(ref: string, direction: RelationDirection): Promise<unknown>
   /** Re-run PDF text extraction and layout analysis. */
-  analyzePaper(ref: string): Promise<void>
+  analyzePaper(ref: string): Promise<string | undefined>
   /** Queue text as context on this tab's session without sending a turn. */
-  addToChat(text: string): Promise<void>
+  activeSession(): string
+  addToChat(text: string, target?: string, scope?: string): Promise<void>
   copyText(text: string): Promise<void>
   /** Current session's workspace directory (`cwd`), if available. */
   getWorkspace?(): string
@@ -171,6 +175,8 @@ export interface PaperRow {
   notesPath: string
   addedAt: string
   readAt: string
+  paperRevision?: string
+  desktopProperties?: Record<string, unknown>
   customProperties: Record<string, unknown>
 }
 
@@ -539,6 +545,8 @@ function toRow(item: unknown, index: number): PaperRow | undefined {
     notesPath: typeof record.notesPath === 'string' ? normalizeFolder(record.notesPath) : '',
     addedAt: text(record, 'addedAt', 'added_at', 'createdAt'),
     readAt: text(record, 'readAt', 'read_at', 'updatedAt', 'updated_at'),
+    ...(typeof record.paperRevision === 'string' ? { paperRevision: record.paperRevision } : {}),
+    desktopProperties: recordOf(record.desktopProperties) ?? {},
     customProperties: customPropsOf(record),
   }
 }
@@ -1127,6 +1135,8 @@ export interface ExportIssue {
 }
 
 export interface ExportResult {
+  backend?: 'cli' | 'local'
+  preflight?: boolean
   content: string
   count: number
   filename: string
@@ -1192,6 +1202,8 @@ export function exportResultFrom(body: unknown, request: ExportRequest): ExportR
     count,
     filename,
     ext,
+    ...(record?.backend === 'cli' || record?.backend === 'local' ? { backend: record.backend } : {}),
+    ...(typeof record?.preflight === 'boolean' ? { preflight: record.preflight } : {}),
     warnings: issues(report?.warnings),
     skipped: issues(report?.skipped).map(({ path, title }) => ({ path, title })),
   }

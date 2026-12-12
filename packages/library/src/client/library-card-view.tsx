@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
-import { memo, useState, type MouseEvent, type ReactNode } from 'react'
+import { memo, useState, useRef, useEffect, type MouseEvent, type ReactNode } from 'react'
 import {
   compactCount,
   controlButtonClass,
@@ -52,6 +52,42 @@ type LibraryCardViewProps = {
   onNavigateFolder: (folderPath: string) => void
   onRenameFolder: (folder: LibraryFolder) => void
   onDeleteFolder: (folder: LibraryFolder) => void
+}
+
+// Keep at most one extra PDF open while rendering visible covers.
+let pendingCover = Promise.resolve()
+function Cover({ paper, load }: { paper: PaperRow, load: RowActions['thumbnail'] }): ReactNode {
+  const node = useRef<HTMLSpanElement>(null)
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    setUrl('')
+    if (paper.hasPdf === false || !node.current || !globalThis.IntersectionObserver) return
+    const controller = new AbortController()
+    let objectUrl = ''
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) {
+        return
+      }
+      observer.disconnect()
+      pendingCover = pendingCover.then(async () => {
+        if (controller.signal.aborted) return
+        const blob = await load(paper.openId, controller.signal)
+        if (blob && !controller.signal.aborted) {
+          objectUrl = URL.createObjectURL(blob)
+          setUrl(objectUrl)
+        }
+      }).catch(() => {})
+    })
+    observer.observe(node.current)
+    return () => {
+      observer.disconnect()
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [paper.openId, paper.revision, paper.hasPdf, load])
+  return <span ref={node} className="flex h-12 w-9 shrink-0 items-center justify-center bg-background">
+    {url ? <img src={url} alt="" className="size-full object-contain" /> : <FileText className="size-4" aria-hidden />}
+  </span>
 }
 
 const PaperCard = memo(function PaperCard({
@@ -172,9 +208,7 @@ const PaperCard = memo(function PaperCard({
 
         {/* Subtle paper page silhouette & abstract preview */}
         <div className='flex items-end gap-2'>
-          <div className='flex size-8 shrink-0 items-center justify-center rounded-md border border-border/60 bg-background/90 text-muted-foreground shadow-2xs'>
-            <FileText className='size-4' aria-hidden />
-          </div>
+          <Cover paper={paper} load={actions.thumbnail} />
           <p className='m-0 line-clamp-2 min-w-0 flex-1 text-[11px] leading-snug text-muted-foreground/80'>
             {paper.abstract || paper.venue || paper.openId}
           </p>
@@ -241,7 +275,8 @@ const PaperCard = memo(function PaperCard({
         onClick={(e) => { e.stopPropagation() }}
       >
         <span className='truncate tabular-nums'>
-          {paper.addedAt ? t('addedOn', { date: paper.addedAt.slice(0, 10) }) : (paper.folder === 'papers' ? t('libraryRoot') : paper.folder.replace(/^papers\//, ''))}
+          {paper.addedAt ? t('addedOn', { date: Number.isNaN(Date.parse(paper.addedAt)) ? paper.addedAt.slice(0, 10)
+            : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(paper.addedAt)) }) : (paper.folder === 'papers' ? t('libraryRoot') : paper.folder.replace(/^papers\//, ''))}
         </span>
         <div className='flex items-center gap-0.5'>
           <button

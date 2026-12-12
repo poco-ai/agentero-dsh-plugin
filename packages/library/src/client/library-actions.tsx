@@ -2,7 +2,6 @@ import { FileDown, FileInput, FileUp, Loader2, MoreHorizontal, Plus, RefreshCw, 
 import { DropdownMenu, Popover } from 'radix-ui'
 import { useRef, useState } from 'react'
 import { Button } from './button'
-import { Input } from './input'
 import { controlButtonClass } from './library-columns'
 import { LibraryMenuContent, LibraryMenuItem, LibraryPopoverContent } from './library-controls'
 import { readImportableFiles } from './library-pdf-drop-surface'
@@ -45,7 +44,9 @@ export function LibraryActions({
   const openDiscovery = useRef(false)
   const discovering = mode === 'discover'
   const value = discovering ? keyword : text
-  const disabled = busy || pending
+  const [progress, setProgress] = useState('')
+  const cancel = useRef(false)
+  const disabled = busy || pending || progress !== ''
 
   return (
     <div className='flex items-center justify-end gap-0.5'>
@@ -73,11 +74,22 @@ export function LibraryActions({
           const files = Array.from(event.target.files ?? [])
           event.target.value = ''
           if (files.length === 0) return
-          void readImportableFiles(files).then(({ pdfs }) => {
-            if (pdfs.length > 0) void onImportPdfs(pdfs)
-          })
+          cancel.current = false
+          void (async () => {
+            try {
+              for (const [i, file] of files.entries()) {
+                if (cancel.current) break
+                setProgress(`${i + 1}/${files.length} · ${file.name}`)
+                const { pdfs } = await readImportableFiles([file])
+                if (cancel.current || !pdfs.length || !await onImportPdfs(pdfs)) break
+              }
+            } finally { setProgress('') }
+          })()
         }}
       />
+      {progress && <button type="button" onClick={() => { cancel.current = true }} title={t('cancel')}>
+        {progress} ×
+      </button>}
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger asChild>
           <button
@@ -138,7 +150,7 @@ export function LibraryActions({
               }).finally(() => { setPending(false) })
             }}
           >
-            <Input
+            <textarea rows={discovering ? 1 : 3}
               autoFocus
               value={value}
               placeholder={t(discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
@@ -148,7 +160,7 @@ export function LibraryActions({
                 else setText(event.target.value)
               }}
               disabled={disabled}
-              className='h-7 text-xs'
+              className='min-w-0 flex-1 rounded border border-border bg-background p-1 text-xs'
             />
             <Button type='submit' size='sm' disabled={disabled || value.trim() === ''} aria-busy={pending}>
               {pending ? <Loader2 className='size-3.5 animate-spin' aria-hidden /> : discovering ? <Search className='size-3.5' aria-hidden /> : null}

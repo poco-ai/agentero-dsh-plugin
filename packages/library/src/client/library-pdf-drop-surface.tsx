@@ -82,10 +82,13 @@ export function LibraryPdfDropSurface({
         if (disabled) return
         const files = Array.from(event.dataTransfer?.files ?? [])
         if (files.length === 0) return
-        void readImportableFiles(files).then(async ({ pdfs, bibs }) => {
-          if (pdfs.length > 0) await onImportPdfs(pdfs)
-          if (bibs.length > 0) await onImportBibs(bibs)
-        })
+        void (async () => {
+          for (const file of files) {
+            const { pdfs, bibs } = await readImportableFiles([file])
+            if (pdfs.length) await onImportPdfs(pdfs)
+            if (bibs.length) await onImportBibs(bibs)
+          }
+        })()
       }}
     >
       {children}

@@ -109,7 +109,7 @@ function message(error: unknown): string {
 export function LibraryPanel({
   t,
   loadPapers,
-  openPaper,
+  openPaper, openCitation, thumbnail,
   openNote,
   importId,
   importBib,
@@ -133,7 +133,7 @@ export function LibraryPanel({
   purgeTrash,
   loadRelations,
   analyzePaper,
-  addToChat,
+  addToChat, activeSession,
   copyText,
   notify,
   notifyError,
@@ -401,13 +401,20 @@ export function LibraryPanel({
     })
   }, [copyText, exportPapers, notify, run, t])
 
+  const [discussion, setDiscussion] = useState<{ rows: PaperRow[], sessions: string[], scope: string }>()
+  const sessionKey = (scope: string, ref: string) => 'agentero:discussion:' + JSON.stringify([scope, ref])
   const sendToChat = useCallback((rows: PaperRow[]): void => {
-    if (rows.length === 0) return
-    void run(async () => {
-      await addToChat(chatContextText(rows))
-      notify(t('addedToChat', { count: rows.length }))
-    })
-  }, [addToChat, notify, run, t])
+    if (!rows.length || !vault?.scope) return
+    const sessions = new Set([activeSession()])
+    try {
+      for (const row of rows) {
+        const ids: unknown = JSON.parse(localStorage.getItem(sessionKey(vault.scope, row.openId)) ?? '[]')
+        if (Array.isArray(ids)) for (const id of ids) if (typeof id === 'string') sessions.add(id)
+      }
+    } catch { /* optional history */ }
+    setDiscussion({ rows, sessions: [...sessions], scope: vault.scope })
+  }, [activeSession, vault])
+  useEffect(() => { setDiscussion(undefined) }, [vault?.scope, workspaceCwd])
 
   const openFor = useCallback((ref: string): void => {
     if (!openPaper(ref)) notifyError(t('pdfDisabled'))
@@ -438,6 +445,7 @@ export function LibraryPanel({
   selectedRef.current = selected
 
   const rowActions = useMemo<RowActions>(() => ({
+    thumbnail,
     onOpen: openFor,
     onOpenNotes(paper) {
       const path = paper.notesPath !== '' ? paper.notesPath : `${paper.openId}/NOTES.md`
@@ -477,8 +485,8 @@ export function LibraryPanel({
     onOpenRelations(paper) { setRelationsPaper(paper) },
     onReanalyze(paper) {
       void run(async () => {
-        await analyzePaper(paper.openId)
-        notify(t('reanalyzeDone'))
+        const warning = await analyzePaper(paper.openId)
+        notify(warning ?? t('reanalyzeDone'))
         reload()
       })
     },
@@ -488,7 +496,7 @@ export function LibraryPanel({
       return cur.has(paper.openId) ? [...cur] : [paper.openId]
     },
   }), [
-    analyzePaper,
+    analyzePaper, thumbnail,
     copyCitation,
     deletePaper,
     download,
@@ -617,9 +625,11 @@ export function LibraryPanel({
       busy={busy || loading}
       onReload={reload}
       onImport={text => run(async () => {
-        await importId(text)
-        notify(t('importDone', { name: text }))
-        reload()
+        try {
+          if (/^@\w+\s*[{(]/.test(text)) await importBib(text)
+          else for (const id of new Set(text.split(/\r?\n/).map(s => s.trim()).filter(Boolean))) await importId(id)
+          notify(t('importDone', { name: text.slice(0, 80) }))
+        } finally { reload() }
       })}
       onDiscover={keyword => run(async () => { setFound({ keyword, items: await discover(keyword) }) })}
       onImportBib={file => run(async () => {
@@ -677,6 +687,37 @@ export function LibraryPanel({
         />
       )}
 
+      {filter.query.trim().startsWith('agentero://cite/') && (
+        <Button disabled={busy} onClick={() => { void run(async () => {
+          await openCitation(filter.query.trim())
+          setFilter(current => ({ ...current, query: '' }))
+        }) }}>{t('openCitation')}</Button>
+      )}
+      {discussion && <div className="flex flex-wrap items-center gap-2 border-b p-2 text-xs">
+        {discussion.sessions.map(id => <button type="button" disabled={busy} key={id}
+          className="rounded border px-2 py-1" onClick={() => { void run(async () => {
+            const { rows, scope } = discussion
+            const context = chatContextText(rows)
+            const instruction = rows.length === 1 ? t('studyPrompt') : t('comparePrompt')
+            await addToChat(context + '\n\n' + instruction, id, scope)
+            try {
+              for (const row of rows) {
+                const key = sessionKey(scope, row.openId)
+                const previous = JSON.parse(localStorage.getItem(key) ?? '[]')
+                localStorage.setItem(key, JSON.stringify([...new Set([id, ...previous])].slice(0, 8)))
+              }
+            } catch { /* optional history */ }
+            setDiscussion(undefined)
+            notify(t('addedToChat', { count: rows.length }))
+          }) }}>{id === activeSession() ? t('currentDiscussion') : id}</button>)}
+        <button type="button" onClick={() => {
+          try {
+            for (const row of discussion.rows) localStorage.removeItem(sessionKey(discussion.scope, row.openId))
+          } catch { /* optional history */ }
+          setDiscussion(undefined)
+        }}>{t('unlinkDiscussion')}</button>
+        <button type="button" onClick={() => setDiscussion(undefined)}>{t('cancel')}</button>
+      </div>}
       <LibraryFilters
         t={t}
         vault={vault}
