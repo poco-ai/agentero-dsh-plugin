@@ -9,13 +9,20 @@ import { LibraryPanel } from './papers-library'
 import { LibraryFeedback, type LibraryNotice } from './library-feedback'
 import { en, zh } from './locale'
 import {
+  customPropertiesFrom,
   discoverItems,
   errorText,
+  extractTrashId,
+  getJson,
   postJson,
   readJson,
   requestExport,
+  sendJson,
   setPaperRead,
+  trashItemsFrom,
+  withWorkspaceHeader,
   type LibraryFace,
+  type Request,
   type VaultInfo,
 } from './papers'
 
@@ -34,11 +41,23 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
-/** Document opener the host client service provides, when that plugin is loaded. */
+/** Document opener & workspace-aware HTTP client provided by `agentero-host`. */
 interface AgenteroLike {
   open(kind: 'paper' | 'note', id: string): boolean
   getVault(): Promise<VaultInfo>
+  getVaultForSession?(sessionId?: string): Promise<VaultInfo>
   request(url: string, init?: RequestInit): Promise<Response>
+  requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
+}
+
+/** Minimal face of `ctx.get('sessions')` so we never hard-depend on session internals. */
+interface SessionsLike {
+  list?: {
+    getSnapshot(): {
+      byId?: Record<string, { cwd?: string } | undefined>
+    }
+    subscribe(listener: () => void): () => void
+  }
 }
 
 function LibraryArtwork({ size = 36, className }: { size?: number | undefined, className?: string | undefined }): ReactNode {
@@ -78,14 +97,14 @@ async function copyText(text: string): Promise<void> {
 export const name = 'agentero-library'
 
 /**
- * Slot and locale services. `agentero` stays optional: a row asks
- * `ctx.get('agentero')` and reports a missing opener inside the panel.
+ * Slot and locale services. `agentero` and `sessions` stay optional: a row asks
+ * `ctx.get('agentero')` / `ctx.get('sessions')` safely at runtime.
  */
 export const inject = ['slots', 'locale', 'sidebarRightTabs']
 
 /**
  * Register the library as one page in the session's right sidebar.
- * The guide card opens it. The body does not replace the conversation.
+ * Each tab instance binds to its owning `sessionId` and follows that session's workspace (`cwd`).
  * @param ctx - Browser plugin context.
  */
 export function apply(ctx: Context): void {
@@ -97,8 +116,16 @@ export function apply(ctx: Context): void {
     if (service === undefined) throw new Error(t('vaultMissing'))
     return service
   }
-  const request = (url: string, init?: RequestInit): Promise<Response> => agentero().request(url, init)
-  const post = (url: string, body: unknown): Promise<unknown> => postJson(url, body, request)
+  const sessions = (): SessionsLike | undefined => ctx.get('sessions') as SessionsLike | undefined
+  const readSessionCwd = (sid: string): string => {
+    if (sid === '') return ''
+    try {
+      return sessions()?.list?.getSnapshot()?.byId?.[sid]?.cwd?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  }
+
   const notice = createSnapshotStore<LibraryNotice>(null)
   let sequence = 0
   ctx.effect(() => () => { notice.set(null) })
@@ -106,48 +133,149 @@ export function apply(ctx: Context): void {
     name: 'shell.overlay', id: 'agentero-library.feedback',
     inject: () => ({ hooks: { notice }, dismiss: () => { notice.set(null) } }),
   }, LibraryFeedback))
+
   const opener = (): AgenteroLike | undefined => {
     const service = ctx.get('agentero') as AgenteroLike | undefined
     return service === undefined || typeof service.open !== 'function' ? undefined : service
   }
-  const face: Omit<LibraryFace, 'addToChat'> = {
-    notifyError(message) { notice.set({ text: message, sequence: ++sequence }) },
-    notify(message) { notice.set({ text: message, sequence: ++sequence }) },
-    loadVault() { return agentero().getVault() },
-    async loadPapers() {
-      const response = await request('/agentero/api/papers', { cache: 'no-store' })
-      const body = await readJson(response)
-      if (!response.ok) throw new Error(errorText(body) ?? '')
-      if (body === undefined) throw new Error('invalid papers response')
-      return body
-    },
-    openPaper(id) { return opener()?.open('paper', id) ?? false },
-    openNote(path) { return opener()?.open('note', path) ?? false },
-    async importId(text) {
-      await post('/agentero/api/import', { text })
-    },
-    async importBib(text) {
-      await post('/agentero/api/import/bib', { text })
-    },
-    exportPapers(input) { return requestExport(input, request) },
-    async discover(keyword) {
-      return discoverItems(await post('/agentero/api/discover', { keyword }))
-    },
-    async addTag(ref, tag) {
-      await post('/agentero/api/papers/tags', { ref, op: 'add', tag })
-    },
-    async removeTag(ref, tag) {
-      await post('/agentero/api/papers/tags', { ref, op: 'rm', tag })
-    },
-    async deletePaper(ref) {
-      await post('/agentero/api/papers/delete', { ref })
-    },
-    setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
-    async download(ref) {
-      await post('/agentero/api/papers/download', { ref })
-    },
-    copyText,
+
+  const createSessionFace = (rawSessionId: unknown): LibraryFace => {
+    const sid = rawSessionId === undefined || rawSessionId === null ? '' : String(rawSessionId)
+    const getWorkspace = (): string => readSessionCwd(sid)
+
+    const request: Request = (url, init) => {
+      const service = agentero()
+      const cwd = getWorkspace()
+      const nextInit = withWorkspaceHeader(init, cwd)
+      if (typeof service.requestForSession === 'function') {
+        return service.requestForSession(sid || undefined, url, nextInit)
+      }
+      return service.request(url, nextInit)
+    }
+
+    const post = (url: string, body: unknown): Promise<unknown> => postJson(url, body, request)
+
+    return {
+      notifyError(message) { notice.set({ text: message, sequence: ++sequence }) },
+      notify(message) { notice.set({ text: message, sequence: ++sequence }) },
+      getWorkspace,
+      subscribeWorkspace(listener) {
+        const list = sessions()?.list
+        if (list === undefined || typeof list.subscribe !== 'function') return () => {}
+        let last = getWorkspace()
+        return list.subscribe(() => {
+          const next = getWorkspace()
+          if (next !== last) {
+            last = next
+            listener(next)
+          }
+        })
+      },
+      async loadVault() {
+        const service = agentero()
+        if (typeof service.getVaultForSession === 'function') {
+          return service.getVaultForSession(sid || undefined)
+        }
+        const cwd = getWorkspace()
+        if (cwd !== '') {
+          const response = await fetch('/agentero/api/vault', withWorkspaceHeader({ cache: 'no-store' }, cwd))
+          const body = await readJson(response)
+          if (response.ok && body !== null && typeof body === 'object' && 'path' in body && 'scope' in body) {
+            return body as VaultInfo
+          }
+        }
+        return service.getVault()
+      },
+      async loadPapers() {
+        const response = await request('/agentero/api/papers', { cache: 'no-store' })
+        const body = await readJson(response)
+        if (!response.ok) throw new Error(errorText(body) ?? '')
+        if (body === undefined) throw new Error('invalid papers response')
+        return body
+      },
+      openPaper(id) { return opener()?.open('paper', id) ?? false },
+      openNote(path) { return opener()?.open('note', path) ?? false },
+      async importId(text) {
+        await post('/agentero/api/import', { text })
+      },
+      async importBib(text) {
+        await post('/agentero/api/import/bib', { text })
+      },
+      async importPdfs(files, into) {
+        const res = await post('/agentero/api/import/pdf', { files, into: into ?? 'papers' })
+        if (res !== null && typeof res === 'object' && 'items' in res && Array.isArray((res as { items?: unknown }).items)) {
+          return (res as { items: unknown[] }).items.length || files.length
+        }
+        return files.length
+      },
+      exportPapers(input) { return requestExport(input, request) },
+      async discover(keyword) {
+        return discoverItems(await post('/agentero/api/discover', { keyword }))
+      },
+      async addTag(ref, tag) {
+        await post('/agentero/api/papers/tags', { ref, op: 'add', tag })
+      },
+      async removeTag(ref, tag) {
+        await post('/agentero/api/papers/tags', { ref, op: 'rm', tag })
+      },
+      async deletePaper(ref) {
+        const res = await post('/agentero/api/papers/delete', { ref })
+        return extractTrashId(res)
+      },
+      async download(ref) {
+        await post('/agentero/api/papers/download', { ref })
+      },
+      setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
+      async updatePaper(patch) {
+        await post('/agentero/api/papers/update', patch)
+      },
+      async loadProperties() {
+        const response = await request('/agentero/api/papers/properties', { cache: 'no-store' })
+        if (response.status === 404) return []
+        const body = await readJson(response)
+        if (!response.ok) throw new Error(errorText(body) ?? '')
+        return customPropertiesFrom(body)
+      },
+      async saveProperties(properties) {
+        const body = await sendJson('PUT', '/agentero/api/papers/properties', { properties }, request)
+        return customPropertiesFrom(body)
+      },
+      async createFolder(path) {
+        await post('/agentero/api/papers/folders', { op: 'create', path })
+      },
+      async renameFolder(path, to) {
+        await post('/agentero/api/papers/folders', { op: 'rename', path, to })
+      },
+      async deleteFolder(path) {
+        await post('/agentero/api/papers/folders', { op: 'delete', path })
+      },
+      async movePapers(refs, targetFolder) {
+        await post('/agentero/api/papers/move', { refs, targetFolder })
+      },
+      async loadTrash() {
+        return trashItemsFrom(await getJson('/agentero/api/trash', request))
+      },
+      async restoreTrash(id) {
+        await post('/agentero/api/trash/restore', { id })
+      },
+      async purgeTrash(id) {
+        await post('/agentero/api/trash/purge', { id })
+      },
+      async loadRelations(ref, direction) {
+        const params = new URLSearchParams({ ref, direction })
+        return getJson(`/agentero/api/papers/relations?${params.toString()}`, request)
+      },
+      async analyzePaper(ref) {
+        await post('/agentero/api/papers/analyze', { ref, refresh: true })
+      },
+      async addToChat(text) {
+        if (sid === '') throw new Error(t('noSession'))
+        await post('/agentero/api/context', { sessionId: sid, text })
+      },
+      copyText,
+    }
   }
+
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,
     kind: TAB_KIND,
@@ -164,13 +292,6 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,
     locale: NS,
-    // Chat context is bound to the session that owns this tab.
-    inject: (sessionId): LibraryFace => ({
-      ...face,
-      async addToChat(text) {
-        if (sessionId === undefined || String(sessionId) === '') throw new Error(t('noSession'))
-        await post('/agentero/api/context', { sessionId: String(sessionId), text })
-      },
-    }),
+    inject: sessionId => createSessionFace(sessionId),
   }, LibraryPanel)))
 }

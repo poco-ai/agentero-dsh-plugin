@@ -1,8 +1,17 @@
 import { Search } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { COLUMN_META, COLUMN_ORDER, SelectBox, SortIcon, type ColumnKey, type SortDir } from './library-columns'
+import { LibraryColumnResizeHandle } from './library-column-resize-handle'
+import {
+  COLUMN_META,
+  COLUMN_ORDER,
+  customColumnKey,
+  SelectBox,
+  SortIcon,
+  type ColumnKey,
+  type SortDir,
+} from './library-columns'
 import { Input } from './input'
-import type { LibraryT } from './papers'
+import type { CustomPropertyDef, LibraryT } from './papers'
 import { cn, controlReset } from './utils'
 
 type LibraryTableHeaderProps = {
@@ -10,12 +19,16 @@ type LibraryTableHeaderProps = {
   sortKey: ColumnKey
   sortDir: SortDir
   onSort: (key: ColumnKey) => void
+  customProperties: readonly CustomPropertyDef[]
+  onResizeColumn: (key: ColumnKey, widthRem: number, commit: boolean) => void
+  onResetColumn: (key: ColumnKey) => void
   inputValue: string
   onInputChange: (value: string) => void
   /** Select-all state for the rows in view. */
   selection: 'none' | 'some' | 'all'
   canSelect: boolean
   onSelectAll: (selected: boolean) => void
+  columnSettings?: ReactNode
   actions: ReactNode
 }
 
@@ -24,11 +37,15 @@ export function LibraryTableHeader({
   sortKey,
   sortDir,
   onSort,
+  customProperties,
+  onResizeColumn,
+  onResetColumn,
   inputValue,
   onInputChange,
   selection,
   canSelect,
   onSelectAll,
+  columnSettings,
   actions,
 }: LibraryTableHeaderProps) {
   return (
@@ -48,6 +65,7 @@ export function LibraryTableHeader({
         </th>
         {COLUMN_ORDER.map(key => {
           const meta = COLUMN_META[key]
+          const label = t(meta.labelKey)
           const active = sortKey === key
           return (
             <th
@@ -55,7 +73,7 @@ export function LibraryTableHeader({
               className={cn(meta.headerClassName, 'relative p-0 font-medium')}
               aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
             >
-              <div className='flex h-9 min-w-0 items-center gap-1 px-3'>
+              <div className='flex h-9 min-w-0 items-center gap-1 pr-3 pl-3'>
                 <button
                   type='button'
                   className={cn(
@@ -66,9 +84,9 @@ export function LibraryTableHeader({
                     active && 'text-foreground',
                   )}
                   onClick={() => { onSort(key) }}
-                  aria-label={t(meta.labelKey)}
+                  aria-label={label}
                 >
-                  <span className='truncate'>{t(meta.labelKey)}</span>
+                  <span className='truncate'>{label}</span>
                   <SortIcon active={active} dir={sortDir} />
                 </button>
                 {key === 'title' ? (
@@ -91,11 +109,52 @@ export function LibraryTableHeader({
                   </div>
                 ) : null}
               </div>
+              <LibraryColumnResizeHandle
+                label={t('resizeColumn', { label })}
+                onResize={(width, commit) => { onResizeColumn(key, width, commit) }}
+                onReset={() => { onResetColumn(key) }}
+              />
             </th>
           )
         })}
-        <th className='w-16 min-w-16 p-0 pr-2 font-normal'>
-          <div className='flex h-9 items-center justify-end'>{actions}</div>
+        {customProperties.map((prop) => {
+          const key = customColumnKey(prop.id)
+          const active = sortKey === key
+          return (
+            <th
+              key={key}
+              className='relative min-w-[6rem] p-0 font-medium'
+              aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+            >
+              <div className='flex h-9 min-w-0 items-center gap-1 px-3'>
+                <button
+                  type='button'
+                  className={cn(
+                    controlReset,
+                    'flex min-w-0 shrink cursor-pointer items-center gap-1 py-0.5 text-left',
+                    'hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                    active && 'text-foreground',
+                  )}
+                  onClick={() => { onSort(key) }}
+                  aria-label={prop.name}
+                >
+                  <span className='truncate'>{prop.name}</span>
+                  <SortIcon active={active} dir={sortDir} />
+                </button>
+              </div>
+              <LibraryColumnResizeHandle
+                label={t('resizeColumn', { label: prop.name })}
+                onResize={(width, commit) => { onResizeColumn(key, width, commit) }}
+                onReset={() => { onResetColumn(key) }}
+              />
+            </th>
+          )
+        })}
+        <th className='w-20 min-w-20 p-0 pr-2 font-normal'>
+          <div className='flex h-9 items-center justify-end gap-0.5'>
+            {columnSettings}
+            {actions}
+          </div>
         </th>
       </tr>
     </thead>

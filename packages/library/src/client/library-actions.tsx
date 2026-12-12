@@ -1,11 +1,13 @@
-import { FileDown, FileInput, Loader2, MoreHorizontal, Plus, RefreshCw, Search } from 'lucide-react'
+import { FileDown, FileInput, FileUp, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { DropdownMenu, Popover } from 'radix-ui'
 import { useRef, useState } from 'react'
 import { Button } from './button'
 import { Input } from './input'
 import { controlButtonClass } from './library-columns'
 import { LibraryMenuContent, LibraryMenuItem, LibraryPopoverContent } from './library-controls'
-import type { LibraryT } from './papers'
+import { readImportableFiles } from './library-pdf-drop-surface'
+import type { LibraryT, PdfImportFile } from './papers'
+import { cn, controlReset } from './utils'
 
 type LibraryActionsProps = {
   t: LibraryT
@@ -13,18 +15,31 @@ type LibraryActionsProps = {
   onImport: (text: string) => Promise<boolean>
   onDiscover: (keyword: string) => Promise<boolean>
   onImportBib: (file: File) => Promise<boolean>
+  onImportPdfs: (files: PdfImportFile[]) => Promise<boolean>
   onExport: () => void
+  onOpenTrash: () => void
   onReload: () => void
 }
 
 /** Import drafts stay outside the catalog, so typing never re-renders paper rows. */
-export function LibraryActions({ t, busy, onImport, onDiscover, onImportBib, onExport, onReload }: LibraryActionsProps) {
+export function LibraryActions({
+  t,
+  busy,
+  onImport,
+  onDiscover,
+  onImportBib,
+  onImportPdfs,
+  onExport,
+  onOpenTrash,
+  onReload,
+}: LibraryActionsProps) {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<'import' | 'discover'>('import')
   const [text, setText] = useState('')
   const [keyword, setKeyword] = useState('')
   const [pending, setPending] = useState(false)
-  const fileInput = useRef<HTMLInputElement>(null)
+  const bibInput = useRef<HTMLInputElement>(null)
+  const pdfInput = useRef<HTMLInputElement>(null)
   const importTrigger = useRef<HTMLButtonElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const openDiscovery = useRef(false)
@@ -35,7 +50,7 @@ export function LibraryActions({ t, busy, onImport, onDiscover, onImportBib, onE
   return (
     <div className='flex items-center justify-end gap-0.5'>
       <input
-        ref={fileInput}
+        ref={bibInput}
         type='file'
         accept='.bib,.bibtex,text/plain'
         hidden
@@ -44,6 +59,23 @@ export function LibraryActions({ t, busy, onImport, onDiscover, onImportBib, onE
           const file = event.target.files?.[0]
           event.target.value = ''
           if (file !== undefined) void onImportBib(file)
+        }}
+      />
+      <input
+        ref={pdfInput}
+        data-library-pdf-input
+        type='file'
+        accept='.pdf,application/pdf'
+        multiple
+        hidden
+        disabled={busy}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          event.target.value = ''
+          if (files.length === 0) return
+          void readImportableFiles(files).then(({ pdfs }) => {
+            if (pdfs.length > 0) void onImportPdfs(pdfs)
+          })
         }}
       />
       <Popover.Root open={open} onOpenChange={setOpen}>
@@ -64,19 +96,33 @@ export function LibraryActions({ t, busy, onImport, onDiscover, onImportBib, onE
           event.preventDefault()
           importTrigger.current?.focus({ preventScroll: true })
         }}>
-          <div className='flex items-center gap-1 px-1 pb-2' role='tablist'>
-            {(['import', 'discover'] as const).map(value => (
-              <button
-                key={value}
-                type='button'
-                role='tab'
-                aria-selected={mode === value}
-                className={`m-0 cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs ${mode === value ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                onClick={() => { setMode(value) }}
-              >
-                {t(value === 'import' ? 'importAction' : 'discoverAction')}
-              </button>
-            ))}
+          <div className='flex items-center justify-between gap-1 px-1 pb-2' role='tablist'>
+            <div className='flex items-center gap-1'>
+              {(['import', 'discover'] as const).map(tab => (
+                <button
+                  key={tab}
+                  type='button'
+                  role='tab'
+                  aria-selected={mode === tab}
+                  className={`m-0 cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs ${mode === tab ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  onClick={() => { setMode(tab) }}
+                >
+                  {t(tab === 'import' ? 'importAction' : 'discoverAction')}
+                </button>
+              ))}
+            </div>
+            <button
+              type='button'
+              disabled={disabled}
+              onClick={() => {
+                setOpen(false)
+                pdfInput.current?.click()
+              }}
+              className={cn(controlReset, 'inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10 disabled:opacity-50')}
+            >
+              <FileUp className='size-3' aria-hidden />
+              <span>{t('importPdf')}</span>
+            </button>
           </div>
           <form
             className='flex gap-1.5'
@@ -134,17 +180,23 @@ export function LibraryActions({ t, busy, onImport, onDiscover, onImportBib, onE
           </LibraryMenuItem>
           <LibraryMenuItem disabled={busy} onSelect={() => {
             setMode('discover')
-            // Transfer focus after the menu has released its modal layer.
             openDiscovery.current = true
           }}>
             <Search aria-hidden />{t('discoverAction')}
           </LibraryMenuItem>
           <DropdownMenu.Separator className='my-1 h-px bg-border' />
-          <LibraryMenuItem disabled={busy} onSelect={() => { fileInput.current?.click() }}>
+          <LibraryMenuItem disabled={busy} onSelect={() => { pdfInput.current?.click() }}>
+            <FileUp aria-hidden />{t('importPdf')}
+          </LibraryMenuItem>
+          <LibraryMenuItem disabled={busy} onSelect={() => { bibInput.current?.click() }}>
             <FileInput aria-hidden />{t('importBib')}
           </LibraryMenuItem>
           <LibraryMenuItem disabled={busy} onSelect={onExport}>
             <FileDown aria-hidden />{t('exportLibrary')}
+          </LibraryMenuItem>
+          <DropdownMenu.Separator className='my-1 h-px bg-border' />
+          <LibraryMenuItem onSelect={onOpenTrash}>
+            <Trash2 aria-hidden />{t('trashTitle')}
           </LibraryMenuItem>
         </LibraryMenuContent>
       </DropdownMenu.Root>
