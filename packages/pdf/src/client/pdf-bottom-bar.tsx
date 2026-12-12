@@ -1,4 +1,4 @@
-import { Palette } from "lucide-react";
+import { Crop, MoveHorizontal, Palette } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button } from "./button";
@@ -9,6 +9,12 @@ import {
 	PDF_PAPER_TONES,
 	type PdfPaperTone,
 } from "./page-theme";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipProvider,
+	TooltipTrigger,
+} from "./tooltip";
 import {
 	formatPdfZoomPercentage,
 	PDF_ZOOM_MAX,
@@ -37,10 +43,15 @@ type PdfBottomBarProps = {
 	zoomLevel: number;
 	/** Apply a zoom scale from the slider. */
 	onZoomChange: (zoom: number) => void;
+	/** Fit page width (Motif bottom bar action). */
+	onFitWidth?: () => void;
+	/** Region / element crop selection mode toggle (Motif bottom bar action). */
+	regionSelectActive?: boolean;
+	onToggleRegionSelect?: () => void;
 	t: PdfT;
 };
 
-/** Bottom bar: page field + zoom slider + PDF paper tone. */
+/** Bottom bar mirroring Motif `pdf-bottom-bar.tsx`: page field + zoom + fit-width + tone + region select. */
 export const PdfBottomBar = memo(function PdfBottomBar({
 	totalPages,
 	pageField,
@@ -51,6 +62,9 @@ export const PdfBottomBar = memo(function PdfBottomBar({
 	onSetPdfTone,
 	zoomLevel,
 	onZoomChange,
+	onFitWidth,
+	regionSelectActive = false,
+	onToggleRegionSelect,
 	t,
 }: PdfBottomBarProps) {
 	const [tonePickerOpen, setTonePickerOpen] = useState(false);
@@ -109,44 +123,84 @@ export const PdfBottomBar = memo(function PdfBottomBar({
 	);
 
 	const chrome = (
-		<div
-			data-pdf-chrome
-			className={cn(
-				"pointer-events-auto flex max-w-full select-none items-center gap-0.5 rounded-lg p-0.5",
-				PDF_CHROME_CHIP,
-			)}
-		>
-			{pageFieldNode}
-			<span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
-			<div className="flex shrink-0 items-center gap-1.5 px-1">
-				<input
-					type="range"
-					min={zoomMinPercent}
-					max={zoomMaxPercent}
-					step={1}
-					value={zoomPercent}
-					aria-label={t("zoom")}
-					aria-valuemin={zoomMinPercent}
-					aria-valuemax={zoomMaxPercent}
-					aria-valuenow={zoomPercent}
-					aria-valuetext={`${formatPdfZoomPercentage(zoomLevel)}%`}
-					className="pdf-zoom-slider"
-					onChange={(e) => onZoomChange(Number(e.target.value) / 100)}
-				/>
-				<span
-					aria-hidden
-					className="min-w-[3.25ch] text-right text-muted-foreground text-xs tabular-nums"
-				>
-					{formatPdfZoomPercentage(zoomLevel)}%
-				</span>
+		<TooltipProvider delayDuration={200}>
+			<div
+				data-pdf-chrome
+				className={cn(
+					"pointer-events-auto flex max-w-full select-none items-center gap-0.5 rounded-lg p-0.5",
+					PDF_CHROME_CHIP,
+				)}
+			>
+				{pageFieldNode}
+				<span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
+				<div className="flex shrink-0 items-center gap-1.5 pl-1">
+					<input
+						type="range"
+						min={zoomMinPercent}
+						max={zoomMaxPercent}
+						step={1}
+						value={zoomPercent}
+						aria-label={t("zoom")}
+						aria-valuemin={zoomMinPercent}
+						aria-valuemax={zoomMaxPercent}
+						aria-valuenow={zoomPercent}
+						aria-valuetext={`${formatPdfZoomPercentage(zoomLevel)}%`}
+						className="pdf-zoom-slider"
+						onChange={(e) => onZoomChange(Number(e.target.value) / 100)}
+					/>
+					<span
+						aria-hidden
+						className="min-w-[3.25ch] text-right text-muted-foreground text-xs tabular-nums"
+					>
+						{formatPdfZoomPercentage(zoomLevel)}%
+					</span>
+					{onFitWidth ? (
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button
+									type="button"
+									size="icon-xs"
+									variant="ghost"
+									className="shrink-0 text-muted-foreground"
+									aria-label={t("zoomFit")}
+									onClick={onFitWidth}
+								>
+									<MoveHorizontal className="size-3.5" aria-hidden />
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent side="top">{t("zoomFit")}</TooltipContent>
+						</Tooltip>
+					) : null}
+				</div>
+				{tone}
+				{onToggleRegionSelect ? (
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<Button
+								type="button"
+								size="icon-xs"
+								data-region-select-toggle
+								variant={regionSelectActive ? "secondary" : "ghost"}
+								className={cn(
+									"shrink-0",
+									regionSelectActive ? "text-primary" : "text-muted-foreground",
+								)}
+								aria-pressed={regionSelectActive}
+								aria-label={t("regionSelect")}
+								onClick={onToggleRegionSelect}
+							>
+								<Crop className="size-3.5" aria-hidden />
+							</Button>
+						</TooltipTrigger>
+						<TooltipContent side="top">{t("regionSelect")}</TooltipContent>
+					</Tooltip>
+				) : null}
 			</div>
-			<span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
-			{tone}
-		</div>
+		</TooltipProvider>
 	);
 
 	return (
-		<div className="pointer-events-none absolute bottom-3 left-1/2 z-20 max-w-[calc(100%-1rem)] -translate-x-1/2">
+		<div className="pointer-events-none absolute bottom-3 left-1/2 z-10 max-w-[calc(100%-1rem)] -translate-x-1/2">
 			{chrome}
 		</div>
 	);
