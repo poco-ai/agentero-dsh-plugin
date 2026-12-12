@@ -5,6 +5,9 @@
  */
 export const MIN_CLI_VERSION = '0.18.0'
 
+/** Release 0.20.3 introduced scoped `paper export` (`--folder`, `--flat`, `--style`, `--paper`). */
+export const RECOMMENDED_CLI_VERSION = '0.20.3'
+
 export function normalizeVersion(raw: string): string {
   return raw.trim().replace(/^v/, '')
 }
@@ -38,4 +41,8 @@ export function versionsEqual(a: string, b: string): boolean {
 /** False for a CLI older than {@link MIN_CLI_VERSION}, which lacks the commands this plugin calls. */
 export function isSupportedVersion(raw: string): boolean {
   return compareVersions(raw, MIN_CLI_VERSION) >= 0
+}
+
+export function isRecommendedVersion(raw: string): boolean {
+  return compareVersions(raw, RECOMMENDED_CLI_VERSION) >= 0
 }

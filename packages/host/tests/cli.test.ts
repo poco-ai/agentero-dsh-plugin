@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { updateReadState } from '../src/catalog.js'
-import { compareVersions, isSupportedVersion, MIN_CLI_VERSION, versionsEqual } from '../src/cli-version.js'
-import { cliFailureOf, cliPageOf, collectPages, type CliCall, type CliJson, type CliRunResult } from '../src/cli-run.js'
-import { queryPapers } from '../src/paper-list.js'
+import { updateReadState } from '../lib/catalog.js'
+import { compareVersions, isRecommendedVersion, isSupportedVersion, MIN_CLI_VERSION, RECOMMENDED_CLI_VERSION, versionsEqual } from '../lib/cli-version.js'
+import { cliFailureOf, cliPageOf, collectPages, type CliCall, type CliJson, type CliRunResult } from '../lib/cli-run.js'
+import { collectPaperFolders, queryEnrichedPapers, queryPapers } from '../lib/paper-list.js'
 
 /** A process that failed, with the given output. */
 function failed(overrides: Partial<CliRunResult> = {}): CliRunResult {
@@ -300,4 +304,72 @@ test('an unreadable current revision keeps the first refusal', async () => {
     : refused('revision_conflict', 'The resource has changed; current revision: rev-2')
   const result = await updateReadState(call, 'papers/a', true, 'rev-1')
   assert.deepEqual(result, { ok: false, failure: { code: 'revision_conflict', message: 'The resource has changed; current revision: rev-2' } })
+})
+
+test('recommended version gate and enriched paper rows expose folders, tags, disk assets and sqlite supplements', async () => {
+  assert.equal(RECOMMENDED_CLI_VERSION, '0.20.3')
+  assert.equal(isRecommendedVersion('0.20.1'), false)
+  assert.equal(isRecommendedVersion('0.20.3'), true)
+  assert.deepEqual(collectPaperFolders(['papers/top', 'papers/nlp/rag/p1', 'papers/cv/p2']), [
+    'papers/cv',
+    'papers/nlp',
+    'papers/nlp/rag',
+  ])
+
+  const vault = await mkdtemp(path.join(tmpdir(), 'agentero-enriched-'))
+  try {
+    await mkdir(path.join(vault, '.agentero'), { recursive: true })
+    await mkdir(path.join(vault, 'papers/nlp/attention/translations'), { recursive: true })
+    await writeFile(path.join(vault, 'papers/nlp/attention/attention.pdf'), '%PDF-1.4')
+    await writeFile(path.join(vault, 'papers/nlp/attention/translations/translated.pdf'), '%PDF-1.4')
+    await writeFile(path.join(vault, 'papers/nlp/attention/NOTES.md'), '# Summary\n')
+    await writeFile(path.join(vault, 'papers/nlp/attention/review.md'), '# Review\n')
+
+    const db = new DatabaseSync(path.join(vault, '.agentero/catalog.sqlite'))
+    db.exec(`
+      CREATE TABLE papers (
+        path TEXT PRIMARY KEY, type TEXT, citation_count INTEGER, added_at TEXT, updated_at TEXT,
+        volume TEXT, issue TEXT, pages TEXT, publisher TEXT, place TEXT, series TEXT, language TEXT,
+        isbn TEXT, issn TEXT, pmid TEXT, pdf_url TEXT, html_url TEXT, source_url TEXT,
+        bibtex_key TEXT, zotero_item_type TEXT, creators_json TEXT
+      );
+      INSERT INTO papers (path, type, citation_count, added_at, updated_at, bibtex_key, zotero_item_type)
+      VALUES ('papers/nlp/attention', 'arxiv', 120000, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'vaswani2017attention', 'preprint');
+    `)
+    db.close()
+
+    const { call } = catalog({
+      list: [brief('attention', { path: 'papers/nlp/attention', tags: ['Transformers'], revision: 'rev-att-1' })],
+      details: {
+        'papers/nlp/attention': {
+          authors: ['Ashish Vaswani'],
+          venue: 'NeurIPS',
+          date: '2017-06',
+          doi: '10.48550/arXiv.1706.03762',
+          arxiv: '1706.03762',
+          status: 'active',
+          abstract: 'Self-attention transformer.',
+        },
+      },
+      tags: [{ name: 'Transformers', color: 'blue', count: 3 }],
+    })
+
+    const enriched = await queryEnrichedPapers(call, vault)
+    assert.ok(enriched.ok)
+    assert.deepEqual(enriched.folders, ['papers/nlp'])
+    assert.deepEqual(enriched.allTags, [{ name: 'Transformers', color: 'blue', count: 3 }])
+    const row = enriched.rows[0]!
+    assert.equal(row.folder, 'papers/nlp')
+    assert.equal(row.venue, 'NeurIPS')
+    assert.equal(row.arxivId, '1706.03762')
+    assert.equal(row.citationCount, 120000)
+    assert.equal(row.addedAt, '2026-01-01T00:00:00Z')
+    assert.equal(row.hasPdf, true)
+    assert.equal(row.pdfPath, 'papers/nlp/attention/attention.pdf')
+    assert.deepEqual(row.translatedPdfs, ['papers/nlp/attention/translations/translated.pdf'])
+    assert.equal(row.noteCount, 2)
+    assert.equal(row.notesPath, 'papers/nlp/attention/NOTES.md')
+  } finally {
+    await rm(vault, { recursive: true, force: true })
+  }
 })

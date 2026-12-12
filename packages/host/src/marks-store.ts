@@ -6,12 +6,17 @@
  * per-id marks (ask / translate / visual) live in `marks/<id>.json`. Writes
  * mirror `crates/agentero-core/src/features/pdf/locate/annotations.rs`:
  * 2-space JSON, trailing newline, dedupe by id, atomic replace.
+ *
+ * Synced with Motif commits `f26d92bdc` (resolve owning paper folder from any
+ * note or nested file inside a paper directory) and `5edd2f502` (scope marks
+ * by `sourcePdfKey`, attributing legacy records to `'main'`).
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { locateVaultPath, within } from './notes-files.js'
+import { pickMainPdfFilename } from './pdf-file.js'
 
 const ANNOTATIONS_FILE = 'annotations.json'
 /** `PdfAnnotationSubtype.HIGHLIGHT` from `@embedpdf/models`. */
@@ -28,6 +33,8 @@ const PALETTE: Record<string, string> = {
 }
 /** Same alphabet as `annotations::new_mark_id`. */
 const MARK_ID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz-'
+
+export const MAIN_PDF_KEY = 'main'
 
 const INVALID_PATH = 'invalid path'
 const NOT_FOUND = 'not found'
@@ -52,10 +59,12 @@ export interface MarkItem {
   color?: string
   /** Vault-relative PNG for visual region marks. */
   asset?: string
+  /** Paper-relative PDF key when created on a non-main PDF (e.g. `translations/translated.pdf`). */
+  sourcePdfKey?: string
 }
 
 export type MarksReadResult =
-  | { ok: true, paperPath: string, marks: MarkItem[] }
+  | { ok: true, paperPath: string, sourcePdfKey: string, marks: MarkItem[] }
   | { ok: false, status: 400 | 404, error: string }
 
 export interface MarkWrite {
@@ -74,6 +83,8 @@ export interface MarkWrite {
   result?: string
   /** Visual region crops: bare base64 PNG, stored under marks/assets. */
   asset?: { mediaType: string, data: string }
+  /** Optional explicit source-PDF key (`'main'` or paper-relative PDF path). */
+  sourcePdfKey?: string
 }
 
 export type MarksWriteResult =
@@ -98,10 +109,15 @@ function textOr(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/**
- * Both stored shapes: EmbedPDF transfer rects (`origin` / `size`, page points)
- * and per-id anchors (`x` / `y` / `w` / `h`, normalized).
- */
+export function normalizeSourcePdfKey(raw: string | undefined): string {
+  const cleaned = (raw ?? '').trim().replaceAll('\\', '/').replace(/^\/+/, '')
+  return cleaned === '' ? MAIN_PDF_KEY : cleaned
+}
+
+export function sourcePdfKeyOf(mark: { sourcePdfKey?: string }): string {
+  return normalizeSourcePdfKey(mark.sourcePdfKey)
+}
+
 function rectOf(value: unknown): MarkRect | undefined {
   const record = recordOf(value)
   if (record === undefined) return undefined
@@ -128,9 +144,38 @@ interface PaperDir {
   relative: string
   /** Resolved directory on disk. */
   real: string
+  /** Inferred `sourcePdfKey` when `ref` named a specific PDF inside the paper folder. */
+  inferredSourcePdfKey: string
 }
 
-/** Resolve the paper directory behind a `papers/...` directory or one of its PDF files. */
+async function looksLikePaperFolder(dir: string): Promise<boolean> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    return entries.some((entry) =>
+      (entry.isDirectory() && (entry.name === 'marks' || entry.name === 'source' || entry.name === 'translations'))
+      || (entry.isFile() && (entry.name === 'NOTES.md' || entry.name === 'PAPER.md' || entry.name.toLowerCase().endsWith('.pdf'))))
+  } catch {
+    return false
+  }
+}
+
+async function inferSourcePdfFromFile(paperReal: string, paperRel: string, pdfReal: string): Promise<string> {
+  const relToPaper = path.relative(paperReal, pdfReal).split(path.sep).join('/')
+  if (relToPaper === '' || relToPaper.startsWith('..')) return MAIN_PDF_KEY
+  if (relToPaper.includes('/')) return relToPaper
+  const entries = await readdir(paperReal, { withFileTypes: true }).catch(() => [])
+  const pdfNames = entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.pdf'))
+    .map((entry) => entry.name)
+  const mainName = pickMainPdfFilename(path.posix.basename(paperRel), pdfNames)
+  return mainName === undefined || relToPaper === mainName ? MAIN_PDF_KEY : relToPaper
+}
+
+/**
+ * Resolve the paper directory behind a `papers/...` directory, a PDF inside it
+ * (including `translations/*.pdf` or `attachments/*.pdf`), or any `.md` note
+ * inside the paper folder (`f26d92bdc`).
+ */
 async function paperDir(vault: string, ref: string): Promise<
   | { ok: true, dir: PaperDir }
   | { ok: false, status: 400 | 404, error: string }
@@ -149,15 +194,48 @@ async function paperDir(vault: string, ref: string): Promise<
   }
   if (!within(root, real, false)) return { ok: false, status: 400, error: INVALID_PATH }
   const stat = await lstat(real)
-  // Chat links name the PDF file while the library names its directory; both
-  // address the same paper.
-  const directory = stat.isDirectory() ? real : stat.isFile() ? path.dirname(real) : undefined
-  if (directory === undefined || !within(root, directory, false)) return { ok: false, status: 400, error: INVALID_PATH }
-  const relative = path.relative(root, directory).split(path.sep).join('/')
+  const initialDir = stat.isDirectory() ? real : stat.isFile() ? path.dirname(real) : undefined
+  if (initialDir === undefined || !within(root, initialDir, false)) {
+    return { ok: false, status: 400, error: INVALID_PATH }
+  }
+  const initialRel = path.relative(root, initialDir).split(path.sep).join('/')
+  if (initialRel !== 'papers' && !initialRel.startsWith('papers/')) {
+    return { ok: false, status: 400, error: INVALID_PATH }
+  }
+
+  // Walk upward if `ref` pointed inside a subfolder of a paper (e.g. `translations/`,
+  // `attachments/`, `marks/`, or a nested note folder under the paper directory).
+  const papersRoot = path.join(root, 'papers')
+  let chosenDir = initialDir
+  let probe = initialDir
+  const knownInnerSubdirs = new Set(['translations', 'attachments', 'marks', 'source'])
+  while (within(papersRoot, probe, false)) {
+    const base = path.basename(probe)
+    if (!knownInnerSubdirs.has(base) && await looksLikePaperFolder(probe)) {
+      chosenDir = probe
+      break
+    }
+    const parent = path.dirname(probe)
+    if (!within(papersRoot, parent, false)) {
+      if (knownInnerSubdirs.has(base)) chosenDir = probe
+      break
+    }
+    if (knownInnerSubdirs.has(base)) {
+      chosenDir = parent
+    }
+    probe = parent
+  }
+
+  const relative = path.relative(root, chosenDir).split(path.sep).join('/')
   if (relative !== 'papers' && !relative.startsWith('papers/')) {
     return { ok: false, status: 400, error: INVALID_PATH }
   }
-  return { ok: true, dir: { relative, real: directory } }
+
+  const inferredSourcePdfKey = stat.isFile() && real.toLowerCase().endsWith('.pdf')
+    ? await inferSourcePdfFromFile(chosenDir, relative, real)
+    : MAIN_PDF_KEY
+
+  return { ok: true, dir: { relative, real: chosenDir, inferredSourcePdfKey } }
 }
 
 async function readAnnotations(dir: string): Promise<unknown[]> {
@@ -189,6 +267,7 @@ function fromAnnotation(value: unknown): MarkItem | undefined {
   }
   const custom = recordOf(annotation.custom)
   const palette = textOr(custom?.paletteKey)
+  const sourceKey = normalizeSourcePdfKey(textOr(custom?.sourcePdfKey))
   return {
     id,
     kind: 'highlight',
@@ -197,6 +276,7 @@ function fromAnnotation(value: unknown): MarkItem | undefined {
     rects,
     note: textOr(annotation.contents),
     ...(palette !== '' && palette in PALETTE ? { color: palette } : {}),
+    ...(sourceKey !== MAIN_PDF_KEY ? { sourcePdfKey: sourceKey } : {}),
   }
 }
 
@@ -216,6 +296,7 @@ function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
     const rect = rectOf(item)
     if (rect !== undefined) rects.push(rect)
   }
+  const sourceKey = normalizeSourcePdfKey(textOr(record.sourcePdfKey))
   return {
     id: textOr(record.id) || name.replace(/\.json$/, ''),
     kind,
@@ -224,21 +305,27 @@ function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
     rects,
     note: textOr(record.result) || textOr(record.comment),
     ...(textOr(record.asset) === '' ? {} : { asset: textOr(record.asset) }),
+    ...(sourceKey !== MAIN_PDF_KEY ? { sourcePdfKey: sourceKey } : {}),
   }
 }
 
 /**
- * Every mark for one paper: `annotations.json` highlights first, then per-id
- * files in filename order, deduped by id (the same order the viewer used).
+ * Every mark for one paper PDF: `annotations.json` highlights first, then per-id
+ * files in filename order, deduped by id and scoped by `sourcePdfKey` (`5edd2f502`).
+ * Pass `sourcePdf = '*'` to list marks across all PDFs in the paper folder.
  */
-export async function readMarks(vault: string, ref: string): Promise<MarksReadResult> {
+export async function readMarks(vault: string, ref: string, sourcePdf?: string): Promise<MarksReadResult> {
   const paper = await paperDir(vault, ref)
   if (!paper.ok) return paper
+  const targetSourceKey = sourcePdf !== undefined && sourcePdf.trim() !== ''
+    ? (sourcePdf.trim() === '*' ? '*' : normalizeSourcePdfKey(sourcePdf))
+    : paper.dir.inferredSourcePdfKey
   const dir = path.join(paper.dir.real, 'marks')
   const marks: MarkItem[] = []
   const seen = new Set<string>()
   const push = (mark: MarkItem | undefined): void => {
     if (mark === undefined || seen.has(mark.id)) return
+    if (targetSourceKey !== '*' && sourcePdfKeyOf(mark) !== targetSourceKey) return
     seen.add(mark.id)
     marks.push(mark)
   }
@@ -256,8 +343,6 @@ export async function readMarks(vault: string, ref: string): Promise<MarksReadRe
   for (const name of names) {
     try {
       const mark = fromMarkFile(name, JSON.parse(await readFile(path.join(dir, name), 'utf8')))
-      // The JSON stores the desktop-compatible paper-relative crop path; the
-      // reader and the asset route need it vault-relative.
       if (mark?.asset !== undefined && !mark.asset.startsWith('papers/') && !mark.asset.startsWith('/')) {
         mark.asset = `${paper.dir.relative}/${mark.asset}`
       }
@@ -266,7 +351,12 @@ export async function readMarks(vault: string, ref: string): Promise<MarksReadRe
       // A half-written or hand-edited mark must not hide the others.
     }
   }
-  return { ok: true, paperPath: paper.dir.relative, marks }
+  return {
+    ok: true,
+    paperPath: paper.dir.relative,
+    sourcePdfKey: targetSourceKey === '*' ? MAIN_PDF_KEY : targetSourceKey,
+    marks,
+  }
 }
 
 function nowIso(): string {
@@ -293,7 +383,6 @@ function unionRect(rects: readonly MarkRect[]): MarkRect {
   return { x: left, y: top, w: right - left, h: bottom - top }
 }
 
-/** Page-point rect as the EmbedPDF transfer blob stores it. */
 function pagePointRect(rect: MarkRect): { origin: { x: number, y: number }, size: { width: number, height: number } } {
   return {
     origin: { x: rect.x, y: rect.y },
@@ -305,7 +394,6 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value))
 }
 
-/** Share of the smaller region that must intersect before two highlights are the same selection. */
 const HIGHLIGHT_OVERLAP = 0.6
 
 function rectArea(rect: MarkRect): number {
@@ -356,8 +444,12 @@ interface HighlightMatch {
   annotation: Record<string, unknown>
 }
 
-/** The same-page highlight that already covers this selection, if one does. */
-function matchingHighlight(items: readonly unknown[], page: number, rects: readonly MarkRect[]): HighlightMatch | undefined {
+function matchingHighlight(
+  items: readonly unknown[],
+  page: number,
+  rects: readonly MarkRect[],
+  sourceKey: string,
+): HighlightMatch | undefined {
   let best: (HighlightMatch & { ratio: number }) | undefined
   for (let index = 0; index < items.length; index += 1) {
     const annotation = annotationRecord(items[index])
@@ -366,6 +458,8 @@ function matchingHighlight(items: readonly unknown[], page: number, rects: reado
     if (subtype !== undefined && subtype !== HIGHLIGHT_SUBTYPE) continue
     const pageIndex = numberOr(annotation.pageIndex)
     if (pageIndex === undefined || pageIndex + 1 !== page) continue
+    const itemSourceKey = normalizeSourcePdfKey(textOr(recordOf(annotation.custom)?.sourcePdfKey))
+    if (itemSourceKey !== sourceKey) continue
     const ratio = overlapRatio(rects, annotationRects(annotation))
     if (ratio < HIGHLIGHT_OVERLAP) continue
     if (best === undefined || ratio > best.ratio) best = { index, annotation, ratio }
@@ -373,7 +467,6 @@ function matchingHighlight(items: readonly unknown[], page: number, rects: reado
   return best === undefined ? undefined : { index: best.index, annotation: best.annotation }
 }
 
-/** 2-space JSON with a trailing newline, replaced atomically (same as Rust). */
 async function writeAnnotations(dir: string, items: unknown[]): Promise<void> {
   await mkdir(dir, { recursive: true })
   const target = path.join(dir, ANNOTATIONS_FILE)
@@ -382,10 +475,6 @@ async function writeAnnotations(dir: string, items: unknown[]): Promise<void> {
   await rename(tmp, target)
 }
 
-/**
- * Write one browser-originated mark. Rects come from the live selection, so no
- * text re-location is needed; the stored geometry is exactly what was selected.
- */
 export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWriteResult> {
   const paper = await paperDir(vault, body.ref)
   if (!paper.ok) return paper
@@ -393,6 +482,10 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
   if ((quote === '' && body.kind !== 'visual') || body.rects.length === 0 || body.page < 1) {
     return { ok: false, status: 400, error: 'invalid body' }
   }
+  const sourceKey = body.sourcePdfKey !== undefined && body.sourcePdfKey.trim() !== ''
+    ? normalizeSourcePdfKey(body.sourcePdfKey)
+    : paper.dir.inferredSourcePdfKey
+  const sourceField = sourceKey !== MAIN_PDF_KEY ? { sourcePdfKey: sourceKey } : {}
   const dir = path.join(paper.dir.real, 'marks')
   const now = nowIso()
 
@@ -400,7 +493,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
     const color = body.color !== undefined && body.color in PALETTE ? body.color : 'yellow'
     const comment = body.comment?.trim() ?? ''
     const existing = await readAnnotations(dir)
-    const match = matchingHighlight(existing, body.page, body.rects)
+    const match = matchingHighlight(existing, body.page, body.rects, sourceKey)
     const storedPath = `${paper.dir.relative}/marks/${ANNOTATIONS_FILE}`
     if (match !== undefined) {
       const current = textOr(recordOf(match.annotation.custom)?.paletteKey) || 'yellow'
@@ -414,6 +507,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       match.annotation.opacity = HIGHLIGHT_OPACITY
       const custom = recordOf(match.annotation.custom) ?? { app: 'agentero', quote }
       custom.paletteKey = color
+      if (sourceKey !== MAIN_PDF_KEY) custom.sourcePdfKey = sourceKey
       match.annotation.custom = custom
       if (comment !== '') match.annotation.contents = comment
       await writeAnnotations(dir, existing)
@@ -429,7 +523,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       strokeColor: PALETTE[color],
       opacity: HIGHLIGHT_OPACITY,
       created: now,
-      custom: { app: 'agentero', paletteKey: color, quote },
+      custom: { app: 'agentero', paletteKey: color, quote, ...sourceField },
     }
     if (comment !== '') annotation.contents = comment
     await writeAnnotations(dir, [...existing, { annotation }])
@@ -455,6 +549,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       kind: 'translate',
       id,
       paperPath: paper.dir.relative,
+      ...sourceField,
       createdAt: now,
       updatedAt: now,
       page: body.page,
@@ -490,6 +585,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       kind: 'visual',
       id,
       paperPath: paper.dir.relative,
+      ...sourceField,
       createdAt: now,
       updatedAt: now,
       status: 'open',
@@ -516,6 +612,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
     kind: 'ask',
     id,
     paperPath: paper.dir.relative,
+    ...sourceField,
     createdAt: now,
     updatedAt: now,
     status: 'open',

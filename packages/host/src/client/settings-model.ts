@@ -1,4 +1,4 @@
-/** Staged CLI field over the Host's `agentero-host` entry. */
+/** Staged CLI & translation fields over the Host's `agentero-host` entry. */
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   SettingsFormModel, settingsTextField,
@@ -8,11 +8,33 @@ import {
 /** Fields this page edits; the knowledge base persists through its own validated route. */
 export interface AgenteroCliSettings {
   agenteroBin?: string
+  agenteroSettings?: string
+  translationEngine?: string
+  translationTargetLang?: string
+  translationProvider?: string
+  translationModel?: string
+  translationApiKey?: string
+  translationBaseUrl?: string
+  translationOpenaiModel?: string
+  translationExtraBody?: string
+  translationSystemPrompt?: string
+  translationUserPrompt?: string
 }
 
 /** Draft and shared form status. */
 export interface AgenteroSettingsState extends SettingsFormShell {
   agenteroBin: SettingsFieldState
+  agenteroSettings: SettingsFieldState
+  translationEngine: SettingsFieldState
+  translationTargetLang: SettingsFieldState
+  translationProvider: SettingsFieldState
+  translationModel: SettingsFieldState
+  translationApiKey: SettingsFieldState
+  translationBaseUrl: SettingsFieldState
+  translationOpenaiModel: SettingsFieldState
+  translationExtraBody: SettingsFieldState
+  translationSystemPrompt: SettingsFieldState
+  translationUserPrompt: SettingsFieldState
 }
 
 /** Registration-side observable and edit/save actions. */
@@ -20,15 +42,44 @@ export interface AgenteroSettingsFace extends SettingsFormActions {
   hooks: { agenteroSettings: SnapshotStore<AgenteroSettingsState> }
 }
 
-/** Stages CLI edits over the `agentero-host` namespace. */
+const FIELDS = [
+  settingsTextField('agenteroBin'),
+  settingsTextField('agenteroSettings'),
+  settingsTextField('translationEngine'),
+  settingsTextField('translationTargetLang'),
+  settingsTextField('translationProvider'),
+  settingsTextField('translationModel'),
+  settingsTextField('translationApiKey'),
+  settingsTextField('translationBaseUrl'),
+  settingsTextField('translationOpenaiModel'),
+  settingsTextField('translationExtraBody'),
+  settingsTextField('translationSystemPrompt'),
+  settingsTextField('translationUserPrompt'),
+] as const
+
+/** Stages CLI and Translation edits over the `agentero-host` namespace. */
 export class AgenteroSettingsModel {
   private readonly form: SettingsFormModel<AgenteroCliSettings>
   private readonly state: SnapshotStore<AgenteroSettingsState>
 
   /** @param scope - the shared configuration form of the `agentero-host` entry. */
   constructor(scope: SettingsFormScope<AgenteroCliSettings>) {
-    this.form = new SettingsFormModel(scope, [settingsTextField('agenteroBin')])
-    this.state = this.form.bind(() => ({ ...this.form.shell(), agenteroBin: this.form.field('agenteroBin') }))
+    this.form = new SettingsFormModel(scope, [...FIELDS])
+    this.state = this.form.bind(() => ({
+      ...this.form.shell(),
+      agenteroBin: this.form.field('agenteroBin'),
+      agenteroSettings: this.form.field('agenteroSettings'),
+      translationEngine: this.form.field('translationEngine'),
+      translationTargetLang: this.form.field('translationTargetLang'),
+      translationProvider: this.form.field('translationProvider'),
+      translationModel: this.form.field('translationModel'),
+      translationApiKey: this.form.field('translationApiKey'),
+      translationBaseUrl: this.form.field('translationBaseUrl'),
+      translationOpenaiModel: this.form.field('translationOpenaiModel'),
+      translationExtraBody: this.form.field('translationExtraBody'),
+      translationSystemPrompt: this.form.field('translationSystemPrompt'),
+      translationUserPrompt: this.form.field('translationUserPrompt'),
+    }))
   }
 
   /** Build the face the settings section injects. */

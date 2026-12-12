@@ -11,15 +11,31 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { cliStatus, installManagedCli, resolveCliBin } from './cli-install.js'
 import { runCliJson } from './cli-run.js'
 import {
-  changeTag, deletePaper, discoverArxiv, downloadPaper, exportBib, importBib, importId, setRead,
+  changeTag, deletePaper, discoverArxiv, downloadPaper, exportBib, exportPapers, importBib, importId, setRead,
 } from './catalog.js'
-import { listVaultNotes, locateVaultPath, readVaultFile, within, writeVaultNote } from './notes-files.js'
+import {
+  createVaultNote, createVaultNotesFolder, deleteVaultNote, listPaperNotes, listVaultNoteTree,
+  locateVaultPath, readVaultFile, renameVaultNote, within, writeVaultNote,
+} from './notes-files.js'
 import { deleteMark, type MarkRect, readMarks, writeMark } from './marks-store.js'
 import { bookmarkNodesFrom, writePdfBookmarks } from './bookmarks-write.js'
-import { locateVaultPdf, readVaultPdf } from './pdf-file.js'
-import { listPapers } from './paper-list.js'
+import { listVaultPdfVariants, locateVaultPdf, readVaultPdf } from './pdf-file.js'
+import { listEnrichedPapers } from './paper-list.js'
 import { registerTools } from './tools.js'
-import { createTranslator, translationTarget, type TranslateText, type TranslationLlm, type DefaultTranslationModel } from './translate.js'
+import type { ExportRequestInput, ExportScope } from './paper-export.js'
+import {
+  applyOpenAiCompatibleTranslatePreset,
+  findOpenAiCompatibleTranslatePreset,
+} from './translation/presets.js'
+import {
+  createRichTranslator,
+  describeTranslateConfig,
+  translationTarget,
+  type DefaultTranslationModel,
+  type RichTranslateText,
+  type TranslateConfigSummary,
+  type TranslationLlm,
+} from './translate.js'
 import { isAllowedApiHost } from './api-host.js'
 import { selectVault, vaultInfo, vaultScope } from './vault.js'
 
@@ -30,9 +46,9 @@ export const name = 'agentero-host'
 export const inject = ['webServer', 'agents', 'tools', 'settings']
 
 /**
- * Optional host settings. Omitted fields use the defaults below. The three
- * live fields arrive as references so the Plugins page can edit them without
- * remounting this plugin.
+ * Optional host settings. Omitted fields use the defaults below. Live fields
+ * arrive as volatile references so Settings & PDF toolbar edits take effect
+ * immediately without remounting this plugin.
  */
 export interface Config {
   /** Vault directory. Empty until a later step opens it. */
@@ -40,35 +56,57 @@ export interface Config {
   /** Executable name used to reach the Agentero CLI. */
   agenteroBin: Volatile<string>
   /** Agentero desktop settings file. Empty resolves `$XDG_CONFIG_HOME/agentero/settings.json`. */
-  agenteroSettings: string
+  agenteroSettings: Volatile<string>
   /** Last selected knowledge bases in this DSH profile. */
   recentVaults: Volatile<string[]>
-  /** Optional registered Harness route; both fields must be supplied together. */
-  translationProvider: string
-  translationModel: string
-  translationSystemPrompt: string
-  translationUserPrompt: string
+  /** Translation engine id (`auto` | `harness` | `indextranslate` | `tencenttransmart` | `huoshanweb` | `google` | `bing` | `cnki` | `openaiCompatible` | `deepl` | `desktop`). */
+  translationEngine: Volatile<string>
+  /** Default translation target language (`zh-CN`, `en`, etc.). */
+  translationTargetLang: Volatile<string>
+  /** Optional registered Harness route; both fields must be supplied together when overriding Harness default. */
+  translationProvider: Volatile<string>
+  translationModel: Volatile<string>
+  /** Commercial / OpenAI-compatible translation credentials & preset fields. */
+  translationApiKey: Volatile<string>
+  translationBaseUrl: Volatile<string>
+  translationOpenaiModel: Volatile<string>
+  translationExtraBody: Volatile<string>
+  /** Custom translation prompt overrides. */
+  translationSystemPrompt: Volatile<string>
+  translationUserPrompt: Volatile<string>
 }
 
 export const Config = z.object({
   vault: z.string().default('').volatile(),
   agenteroBin: z.string().default('agentero').volatile(),
-  agenteroSettings: z.string().default(''),
+  agenteroSettings: z.string().default('').volatile(),
   recentVaults: z.array(z.string()).default([]).volatile(),
-  translationProvider: z.string().default(''),
-  translationModel: z.string().default(''),
-  translationSystemPrompt: z.string().default(''),
-  translationUserPrompt: z.string().default(''),
+  translationEngine: z.string().default('auto').volatile(),
+  translationTargetLang: z.string().default('zh-CN').volatile(),
+  translationProvider: z.string().default('').volatile(),
+  translationModel: z.string().default('').volatile(),
+  translationApiKey: z.string().default('').volatile(),
+  translationBaseUrl: z.string().default('').volatile(),
+  translationOpenaiModel: z.string().default('').volatile(),
+  translationExtraBody: z.string().default('').volatile(),
+  translationSystemPrompt: z.string().default('').volatile(),
+  translationUserPrompt: z.string().default('').volatile(),
 })
 
-/** Plain values every handler reads; live fields delegate to their references. */
+/** Plain values every handler reads; live fields delegate to their references + runtime quick-switch overlay. */
 interface HostSettings {
   readonly vault: string
   readonly agenteroBin: string
   readonly agenteroSettings: string
   readonly recentVaults: string[]
+  readonly translationEngine: string
+  readonly translationTargetLang: string
   readonly translationProvider: string
   readonly translationModel: string
+  readonly translationApiKey: string
+  readonly translationBaseUrl: string
+  readonly translationOpenaiModel: string
+  readonly translationExtraBody: string
   readonly translationSystemPrompt: string
   readonly translationUserPrompt: string
 }
@@ -86,25 +124,27 @@ const CLI_INSTALL_PATH = '/agentero/api/cli/install'
 /** Paper list route. */
 const PAPERS_PATH = '/agentero/api/papers'
 
-/** Markdown notes under the configured vault. */
+/** Markdown notes under the configured vault or one paper folder (`?paper=...`). */
 const NOTES_PATH = '/agentero/api/notes'
 
-/** Read or write one vault-relative file. Writes stay under `notes/` or one paper `NOTES.md`. */
+/** Read, write, create, rename, or delete one vault-relative note file. */
 const NOTES_FILE_PATH = '/agentero/api/notes/file'
 
-/** PDF bytes for a paper directory or a `.pdf` path. */
+/** PDF bytes and sidecar variants for a paper directory or a `.pdf` path. */
 const PDF_PATH = '/agentero/api/pdf'
+const PDF_VARIANTS_PATH = '/agentero/api/pdf/variants'
 /** Rewrite the outline (bookmarks) of one PDF. */
 const PDF_BOOKMARKS_PATH = '/agentero/api/pdf/bookmarks'
 const PDFIUM_WASM_PATH = '/agentero/api/pdfium.wasm'
 const require = createRequire(import.meta.url)
 
-/** List or add reading marks. Reads go to disk; adds without selection geometry go through `agentero annotation add`. */
+/** List or add reading marks. */
 const MARKS_PATH = '/agentero/api/marks'
 /** Serve the PNG crop behind a visual region mark. */
 const MARK_ASSET_PATH = '/agentero/api/marks/asset'
-/** Translate PDF text with a one-shot Harness model call. */
+/** Translate PDF text and inspect/switch active translation engine. */
 const TRANSLATE_PATH = '/agentero/api/translate'
+const TRANSLATE_CONFIG_PATH = '/agentero/api/translate/config'
 
 /** Queue a citation into the still-selected dsh session. */
 const CONTEXT_PATH = '/agentero/api/context'
@@ -113,7 +153,8 @@ const CONTEXT_PATH = '/agentero/api/context'
 const IMPORT_PATH = '/agentero/api/import'
 const IMPORT_BIB_PATH = '/agentero/api/import/bib'
 
-/** BibTeX export of the catalog. */
+/** Scoped bibliography/citation export + legacy full-catalog BibTeX export. */
+const EXPORT_PATH = '/agentero/api/export'
 const EXPORT_BIB_PATH = '/agentero/api/export/bib'
 
 /** Add or remove one tag. */
@@ -148,9 +189,11 @@ function liveValue(value: unknown): unknown {
   return value
 }
 
-function settingsFrom(config: unknown): HostSettings {
+function settingsFrom(config: unknown, overrides: Map<string, string>): HostSettings {
   const raw = config !== null && typeof config === 'object' ? config as Record<string, unknown> : {}
   const text = (key: string, fallback: string): string => {
+    const overridden = overrides.get(key)
+    if (overridden !== undefined) return overridden
     const value = liveValue(raw[key])
     return typeof value === 'string' ? value : fallback
   }
@@ -166,8 +209,20 @@ function settingsFrom(config: unknown): HostSettings {
     },
     get agenteroSettings() { return text('agenteroSettings', '') },
     get recentVaults() { return strings('recentVaults') },
+    get translationEngine() {
+      const value = text('translationEngine', 'auto').trim()
+      return value === '' ? 'auto' : value
+    },
+    get translationTargetLang() {
+      const value = text('translationTargetLang', 'zh-CN').trim()
+      return value === '' ? 'zh-CN' : value
+    },
     get translationProvider() { return text('translationProvider', '') },
     get translationModel() { return text('translationModel', '') },
+    get translationApiKey() { return text('translationApiKey', '') },
+    get translationBaseUrl() { return text('translationBaseUrl', '') },
+    get translationOpenaiModel() { return text('translationOpenaiModel', '') },
+    get translationExtraBody() { return text('translationExtraBody', '') },
     get translationSystemPrompt() { return text('translationSystemPrompt', '') },
     get translationUserPrompt() { return text('translationUserPrompt', '') },
   }
@@ -187,7 +242,6 @@ interface SettingsLike {
   mutate(namespace: string, ops: { op: 'set', path: string[], value: unknown }[]): Promise<void>
 }
 
-/** One install at a time; the settings page polls status while it runs. */
 interface CliInstallState {
   running: boolean
   error: string | null
@@ -222,7 +276,6 @@ function sendRawJson(res: ServerResponse, body: string): void {
   res.end(body)
 }
 
-/** Minimal agent face. The message is queued for the next model step and does not wake the driver. */
 interface AgentInject {
   inject(message: {
     id: string
@@ -236,9 +289,9 @@ interface AgentRegistryLike {
   get(id: string): AgentInject | undefined
 }
 
-function queryPath(req: IncomingMessage): string | null {
+function queryParam(req: IncomingMessage, name: string): string | null {
   try {
-    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('path')
+    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get(name)
   } catch {
     return null
   }
@@ -317,12 +370,16 @@ async function handlePapers(
     return
   }
   if (!requireVault(settings, res)) return
-  const listed = await listPapers(settings, children)
+  const listed = await listEnrichedPapers(settings, children)
   if (!listed.ok) {
     sendJson(res, 502, { error: listed.failure.message })
     return
   }
-  sendJson(res, 200, { items: listed.rows })
+  sendJson(res, 200, {
+    items: listed.rows,
+    folders: listed.folders,
+    allTags: listed.allTags,
+  })
 }
 
 async function handleNotesList(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -333,24 +390,36 @@ async function handleNotesList(settings: HostSettings, req: IncomingMessage, res
     return
   }
   if (!requireVault(settings, res)) return
-  const notes = await listVaultNotes(settings.vault)
-  sendJson(res, 200, { notes })
+  const paper = queryParam(req, 'paper')
+  if (paper !== null && paper.trim() !== '') {
+    const includeBody = queryParam(req, 'includeBody') === '1' || queryParam(req, 'includeBody') === 'true'
+    const listed = await listPaperNotes(settings.vault, paper.trim(), { includeBody })
+    if (listed.status !== 200) {
+      sendJson(res, listed.status, { error: listed.error })
+      return
+    }
+    sendJson(res, 200, { paperPath: listed.paperPath, notes: listed.notes })
+    return
+  }
+  const tree = await listVaultNoteTree(settings.vault)
+  sendJson(res, 200, { notes: tree.notes, folders: tree.folders })
 }
 
 async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (req.method !== 'GET' && req.method !== 'PUT') {
+  if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
     res.statusCode = 405
-    res.setHeader('allow', 'GET, PUT')
+    res.setHeader('allow', 'GET, PUT, POST, DELETE')
     res.end()
     return
   }
   if (!requireVault(settings, res)) return
-  const rawPath = queryPath(req)
-  if (rawPath === null) {
-    sendJson(res, 400, { error: 'invalid path' })
-    return
-  }
+
   if (req.method === 'GET') {
+    const rawPath = queryParam(req, 'path')
+    if (rawPath === null) {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
     const result = await readVaultFile(settings.vault, rawPath)
     if (result.status === 200) {
       sendJson(res, 200, { path: result.path, text: result.text })
@@ -359,38 +428,122 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
     sendJson(res, result.status, { error: result.error })
     return
   }
-  const raw = await readTextBody(req)
-  if (raw === undefined) {
-    sendJson(res, 400, { error: 'invalid body' })
-    req.destroy()
-    return
-  }
-  const text = textFromBody(raw)
-  if (text === undefined) {
-    sendJson(res, 400, { error: 'invalid body' })
-    return
-  }
-  const result = await writeVaultNote(settings.vault, rawPath, text)
-  if (result.status === 200) {
-    sendJson(res, 200, { path: result.path })
-    return
-  }
-  sendJson(res, result.status, { error: result.error })
-}
 
-function queryParam(req: IncomingMessage, name: string): string | null {
-  try {
-    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get(name)
-  } catch {
-    return null
+  if (req.method === 'PUT') {
+    const rawPath = queryParam(req, 'path')
+    if (rawPath === null) {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const raw = await readTextBody(req)
+    if (raw === undefined) {
+      sendJson(res, 400, { error: 'invalid body' })
+      req.destroy()
+      return
+    }
+    const text = textFromBody(raw)
+    if (text === undefined) {
+      sendJson(res, 400, { error: 'invalid body' })
+      return
+    }
+    const result = await writeVaultNote(settings.vault, rawPath, text)
+    if (result.status === 200) {
+      sendJson(res, 200, { path: result.path })
+      return
+    }
+    sendJson(res, result.status, { error: result.error })
+    return
   }
+
+  if (req.method === 'DELETE') {
+    let targetPath = queryParam(req, 'path')
+    if (targetPath === null || targetPath.trim() === '') {
+      const raw = await readTextBody(req)
+      const parsed = raw !== undefined && raw.trim() !== '' ? objectBody(raw) : undefined
+      targetPath = typeof parsed?.path === 'string' ? parsed.path : null
+    }
+    if (targetPath === null || targetPath.trim() === '') {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const deleted = await deleteVaultNote(settings.vault, targetPath.trim())
+    if (deleted.status !== 200) {
+      sendJson(res, deleted.status, { error: deleted.error })
+      return
+    }
+    sendJson(res, 200, { ok: true, path: deleted.path })
+    return
+  }
+
+  // POST /agentero/api/notes/file: { op: 'create' | 'mkdir' | 'rename' | 'delete', ... }
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const op = typeof body.op === 'string' ? body.op.trim() : ''
+  if (op === 'create') {
+    const targetPath = typeof body.path === 'string' ? body.path.trim() : ''
+    const text = typeof body.text === 'string' ? body.text : ''
+    if (targetPath === '') {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const created = await createVaultNote(settings.vault, targetPath, text)
+    if (created.status !== 200) {
+      sendJson(res, created.status, { error: created.error })
+      return
+    }
+    sendJson(res, 200, { path: created.path })
+    return
+  }
+  if (op === 'mkdir') {
+    const targetPath = typeof body.path === 'string' ? body.path.trim() : ''
+    if (targetPath === '') {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const created = await createVaultNotesFolder(settings.vault, targetPath)
+    if (created.status !== 200) {
+      sendJson(res, created.status, { error: created.error })
+      return
+    }
+    sendJson(res, 200, { path: created.path })
+    return
+  }
+  if (op === 'rename') {
+    const from = typeof body.from === 'string' ? body.from.trim() : ''
+    const to = typeof body.to === 'string' ? body.to.trim() : ''
+    if (from === '' || to === '') {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const renamed = await renameVaultNote(settings.vault, from, to)
+    if (renamed.status !== 200) {
+      sendJson(res, renamed.status, { error: renamed.error })
+      return
+    }
+    sendJson(res, 200, { from: renamed.from, to: renamed.to, path: renamed.path })
+    return
+  }
+  if (op === 'delete') {
+    const targetPath = typeof body.path === 'string' ? body.path.trim() : ''
+    if (targetPath === '') {
+      sendJson(res, 400, { error: 'invalid path' })
+      return
+    }
+    const deleted = await deleteVaultNote(settings.vault, targetPath)
+    if (deleted.status !== 200) {
+      sendJson(res, deleted.status, { error: deleted.error })
+      return
+    }
+    sendJson(res, 200, { ok: true, path: deleted.path })
+    return
+  }
+  sendJson(res, 400, { error: 'invalid op' })
 }
 
 function pdfiumWasmFile(): string {
   return require.resolve('@embedpdf/pdfium/pdfium.wasm')
 }
 
-/** PDFium wasm for the browser engine. The worker fetches this by absolute URL. */
 function handlePdfiumWasm(req: IncomingMessage, res: ServerResponse): void {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.statusCode = 405
@@ -433,7 +586,8 @@ async function handlePdf(settings: HostSettings, req: IncomingMessage, res: Serv
     sendJson(res, 400, { error: 'invalid path' })
     return
   }
-  const result = await readVaultPdf(settings.vault, ref)
+  const variant = queryParam(req, 'variant')
+  const result = await readVaultPdf(settings.vault, ref, variant)
   if (result.status !== 200) {
     sendJson(res, result.status, { error: result.error })
     return
@@ -444,11 +598,31 @@ async function handlePdf(settings: HostSettings, req: IncomingMessage, res: Serv
   res.end(result.bytes)
 }
 
-/**
- * Write the outline back into the PDF file.
- * The browser sends the whole tree; the writer keeps original destinations and
- * refuses signed or unsupported documents. The save is atomic (tmp + rename).
- */
+async function handlePdfVariants(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'GET') {
+    res.statusCode = 405
+    res.setHeader('allow', 'GET')
+    res.end()
+    return
+  }
+  if (!requireVault(settings, res)) return
+  const ref = queryParam(req, 'ref')
+  if (ref === null || ref.trim() === '') {
+    sendJson(res, 400, { error: 'invalid path' })
+    return
+  }
+  const result = await listVaultPdfVariants(settings.vault, ref.trim())
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, {
+    paperPath: result.paperPath,
+    mainPdf: result.mainPdf,
+    variants: result.variants,
+  })
+}
+
 async function handlePdfBookmarks(
   settings: HostSettings,
   req: IncomingMessage,
@@ -526,6 +700,7 @@ interface MarkAddBody {
   comment?: string
   question?: string
   to?: string
+  sourcePdfKey?: string
   asset?: { mediaType: string, data: string }
 }
 
@@ -579,6 +754,7 @@ function markAddFrom(raw: string): MarkAddBody | undefined {
     if (typeof record.question === 'string' && record.question.trim() !== '') body.question = record.question
     if (typeof record.to === 'string' && record.to.trim() !== '') body.to = record.to.trim()
     if (typeof record.color === 'string' && record.color.trim() !== '') body.color = record.color.trim()
+    if (typeof record.sourcePdfKey === 'string' && record.sourcePdfKey.trim() !== '') body.sourcePdfKey = record.sourcePdfKey.trim()
     const asset = record.asset
     if (asset !== null && typeof asset === 'object' && !Array.isArray(asset)) {
       const item = asset as Record<string, unknown>
@@ -601,7 +777,7 @@ async function handleMarks(
   req: IncomingMessage,
   res: ServerResponse,
   children: Set<ChildProcess>,
-  translate: TranslateText,
+  richTranslate: RichTranslateText,
 ): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     res.statusCode = 405
@@ -616,12 +792,13 @@ async function handleMarks(
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const result = await readMarks(settings.vault, ref.trim())
+    const sourcePdf = queryParam(req, 'sourcePdf') ?? undefined
+    const result = await readMarks(settings.vault, ref.trim(), sourcePdf)
     if (!result.ok) {
       sendJson(res, result.status, { error: result.error })
       return
     }
-    sendJson(res, 200, { paperPath: result.paperPath, marks: result.marks })
+    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey, marks: result.marks })
     return
   }
   if (req.method === 'DELETE') {
@@ -670,10 +847,10 @@ async function handleMarks(
     sendJson(res, 400, { error: 'translation requires selection rectangles, page size, and at most 20000 characters' })
     return
   }
-  // Browser selections already contain exact geometry; do not re-locate through the CLI.
   if (body.rects !== undefined && body.pageSize !== undefined) {
-    const result = body.kind === 'translate'
-      ? await translateForResponse(translate, body.quote, translationTarget(body.to), res)
+    const targetLang = translationTarget(body.to, settings.translationTargetLang)
+    const translated = body.kind === 'translate'
+      ? (await translateForResponse(richTranslate, body.quote, { target: targetLang }, res)).text
       : undefined
     const written = await writeMark(settings.vault, {
       ref: body.ref,
@@ -682,26 +859,24 @@ async function handleMarks(
       page: body.page,
       rects: body.rects,
       pageSize: body.pageSize,
-      ...(result === undefined ? {} : { result }),
+      ...(translated === undefined ? {} : { result: translated }),
       ...(body.color === undefined ? {} : { color: body.color }),
       ...(body.comment === undefined ? {} : { comment: body.comment }),
       ...(body.question === undefined ? {} : { question: body.question }),
+      ...(body.sourcePdfKey === undefined ? {} : { sourcePdfKey: body.sourcePdfKey }),
       ...(body.asset === undefined ? {} : { asset: body.asset }),
     })
     if (!written.ok) {
       sendJson(res, written.status, { error: written.error })
       return
     }
-    sendJson(res, 200, { ok: true, ids: written.ids, path: written.path, ...(result === undefined ? {} : { marks: [{ result }] }) })
+    sendJson(res, 200, { ok: true, ids: written.ids, path: written.path, ...(translated === undefined ? {} : { marks: [{ result: translated }] }) })
     return
   }
-  // No selection geometry: the CLI locates the quote in the PDF instead.
-  // A visual region is defined by its geometry alone, so it never gets here.
   if (body.kind === 'visual') {
     sendJson(res, 400, { error: 'visual marks require selection rectangles and page size' })
     return
   }
-  // A quote that repeats on the page marks its first occurrence.
   const args = [
     '--vault', settings.vault,
     '--json',
@@ -728,7 +903,6 @@ async function handleMarks(
   sendJson(res, 200, { ok: true, ids: markIdsOf(added.data) })
 }
 
-/** Ids of the marks `annotation add` reports. */
 function markIdsOf(data: unknown): string[] {
   if (data === null || typeof data !== 'object' || !Array.isArray((data as { items?: unknown }).items)) return []
   return (data as { items: unknown[] }).items.flatMap((item) => {
@@ -737,7 +911,6 @@ function markIdsOf(data: unknown): string[] {
   })
 }
 
-/** Serve one PNG crop stored under `<paper>/marks/assets`. */
 async function handleMarkAsset(
   settings: HostSettings,
   req: IncomingMessage,
@@ -787,25 +960,28 @@ async function handleMarkAsset(
   res.end(await readFile(real))
 }
 
-/** Cancel a model call when its HTTP consumer disconnects. */
-async function translateForResponse(translate: TranslateText, text: string, target: string, res: ServerResponse): Promise<string> {
+async function translateForResponse(
+  richTranslate: RichTranslateText,
+  text: string,
+  options: Parameters<RichTranslateText>[1],
+  res: ServerResponse,
+): Promise<Awaited<ReturnType<RichTranslateText>>> {
   const controller = new AbortController()
   const abort = (): void => { controller.abort() }
   res.once('close', abort)
   try {
     if (res.destroyed) controller.abort()
-    return await translate(text, target, controller.signal)
+    return await richTranslate(text, options, controller.signal)
   } finally {
     res.off('close', abort)
   }
 }
 
-/** Translate text directly through the Harness model service. */
 async function handleTranslate(
   settings: HostSettings,
   req: IncomingMessage,
   res: ServerResponse,
-  translate: TranslateText,
+  richTranslate: RichTranslateText,
 ): Promise<void> {
   if (!requirePost(req, res) || !requireVault(settings, res)) return
   const body = await readObject(req, res)
@@ -815,9 +991,47 @@ async function handleTranslate(
     sendJson(res, 400, { error: 'invalid body' })
     return
   }
-  const to = translationTarget(body.to)
-  const translated = await translateForResponse(translate, text, to, res)
-  sendJson(res, 200, { text: translated, sourceLang: 'auto', targetLang: to })
+  const rawTarget = typeof body.to === 'string' && body.to.trim() !== ''
+    ? body.to
+    : typeof body.target === 'string' && body.target.trim() !== ''
+      ? body.target
+      : typeof body.targetLang === 'string' && body.targetLang.trim() !== ''
+        ? body.targetLang
+        : settings.translationTargetLang
+  const target = translationTarget(rawTarget, settings.translationTargetLang)
+  const provider = typeof body.provider === 'string' && body.provider.trim() !== '' ? body.provider.trim() : undefined
+  const model = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
+  const noCache = body.noCache === true
+  const result = await translateForResponse(richTranslate, text, { target, provider, model, noCache }, res)
+  sendJson(res, 200, result)
+}
+
+async function handleTranslateConfig(
+  req: IncomingMessage,
+  res: ServerResponse,
+  getConfig: () => Promise<TranslateConfigSummary>,
+  updateConfig: (patch: { provider?: string, targetLang?: string, presetId?: string, model?: string }) => Promise<TranslateConfigSummary>,
+): Promise<void> {
+  if (req.method === 'GET') {
+    sendJson(res, 200, await getConfig())
+    return
+  }
+  if (req.method === 'PUT') {
+    if (!trustedJsonRequest(req, res)) return
+    const body = await readObject(req, res)
+    if (body === undefined) return
+    const patch = {
+      ...(typeof body.provider === 'string' ? { provider: body.provider.trim() } : {}),
+      ...(typeof body.targetLang === 'string' ? { targetLang: body.targetLang.trim() } : {}),
+      ...(typeof body.presetId === 'string' ? { presetId: body.presetId.trim() } : {}),
+      ...(typeof body.model === 'string' ? { model: body.model.trim() } : {}),
+    }
+    sendJson(res, 200, await updateConfig(patch))
+    return
+  }
+  res.statusCode = 405
+  res.setHeader('allow', 'GET, PUT')
+  res.end()
 }
 
 function contextFrom(raw: string): { sessionId: string, text: string } | undefined {
@@ -900,7 +1114,6 @@ function requirePost(req: IncomingMessage, res: ServerResponse): boolean {
   return false
 }
 
-/** JSON + same-origin keeps a website from opening a chooser or spending local actions. */
 function trustedJsonRequest(req: IncomingMessage, res: ServerResponse): boolean {
   const origin = req.headers.origin
   if ((origin !== undefined && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`)
@@ -943,7 +1156,6 @@ async function handleCliInstall(
       state.running = false
     })
   }
-  // The download can outlive proxy/browser timeouts; the page polls GET /cli instead.
   sendJson(res, 202, cliPayload(await cliStatus(settings), state))
 }
 
@@ -962,7 +1174,6 @@ async function handleVaultCreate(
     sendJson(res, 400, { error: 'invalid path' })
     return
   }
-  // `vault create` answers with the vault it selected: `{ path, outcome, … }`.
   const created = await runCliJson(
     await resolveCliBin(settings.agenteroBin),
     ['--json', 'vault', 'create', input],
@@ -1027,6 +1238,56 @@ async function handleImportBib(
     return
   }
   await sendCatalog(res, await importBib(settings, text, children))
+}
+
+function parseExportScope(raw: unknown): ExportScope | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.kind === 'all') return { kind: 'all' }
+  if (rec.kind === 'folder' && typeof rec.path === 'string' && rec.path.trim() !== '') {
+    return { kind: 'folder', path: rec.path.trim(), ...(typeof rec.recursive === 'boolean' ? { recursive: rec.recursive } : {}) }
+  }
+  if (rec.kind === 'paths' && Array.isArray(rec.paths)) {
+    return { kind: 'paths', paths: rec.paths.filter((p): p is string => typeof p === 'string' && p.trim() !== '') }
+  }
+  return undefined
+}
+
+async function handleExport(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const scope = parseExportScope(body.scope)
+  const papers = Array.isArray(body.papers)
+    ? body.papers.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+    : undefined
+  const refs = Array.isArray(body.refs)
+    ? body.refs.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+    : undefined
+  const tags = Array.isArray(body.tags)
+    ? body.tags.filter((t): t is string => typeof t === 'string' && t.trim() !== '')
+    : undefined
+  const input: ExportRequestInput = {
+    ...(typeof body.format === 'string' ? { format: body.format } : {}),
+    ...(typeof body.style === 'string' ? { style: body.style } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+    ...(papers !== undefined ? { papers } : {}),
+    ...(refs !== undefined ? { refs } : {}),
+    ...(typeof body.folder === 'string' ? { folder: body.folder } : {}),
+    ...(typeof body.flat === 'boolean' ? { flat: body.flat } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+  }
+  const exported = await exportPapers(settings, input, children)
+  if (exported.status !== 200) {
+    sendJson(res, exported.status, { error: exported.error })
+    return
+  }
+  sendJson(res, 200, exported.payload)
 }
 
 async function handleExportBib(
@@ -1140,7 +1401,9 @@ async function handleApi(
   res: ServerResponse,
   children: Set<ChildProcess>,
   vaultHost: VaultHost,
-  translate: TranslateText,
+  richTranslate: RichTranslateText,
+  getTranslateConfig: () => Promise<TranslateConfigSummary>,
+  updateTranslateConfig: (patch: { provider?: string, targetLang?: string, presetId?: string, model?: string }) => Promise<TranslateConfigSummary>,
   persistBin: (bin: string) => Promise<void>,
   cliState: CliInstallState,
   bindHost: string | undefined,
@@ -1220,20 +1483,28 @@ async function handleApi(
     await handlePdf(settings, req, res)
     return
   }
+  if (pathname === PDF_VARIANTS_PATH) {
+    await handlePdfVariants(settings, req, res)
+    return
+  }
   if (pathname === PDF_BOOKMARKS_PATH) {
     await handlePdfBookmarks(settings, req, res)
     return
   }
   if (pathname === MARKS_PATH) {
-    await handleMarks(settings, req, res, children, translate)
+    await handleMarks(settings, req, res, children, richTranslate)
     return
   }
   if (pathname === MARK_ASSET_PATH) {
     await handleMarkAsset(settings, req, res)
     return
   }
+  if (pathname === TRANSLATE_CONFIG_PATH) {
+    await handleTranslateConfig(req, res, getTranslateConfig, updateTranslateConfig)
+    return
+  }
   if (pathname === TRANSLATE_PATH) {
-    await handleTranslate(settings, req, res, translate)
+    await handleTranslate(settings, req, res, richTranslate)
     return
   }
   if (pathname === CONTEXT_PATH) {
@@ -1246,6 +1517,10 @@ async function handleApi(
   }
   if (pathname === IMPORT_PATH) {
     await handleImport(settings, req, res, children)
+    return
+  }
+  if (pathname === EXPORT_PATH) {
+    await handleExport(settings, req, res, children)
     return
   }
   if (pathname === EXPORT_BIB_PATH) {
@@ -1276,17 +1551,9 @@ async function handleApi(
   res.end()
 }
 
-/**
- * Read `vault` and `agenteroBin`. Serve paper list, PDF bytes, marks, and
- * note files under `/agentero/api`. `POST /agentero/api/context` queues a
- * citation on the named session without waking its driver.
- * `vault`, `agenteroBin`, and `recentVaults` are volatile, so the Plugins page
- * writes them through DSH's settings service while this instance keeps running.
- * @param ctx - Host plugin context.
- * @param config - Loader config with live references. Missing fields use the defaults.
- */
 export function apply(ctx: Context, config?: Config): void {
-  const settings = settingsFrom(config)
+  const runtimeOverrides = new Map<string, string>()
+  const settings = settingsFrom(config, runtimeOverrides)
   const agents = (ctx as Context & { agents: AgentRegistryLike }).agents
   const picker = (): ReturnType<DirectoryPickerLike['capability']> | undefined => (ctx.get('directoryPicker') as DirectoryPickerLike | undefined)?.capability()
   const vaultHost: VaultHost = {
@@ -1308,23 +1575,88 @@ export function apply(ctx: Context, config?: Config): void {
       return vaultInfo(next, canPick)
     },
   }
+  const persistFields = async (entries: readonly [string, string][]): Promise<void> => {
+    for (const [k, v] of entries) runtimeOverrides.set(k, v)
+    const writer = ctx.get('settings') as SettingsLike | undefined
+    if (writer !== undefined) {
+      await writer.mutate(
+        'agentero-host',
+        entries.map(([key, value]) => ({ op: 'set' as const, path: [key], value })),
+      ).then(() => {
+        // Once volatile references catch up, clear temporary overlay keys.
+        for (const [k] of entries) runtimeOverrides.delete(k)
+      }).catch(() => {
+        // Keep runtimeOverrides active so current session still honors the user's switch.
+      })
+    }
+  }
   const persistBin = async (bin: string): Promise<void> => {
-    const writer = ctx.get('settings') as SettingsLike
-    await writer.mutate('agentero-host', [{ op: 'set', path: ['agenteroBin'], value: bin }])
+    await persistFields([['agenteroBin', bin]])
   }
   const cliState: CliInstallState = { running: false, error: null }
   ctx.effect(() => {
     console.log('[agentero] plugin loaded')
     const children = new Set<ChildProcess>()
     const lifetime = new AbortController()
-    const modelTranslate = createTranslator(settings,
-      () => ctx.get('llm') as TranslationLlm | undefined,
-      () => ctx.get('agentDefaultModel') as DefaultTranslationModel | undefined)
-    const translate: TranslateText = (text, target, signal) => modelTranslate(text, target, AbortSignal.any([signal, lifetime.signal]))
+    const getLlm = (): TranslationLlm | undefined => ctx.get('llm') as TranslationLlm | undefined
+    const getDefault = (): DefaultTranslationModel | undefined => ctx.get('agentDefaultModel') as DefaultTranslationModel | undefined
+    const baseRichTranslate = createRichTranslator(settings, getLlm, getDefault)
+    const richTranslate: RichTranslateText = (text, options, signal) =>
+      baseRichTranslate(text, options, AbortSignal.any([signal, lifetime.signal]))
+    const getTranslateConfig = (): Promise<TranslateConfigSummary> =>
+      describeTranslateConfig(settings, getLlm, getDefault)
+    const updateTranslateConfig = async (patch: {
+      provider?: string
+      targetLang?: string
+      presetId?: string
+      model?: string
+    }): Promise<TranslateConfigSummary> => {
+      const updates: [string, string][] = []
+      const preset = findOpenAiCompatibleTranslatePreset(patch.presetId)
+        ?? findOpenAiCompatibleTranslatePreset(patch.provider)
+      if (preset !== null) {
+        const applied = applyOpenAiCompatibleTranslatePreset(preset, settings.translationOpenaiModel)
+        updates.push(['translationEngine', 'openaiCompatible'])
+        updates.push(['translationBaseUrl', applied.baseUrl])
+        if (patch.model !== undefined && patch.model !== '') {
+          updates.push(['translationOpenaiModel', patch.model])
+        } else if (applied.model !== undefined) {
+          updates.push(['translationOpenaiModel', applied.model])
+        }
+      } else if (patch.provider !== undefined && patch.provider !== '') {
+        updates.push(['translationEngine', patch.provider])
+        if (patch.model !== undefined && patch.model !== '' && patch.provider === 'openaiCompatible') {
+          updates.push(['translationOpenaiModel', patch.model])
+        }
+      } else if (patch.model !== undefined && patch.model !== '' && settings.translationEngine === 'openaiCompatible') {
+        updates.push(['translationOpenaiModel', patch.model])
+      }
+      if (patch.targetLang !== undefined && patch.targetLang !== '') {
+        updates.push(['translationTargetLang', translationTarget(patch.targetLang, settings.translationTargetLang)])
+      }
+      if (updates.length > 0) {
+        await persistFields(updates)
+      }
+      return describeTranslateConfig(settings, getLlm, getDefault)
+    }
+
     const route: WebRoute = {
       kind: 'prefix',
       path: API_PREFIX,
-      handler: (req, res) => handleApi(settings, agents, req, res, children, vaultHost, translate, persistBin, cliState, ctx.webServer.host).catch((error: unknown) => {
+      handler: (req, res) => handleApi(
+        settings,
+        agents,
+        req,
+        res,
+        children,
+        vaultHost,
+        richTranslate,
+        getTranslateConfig,
+        updateTranslateConfig,
+        persistBin,
+        cliState,
+        ctx.webServer.host,
+      ).catch((error: unknown) => {
         if (res.headersSent) return
         const message = error instanceof Error ? error.message : String(error)
         sendJson(res, 502, { error: message })

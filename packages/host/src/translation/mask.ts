@@ -36,10 +36,9 @@ function placeholderFor(index: number): string {
 
 const MASK_PATTERNS: RegExp[] = [
 	/⟪(?:F|\/?S)\d+⟫/gu,
-	// Display / inline TeX math (present when the source came from LaTeX).
-	/\$\$[^$]{1,400}\$\$/g,
-	/\$[^$\n]{1,200}\$/g,
-	/\\\((?:[^\\]|\\[^)]){1,200}?\\\)/g,
+	// Consume display and inline forms together so a closing $$ cannot start
+	// an inline match across the prose before the next formula.
+	/\$\$[^$]{1,400}\$\$|\$[^$\n]{1,200}\$|\\\((?:[^\\]|\\[^)]){1,200}?\\\)/g,
 	// LaTeX commands with or without a braced argument.
 	/\\[A-Za-z]+(?:\{[^{}]{0,120}\})?/g,
 	// Links and identifiers.

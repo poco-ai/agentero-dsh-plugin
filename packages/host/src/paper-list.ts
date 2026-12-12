@@ -1,7 +1,12 @@
 import type { ChildProcess } from 'node:child_process'
+import { lstat, readdir } from 'node:fs/promises'
+import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { resolveCliBin } from './cli-install.js'
 import type { CatalogSettings } from './catalog.js'
 import { CLI_PAGE_LIMIT, collectPages, runCliJson, type CliCall, type CliFailure } from './cli-run.js'
+import { listVaultPdfVariants } from './pdf-file.js'
+import type { ExportablePaperRecord } from './paper-export.js'
 
 /** Bound for one listing page or one `paper get`. */
 const CALL_TIMEOUT_MS = 20_000
@@ -16,6 +21,12 @@ export interface PaperTag {
   name: string
   /** Palette id from the tag vocabulary, when the tag has one. */
   color?: string
+}
+
+export interface VaultTagInfo {
+  name: string
+  color?: string
+  count?: number
 }
 
 /** One catalog row as the panels and tools receive it. */
@@ -33,8 +44,39 @@ export interface PaperRow {
   revision: string
 }
 
+/** Enriched catalog row exposed by `GET /agentero/api/papers` and export tools. */
+export interface EnrichedPaperRow extends PaperRow {
+  /** Vault-relative parent folder under `papers/`, e.g. `papers/nlp` or `papers`. */
+  folder: string
+  venue: string
+  date: string
+  doi: string
+  arxivId: string
+  status: string
+  abstract: string
+  addedAt?: string
+  updatedAt?: string
+  citationCount?: number
+  hasPdf: boolean
+  pdfPath: string | null
+  translatedPdfs: string[]
+  noteCount: number
+  notesPath: string | null
+}
+
 export type PaperList =
   | { ok: true, rows: PaperRow[], truncated: boolean }
+  | { ok: false, failure: CliFailure }
+
+export type EnrichedPaperList =
+  | {
+    ok: true
+    rows: EnrichedPaperRow[]
+    exportRecords: ExportablePaperRecord[]
+    folders: string[]
+    allTags: VaultTagInfo[]
+    truncated: boolean
+  }
   | { ok: false, failure: CliFailure }
 
 export interface PaperListOptions {
@@ -54,10 +96,40 @@ interface Brief {
   revision: string
 }
 
-/** Authors and year for one catalog revision. A paper keeps its revision until its record changes. */
 interface Detail {
   authors: string[]
   year: string
+  date: string
+  venue: string
+  doi: string
+  arxivId: string
+  status: string
+  abstract: string
+  pdfAsset: string | null
+  notesAsset: string | null
+}
+
+interface SqliteSupplement {
+  citationCount?: number
+  addedAt?: string
+  updatedAt?: string
+  volume?: string
+  issue?: string
+  pages?: string
+  publisher?: string
+  place?: string
+  series?: string
+  language?: string
+  isbn?: string
+  issn?: string
+  pmid?: string
+  pdfUrl?: string
+  htmlUrl?: string
+  sourceUrl?: string
+  bibtexKey?: string
+  zoteroItemType?: string
+  paperType?: string
+  creators?: unknown[]
 }
 
 const details = new Map<string, Detail>()
@@ -77,13 +149,13 @@ function stringsOf(value: unknown): string[] {
 function briefOf(value: unknown): Brief | undefined {
   const record = recordOf(value)
   if (record === undefined) return undefined
-  const path = textOf(record.path)
+  const paperPath = textOf(record.path)
   const revision = textOf(record.revision)
   const state = record.state
-  if (path === '' || revision === '' || (state !== 'read' && state !== 'unread')) return undefined
+  if (paperPath === '' || revision === '' || (state !== 'read' && state !== 'unread')) return undefined
   return {
     id: textOf(record.id),
-    path,
+    path: paperPath,
     title: textOf(record.title),
     tagNames: stringsOf(record.tags),
     state,
@@ -95,38 +167,54 @@ async function detailOf(call: CliCall, brief: Brief): Promise<Detail | undefined
   const cached = details.get(brief.revision)
   if (cached !== undefined) return cached
   const result = await call(['paper', 'get', brief.path], 'agentero paper get')
-  // A row without details still lists; the next load retries it.
   if (!result.ok) return undefined
   const record = recordOf(result.data)
-  const detail = {
+  const assets = recordOf(record?.assets)
+  const rawDate = record === undefined ? '' : textOf(record.date)
+  const detail: Detail = {
     authors: record === undefined ? [] : stringsOf(record.authors),
-    year: /^\d{4}/.exec(record === undefined ? '' : textOf(record.date))?.[0] ?? '',
+    year: /^\d{4}/.exec(rawDate)?.[0] ?? '',
+    date: rawDate,
+    venue: record === undefined ? '' : (textOf(record.venue) || textOf(record.publication)),
+    doi: record === undefined ? '' : textOf(record.doi),
+    arxivId: record === undefined ? '' : (textOf(record.arxiv) || textOf(record.arxivId) || textOf(record.arxiv_id)),
+    status: record === undefined ? '' : textOf(record.status),
+    abstract: record === undefined ? '' : textOf(record.abstract),
+    pdfAsset: assets !== undefined && textOf(assets.pdf) !== '' ? textOf(assets.pdf) : null,
+    notesAsset: assets !== undefined && textOf(assets.notes) !== '' ? textOf(assets.notes) : null,
   }
   if (details.size >= DETAIL_CACHE_LIMIT) details.clear()
   details.set(brief.revision, detail)
   return detail
 }
 
-/** Lowercase tag names to palette ids. Listings carry names only. */
-async function tagColors(call: CliCall): Promise<Map<string, string>> {
+async function fetchVaultTags(call: CliCall): Promise<{ colors: Map<string, string>, list: VaultTagInfo[] }> {
   const colors = new Map<string, string>()
+  const list: VaultTagInfo[] = []
   const listed = await collectPages(
     call,
     ['paper', 'tag', 'list', '--limit', String(CLI_PAGE_LIMIT)],
     'agentero paper tag list',
   )
-  // Colors are cosmetic; a failed lookup leaves the default chip styles.
-  if (!listed.ok) return colors
+  if (!listed.ok) return { colors, list }
   for (const value of listed.items) {
     const record = recordOf(value)
     const name = record === undefined ? '' : textOf(record.name)
+    if (name === '') continue
     const color = record === undefined ? '' : textOf(record.color)
-    if (name !== '' && color !== '') colors.set(name.toLowerCase(), color)
+    const count = record !== undefined && typeof record.count === 'number' && Number.isFinite(record.count)
+      ? record.count
+      : undefined
+    if (color !== '') colors.set(name.toLowerCase(), color)
+    list.push({
+      name,
+      ...(color !== '' ? { color } : {}),
+      ...(count !== undefined ? { count } : {}),
+    })
   }
-  return colors
+  return { colors, list }
 }
 
-/** Run `task` over `items`, at most `limit` at a time, and keep the input order. */
 async function mapConcurrent<T, R>(
   items: readonly T[],
   limit: number,
@@ -159,10 +247,137 @@ function rowOf(brief: Brief, detail: Detail | undefined, colors: ReadonlyMap<str
   }
 }
 
+export function paperFolderOf(paperPath: string): string {
+  const normalized = paperPath.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+  const dir = path.posix.dirname(normalized)
+  return dir === '.' || dir === '' ? 'papers' : dir
+}
+
+export function collectPaperFolders(paperPaths: readonly string[]): string[] {
+  const set = new Set<string>()
+  for (const rawPath of paperPaths) {
+    let folder = paperFolderOf(rawPath)
+    while (folder.startsWith('papers/') && folder.length > 'papers/'.length) {
+      set.add(folder)
+      folder = path.posix.dirname(folder)
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b))
+}
+
+function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
+  const map = new Map<string, SqliteSupplement>()
+  if (vault.trim() === '') return map
+  const dbFile = path.join(vault, '.agentero', 'catalog.sqlite')
+  let db: DatabaseSync | undefined
+  try {
+    db = new DatabaseSync(dbFile, { readOnly: true })
+    const rows = db.prepare(`
+      SELECT
+        path, type, citation_count, added_at, updated_at,
+        volume, issue, pages, publisher, place, series, language,
+        isbn, issn, pmid, pdf_url, html_url, source_url,
+        bibtex_key, zotero_item_type, creators_json
+      FROM papers
+    `).all() as Record<string, unknown>[]
+    for (const r of rows) {
+      const p = textOf(r.path)
+      if (p === '') continue
+      let creators: unknown[] | undefined
+      if (typeof r.creators_json === 'string' && r.creators_json.trim() !== '') {
+        try {
+          const parsed: unknown = JSON.parse(r.creators_json)
+          if (Array.isArray(parsed)) creators = parsed
+        } catch {
+          creators = undefined
+        }
+      }
+      const citationCount = typeof r.citation_count === 'number' && Number.isFinite(r.citation_count)
+        ? r.citation_count
+        : undefined
+      map.set(p, {
+        ...(citationCount !== undefined ? { citationCount } : {}),
+        ...(textOf(r.added_at) !== '' ? { addedAt: textOf(r.added_at) } : {}),
+        ...(textOf(r.updated_at) !== '' ? { updatedAt: textOf(r.updated_at) } : {}),
+        ...(textOf(r.volume) !== '' ? { volume: textOf(r.volume) } : {}),
+        ...(textOf(r.issue) !== '' ? { issue: textOf(r.issue) } : {}),
+        ...(textOf(r.pages) !== '' ? { pages: textOf(r.pages) } : {}),
+        ...(textOf(r.publisher) !== '' ? { publisher: textOf(r.publisher) } : {}),
+        ...(textOf(r.place) !== '' ? { place: textOf(r.place) } : {}),
+        ...(textOf(r.series) !== '' ? { series: textOf(r.series) } : {}),
+        ...(textOf(r.language) !== '' ? { language: textOf(r.language) } : {}),
+        ...(textOf(r.isbn) !== '' ? { isbn: textOf(r.isbn) } : {}),
+        ...(textOf(r.issn) !== '' ? { issn: textOf(r.issn) } : {}),
+        ...(textOf(r.pmid) !== '' ? { pmid: textOf(r.pmid) } : {}),
+        ...(textOf(r.pdf_url) !== '' ? { pdfUrl: textOf(r.pdf_url) } : {}),
+        ...(textOf(r.html_url) !== '' ? { htmlUrl: textOf(r.html_url) } : {}),
+        ...(textOf(r.source_url) !== '' ? { sourceUrl: textOf(r.source_url) } : {}),
+        ...(textOf(r.bibtex_key) !== '' ? { bibtexKey: textOf(r.bibtex_key) } : {}),
+        ...(textOf(r.zotero_item_type) !== '' ? { zoteroItemType: textOf(r.zotero_item_type) } : {}),
+        ...(textOf(r.type) !== '' ? { paperType: textOf(r.type) } : {}),
+        ...(creators !== undefined ? { creators } : {}),
+      })
+    }
+  } catch {
+    // SQLite supplement is best-effort; CLI data remains authoritative.
+  } finally {
+    try { db?.close() } catch { /* ignore */ }
+  }
+  return map
+}
+
+async function probeDiskPaperAssets(
+  vault: string,
+  paperPath: string,
+  detail: Detail | undefined,
+): Promise<{
+  pdfPath: string | null
+  translatedPdfs: string[]
+  noteCount: number
+  notesPath: string | null
+}> {
+  if (vault.trim() === '') {
+    return {
+      pdfPath: detail?.pdfAsset ?? null,
+      translatedPdfs: [],
+      noteCount: detail?.notesAsset ? 1 : 0,
+      notesPath: detail?.notesAsset ?? null,
+    }
+  }
+  const pdfVariants = await listVaultPdfVariants(vault, paperPath)
+  const pdfPath = pdfVariants.status === 200
+    ? (pdfVariants.mainPdf ?? detail?.pdfAsset ?? null)
+    : (detail?.pdfAsset ?? null)
+  const translatedPdfs = pdfVariants.status === 200
+    ? pdfVariants.variants.map((v) => v.path)
+    : []
+
+  let noteCount = 0
+  let notesPath: string | null = detail?.notesAsset ?? null
+  const dirLexical = path.join(vault, ...paperPath.split('/'))
+  try {
+    const stat = await lstat(dirLexical)
+    if (stat.isDirectory()) {
+      const entries = await readdir(dirLexical, { withFileTypes: true })
+      const mdNames = entries
+        .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.md') && e.name !== 'PAPER.md')
+        .map((e) => e.name)
+        .sort((a, b) => (a === 'NOTES.md' ? -1 : b === 'NOTES.md' ? 1 : a.localeCompare(b)))
+      noteCount = mdNames.length
+      if (mdNames[0] !== undefined) {
+        notesPath = `${paperPath}/${mdNames[0]}`
+      }
+    }
+  } catch {
+    // Directory missing or inaccessible.
+  }
+
+  return { pdfPath, translatedPdfs, noteCount, notesPath }
+}
+
 /**
- * List the catalog with the fields the panels show. `paper list` is paged and
- * carries no authors or date, so each row is completed by `paper get`; those
- * results are cached by revision and refetched only for rows that changed.
+ * List the catalog with the 8 minimal fields (`id, path, title, authors, year, tags, state, revision`).
+ * Kept 100% shape-compatible with existing tests and minimal consumers.
  */
 export async function queryPapers(call: CliCall, options: PaperListOptions = {}): Promise<PaperList> {
   const args = ['paper', 'list', '--limit', String(CLI_PAGE_LIMIT)]
@@ -177,18 +392,129 @@ export async function queryPapers(call: CliCall, options: PaperListOptions = {})
     if (brief !== undefined) briefs.push(brief)
   }
   const selected = briefs.slice(0, limit)
-  const [found, colors] = await Promise.all([
+  const [found, tagData] = await Promise.all([
     mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => detailOf(call, brief)),
-    tagColors(call),
+    fetchVaultTags(call),
   ])
   return {
     ok: true,
-    rows: selected.map((brief, index) => rowOf(brief, found[index], colors)),
+    rows: selected.map((brief, index) => rowOf(brief, found[index], tagData.colors)),
     truncated: listed.more || briefs.length > selected.length,
   }
 }
 
-/** List the catalog of the configured vault. */
+/**
+ * Enriched catalog listing combining `paper list`, cached `paper get`, `paper tag list`,
+ * optional read-only `.agentero/catalog.sqlite` supplements, and on-disk PDF/note probes.
+ */
+export async function queryEnrichedPapers(
+  call: CliCall,
+  vault = '',
+  options: PaperListOptions = {},
+): Promise<EnrichedPaperList> {
+  const args = ['paper', 'list', '--limit', String(CLI_PAGE_LIMIT)]
+  const query = options.query?.trim() ?? ''
+  if (query !== '') args.push('--query', query)
+  const limit = options.limit ?? Number.POSITIVE_INFINITY
+  const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit)
+  if (!listed.ok) return listed
+  const briefs: Brief[] = []
+  for (const value of listed.items) {
+    const brief = briefOf(value)
+    if (brief !== undefined) briefs.push(brief)
+  }
+  const selected = briefs.slice(0, limit)
+  const [found, tagData] = await Promise.all([
+    mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => detailOf(call, brief)),
+    fetchVaultTags(call),
+  ])
+  const supplements = readCatalogSupplements(vault)
+  const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief, ) => {
+    const idx = selected.indexOf(brief)
+    return probeDiskPaperAssets(vault, brief.path, found[idx])
+  })
+
+  const seenTags = new Map<string, VaultTagInfo>()
+  for (const tag of tagData.list) {
+    seenTags.set(tag.name.toLowerCase(), tag)
+  }
+
+  const rows: EnrichedPaperRow[] = []
+  const exportRecords: ExportablePaperRecord[] = []
+
+  selected.forEach((brief, index) => {
+    const base = rowOf(brief, found[index], tagData.colors)
+    const detail = found[index]
+    const supp = supplements.get(brief.path)
+    const assets = diskAssets[index]!
+    for (const tag of base.tags) {
+      if (!seenTags.has(tag.name.toLowerCase())) {
+        seenTags.set(tag.name.toLowerCase(), { name: tag.name, ...(tag.color ? { color: tag.color } : {}) })
+      }
+    }
+    const enriched: EnrichedPaperRow = {
+      ...base,
+      folder: paperFolderOf(brief.path),
+      venue: detail?.venue ?? '',
+      date: detail?.date ?? '',
+      doi: detail?.doi ?? '',
+      arxivId: detail?.arxivId ?? '',
+      status: detail?.status ?? '',
+      abstract: detail?.abstract ?? '',
+      ...(supp?.addedAt !== undefined ? { addedAt: supp.addedAt } : {}),
+      ...(supp?.updatedAt !== undefined ? { updatedAt: supp.updatedAt } : {}),
+      ...(supp?.citationCount !== undefined ? { citationCount: supp.citationCount } : {}),
+      hasPdf: assets.pdfPath !== null,
+      pdfPath: assets.pdfPath,
+      translatedPdfs: assets.translatedPdfs,
+      noteCount: assets.noteCount,
+      notesPath: assets.notesPath,
+    }
+    rows.push(enriched)
+    exportRecords.push({
+      id: enriched.id,
+      path: enriched.path,
+      title: enriched.title,
+      authors: enriched.authors,
+      year: enriched.year,
+      date: enriched.date,
+      publication: enriched.venue,
+      venue: enriched.venue,
+      doi: enriched.doi,
+      arxivId: enriched.arxivId,
+      abstract: enriched.abstract,
+      tags: enriched.tags,
+      ...(supp?.creators !== undefined ? { creators: supp.creators } : {}),
+      ...(supp?.volume !== undefined ? { volume: supp.volume } : {}),
+      ...(supp?.issue !== undefined ? { issue: supp.issue } : {}),
+      ...(supp?.pages !== undefined ? { pages: supp.pages } : {}),
+      ...(supp?.publisher !== undefined ? { publisher: supp.publisher } : {}),
+      ...(supp?.place !== undefined ? { place: supp.place } : {}),
+      ...(supp?.series !== undefined ? { series: supp.series } : {}),
+      ...(supp?.language !== undefined ? { language: supp.language } : {}),
+      ...(supp?.isbn !== undefined ? { isbn: supp.isbn } : {}),
+      ...(supp?.issn !== undefined ? { issn: supp.issn } : {}),
+      ...(supp?.pmid !== undefined ? { pmid: supp.pmid } : {}),
+      ...(supp?.pdfUrl !== undefined ? { pdfUrl: supp.pdfUrl } : {}),
+      ...(supp?.htmlUrl !== undefined ? { htmlUrl: supp.htmlUrl } : {}),
+      ...(supp?.sourceUrl !== undefined ? { sourceUrl: supp.sourceUrl } : {}),
+      ...(supp?.bibtexKey !== undefined ? { bibtexKey: supp.bibtexKey } : {}),
+      ...(supp?.zoteroItemType !== undefined ? { zoteroItemType: supp.zoteroItemType } : {}),
+      ...(supp?.paperType !== undefined ? { paperType: supp.paperType } : {}),
+    })
+  })
+
+  return {
+    ok: true,
+    rows,
+    exportRecords,
+    folders: collectPaperFolders(rows.map((r) => r.path)),
+    allTags: [...seenTags.values()],
+    truncated: listed.more || briefs.length > selected.length,
+  }
+}
+
+/** List the minimal catalog rows of the configured vault. */
 export async function listPapers(
   settings: CatalogSettings,
   children: Set<ChildProcess>,
@@ -197,6 +523,20 @@ export async function listPapers(
   const bin = await resolveCliBin(settings.agenteroBin)
   return queryPapers(
     (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', ...args], CALL_TIMEOUT_MS, children, label),
+    options,
+  )
+}
+
+/** List the enriched catalog rows, folder tree, and tag vocabulary of the configured vault. */
+export async function listEnrichedPapers(
+  settings: CatalogSettings,
+  children: Set<ChildProcess>,
+  options: PaperListOptions = {},
+): Promise<EnrichedPaperList> {
+  const bin = await resolveCliBin(settings.agenteroBin)
+  return queryEnrichedPapers(
+    (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', ...args], CALL_TIMEOUT_MS, children, label),
+    settings.vault,
     options,
   )
 }

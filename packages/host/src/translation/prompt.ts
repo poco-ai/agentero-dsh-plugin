@@ -182,6 +182,8 @@ export type TranslatePromptInput = {
 	targetLangName: string;
 	/** Display name. Omitted on the Agent path, which always auto-detects. */
 	sourceLangName?: string;
+	/** Optional terminology constraint block appended to system prompt. */
+	glossary?: string;
 	page?: number;
 	surface?: string;
 	/**
@@ -259,6 +261,9 @@ export function buildTranslateMessages(
 		parts.push(
 			preferenceBlock(fillTranslateTextPlaceholder(render(customUser), "")),
 		);
+	}
+	if (opts.glossary) {
+		parts.push(opts.glossary);
 	}
 	parts.push(FINAL_RULE);
 	return {
