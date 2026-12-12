@@ -20,6 +20,7 @@ import {
   ScrollPluginPackage,
   ScrollStrategy,
   useScroll,
+  useScrollCapability,
 } from '@embedpdf/plugin-scroll/react'
 import {
   SelectionLayer,
@@ -412,25 +413,38 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
   const jump = props.jump
   const scrollProvides = scroll.provides
   const positionKey = 'agentero:reading:' + docId
-  const restored = useRef('')
+  const { provides: scrollCapability } = useScrollCapability()
+  const [readyDoc, setReadyDoc] = useState('')
+  const [restored, setRestored] = useState('')
+  useEffect(() => scrollCapability?.onLayoutReady(event => {
+    if (event.documentId === docId) setReadyDoc(event.documentId)
+  }), [scrollCapability, docId])
   useEffect(() => {
-    if (!total || !scrollProvides || !zoomProvides || restored.current === positionKey) return
-    restored.current = positionKey
-    if (jump || !source) return
-    try {
-      const saved = JSON.parse(localStorage.getItem(positionKey) ?? 'null')
-      if (!Number.isInteger(saved?.page) || saved.page < 1 || saved.page > total) return
-      if (saved.zoom >= 0.25 && saved.zoom <= 5) zoomProvides.requestZoom(saved.zoom)
-      scrollProvides.scrollToPage({ pageNumber: saved.page })
-    } catch { /* Storage may be disabled. */ }
-  }, [positionKey, total, scrollProvides, zoomProvides, source, jump])
+    if (readyDoc !== docId || !total || !scrollProvides || !zoomProvides || restored === positionKey || !source) return
+    let saved: { page: number, zoom: number } | null = null
+    try { saved = JSON.parse(localStorage.getItem(positionKey) ?? 'null') } catch { /* optional */ }
+    if (jump || !saved || !Number.isInteger(saved.page) || saved.page < 1 || saved.page > total) {
+      setRestored(positionKey)
+      return
+    }
+    // EmbedPDF resets the viewport on layout ready. Apply the stored page
+    // after the zoom layout commits, before enabling persistence.
+    if (saved.zoom >= 0.25 && saved.zoom <= 5 && saved.zoom !== zoomLevel) zoomProvides.requestZoom(saved.zoom)
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        scrollProvides.scrollToPage({ pageNumber: saved.page, behavior: 'instant' })
+        setRestored(positionKey)
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [positionKey, readyDoc, docId, total, scrollProvides, zoomProvides, zoomLevel, source, jump, restored])
   useEffect(() => {
-    if (!source || !page || !total || restored.current !== positionKey) return
+    if (!source || !page || !total || restored !== positionKey) return
     const timer = setTimeout(() => {
       try { localStorage.setItem(positionKey, JSON.stringify({ page, zoom: zoomLevel })) } catch { /* optional */ }
     }, 400)
     return () => clearTimeout(timer)
-  }, [positionKey, page, total, zoomLevel, source, scrollProvides, zoomProvides])
+  }, [positionKey, page, total, zoomLevel, source, restored])
   useEffect(() => {
     if (jump === undefined) return
     if (jump.recordBack) {
