@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { joinNoteFrontmatter, splitNoteFrontmatter } from '../src/client/frontmatter.ts'
+import {
+  frontmatterInterior,
+  joinNoteFrontmatter,
+  parseFrontmatterProperties,
+  splitNoteFrontmatter,
+} from '../src/client/frontmatter.ts'
 
 const note = `---
 aliases:
@@ -32,4 +37,52 @@ test('a note without a header is left unchanged', () => {
   const split = splitNoteFrontmatter(plain)
   assert.deepEqual(split, { raw: '', body: plain })
   assert.equal(joinNoteFrontmatter(split.raw, plain), plain)
+})
+
+test('indented --- or ... inside block scalar does not close frontmatter early (4ea1a6351)', () => {
+  const doc = [
+    '---',
+    'title: "Catalysis Notes"',
+    'abstract: |',
+    '  First paragraph of abstract.',
+    '  ---',
+    '  ...',
+    '  Second paragraph after indented markers.',
+    'tags: [chemistry, mhchem]',
+    '---',
+    '# Body Heading',
+    '',
+  ].join('\n')
+
+  const split = splitNoteFrontmatter(doc)
+  assert.equal(split.body, '# Body Heading\n')
+  assert.equal(split.raw.includes('Second paragraph after indented markers.'), true)
+  const interior = frontmatterInterior(split.raw)
+  assert.equal(interior.includes('  ---'), true)
+  assert.equal(interior.includes('tags: [chemistry, mhchem]'), true)
+})
+
+test('column-0 ... closes frontmatter and properties parse cleanly', () => {
+  const doc = [
+    '---',
+    'title: Transformer Paper',
+    'read: true',
+    'date: 2026-12-01',
+    'tags: [nlp, attention]',
+    '...',
+    'Body paragraph.',
+  ].join('\n')
+
+  const split = splitNoteFrontmatter(doc)
+  assert.equal(split.body, 'Body paragraph.')
+  const parsed = parseFrontmatterProperties(frontmatterInterior(split.raw))
+  assert.equal(parsed.ok, true)
+  if (parsed.ok) {
+    assert.deepEqual(parsed.properties, [
+      { key: 'title', kind: 'scalar', value: 'Transformer Paper', items: [] },
+      { key: 'read', kind: 'checkbox', value: 'true', items: [] },
+      { key: 'date', kind: 'date', value: '2026-12-01', items: [] },
+      { key: 'tags', kind: 'list', value: '', items: ['nlp', 'attention'] },
+    ])
+  }
 })

@@ -28,15 +28,13 @@ import { IndentPlugin } from '@platejs/indent/react'
 import { LinkPlugin } from '@platejs/link/react'
 import { BulletedListRules, isOrderedList, OrderedListRules, TaskListRules } from '@platejs/list'
 import { ListPlugin } from '@platejs/list/react'
-import { MarkdownPlugin } from '@platejs/markdown'
 import { MathRules } from '@platejs/math'
 import { EquationPlugin, InlineEquationPlugin } from '@platejs/math/react'
 import { TableCellHeaderPlugin, TableCellPlugin, TablePlugin, TableRowPlugin } from '@platejs/table/react'
 import { common, createLowlight } from 'lowlight'
 import { KEYS, TrailingBlockPlugin, type AnyPluginConfig } from 'platejs'
 import { ParagraphPlugin } from 'platejs/react'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
+import { noteMarkdownPlugin } from './markdown-kit'
 import {
   BlockList,
   BlockquoteElement,
@@ -149,7 +147,10 @@ export const notePlugins = [
   TableRowPlugin.withComponent(TableRowElement),
   TableCellPlugin.withComponent(TableCellElement),
   TableCellHeaderPlugin.withComponent(TableCellHeaderElement),
-  InlineEquationPlugin.configure({ node: { component: InlineEquationElement } }),
+  InlineEquationPlugin.configure({
+    inputRules: [MathRules.markdown({ variant: '$' })],
+    node: { component: InlineEquationElement },
+  }),
   EquationPlugin.configure({
     inputRules: [MathRules.markdown({ on: 'break', variant: '$$' })],
     node: { component: EquationElement },
@@ -157,9 +158,5 @@ export const notePlugins = [
   LinkPlugin.configure({ node: { component: LinkElement } }),
   noteFindPlugin,
   TrailingBlockPlugin.configure({ options: { type: KEYS.p } }),
-  MarkdownPlugin.configure({
-    options: {
-      remarkPlugins: [remarkMath, remarkGfm],
-    },
-  }),
+  noteMarkdownPlugin,
 ] as AnyPluginConfig[]

@@ -1,18 +1,21 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { ListStyleType, toggleList } from '@platejs/list'
 import { insertTable } from '@platejs/table'
-import { MarkdownPlugin } from '@platejs/markdown'
 import {
   Bold,
   Code,
+  Eye,
+  FileCode2,
   Heading2,
   Italic,
   Link,
   List,
   ListOrdered,
+  MessageSquarePlus,
   Quote,
   Radical,
   Search,
+  Sigma,
   Strikethrough,
   Table,
 } from 'lucide-react'
@@ -21,30 +24,26 @@ import {
   Plate,
   PlateContent,
   useEditorRef,
+  useEditorSelector,
   usePlateEditor,
   type PlateEditor,
 } from 'platejs/react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { TooltipProvider } from './tooltip'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { editorClassName, editorContainerClassName, editorContentClassName, editorTextStyle } from './editor-surface'
-import { joinNoteFrontmatter, splitNoteFrontmatter } from './frontmatter'
+import {
+  frontmatterInterior,
+  joinNoteFrontmatter,
+  parseFrontmatterProperties,
+  splitNoteFrontmatter,
+} from './frontmatter'
+import { deserializeNoteMarkdown, serializeNoteMarkdown } from './markdown-kit'
+import { messageOf, shown } from './messages'
 import { noteFindPlugin, notePlugins } from './plate-kit'
+import { plateDocumentText, textStats, type NoteStats } from './stats'
 import { Toolbar, ToolbarButton } from './toolbar'
+import { TooltipProvider } from './tooltip'
 
 type NotesT = PropsLocale<'agentero.notes'>['t']
-
-function slateValue(editor: PlateEditor, markdown: string) {
-  const source = markdown.trim() === '' ? '\n' : markdown
-  try {
-    return editor.getApi(MarkdownPlugin).markdown.deserialize(source)
-  } catch {
-    return [{ children: [{ text: source }], type: KEYS.p }]
-  }
-}
-
-function markdownOf(editor: PlateEditor): string {
-  return editor.getApi(MarkdownPlugin).markdown.serialize()
-}
 
 function findMatches(editor: PlateEditor, search: string): TRange[] {
   const query = search.trim().toLowerCase()
@@ -52,10 +51,10 @@ function findMatches(editor: PlateEditor, search: string): TRange[] {
   const matches: TRange[] = []
   for (const [node, path] of editor.api.nodes({
     at: [],
-    match: (candidate) => ElementApi.isElement(candidate) && editor.api.isBlock(candidate),
+    match: candidate => ElementApi.isElement(candidate) && editor.api.isBlock(candidate),
   })) {
     const block = node as TElement
-    if (block.children.some((child) => ElementApi.isElement(child) && editor.api.isBlock(child))) continue
+    if (block.children.some(child => ElementApi.isElement(child) && editor.api.isBlock(child))) continue
     const texts = [...NodeApi.texts(block)]
     if (texts.length === 0) continue
     const bounds: { path: number[], start: number, end: number }[] = []
@@ -69,7 +68,7 @@ function findMatches(editor: PlateEditor, search: string): TRange[] {
     while (index !== -1) {
       const end = index + query.length
       const pointAt = (offset: number) => {
-        const segment = bounds.find((item) => offset <= item.end) ?? bounds[bounds.length - 1]
+        const segment = bounds.find(item => offset <= item.end) ?? bounds[bounds.length - 1]
         return { offset: offset - (segment?.start ?? 0), path: segment?.path ?? path }
       }
       matches.push({ anchor: pointAt(index), focus: pointAt(end) })
@@ -79,88 +78,231 @@ function findMatches(editor: PlateEditor, search: string): TRange[] {
   return matches
 }
 
+function formatChatContext(notePath: string | undefined, content: string, selection: boolean): string {
+  const trimmed = content.trim()
+  if (trimmed === '') return ''
+  const label = notePath !== undefined && notePath !== '' ? `\`${notePath}\`` : 'note'
+  return selection
+    ? `From ${label}:\n\n> ${trimmed.replace(/\n/g, '\n> ')}`
+    : `Note ${label}:\n\n\`\`\`markdown\n${trimmed}\n\`\`\``
+}
+
 export function PlateNote({
   markdown,
+  notePath,
   placeholder,
   trailing,
   aside,
   onMarkdown,
+  onSendToChat,
   t,
 }: {
   markdown: string
+  notePath?: string
   placeholder?: string
   trailing?: ReactNode
   aside?: ReactNode
   onMarkdown: (value: string) => void
+  onSendToChat?: (text: string) => Promise<void>
   t: NotesT
 }): ReactNode {
-  const frontmatter = splitNoteFrontmatter(markdown)
+  const initialSplit = useMemo(() => splitNoteFrontmatter(markdown), [markdown])
+  const [frontmatterRaw, setFrontmatterRaw] = useState(initialSplit.raw)
+  const frontmatterRef = useRef(initialSplit.raw)
+  frontmatterRef.current = frontmatterRaw
+
   const editor = usePlateEditor({
     plugins: notePlugins,
-    value: (next) => slateValue(next, frontmatter.body),
+    value: next => deserializeNoteMarkdown(next, initialSplit.body),
   }, [])
+
   const baseline = useRef<string | null>(null)
+  const latestRaw = useRef(markdown)
+  const richDirty = useRef(false)
+
+  const [mode, setMode] = useState<'rich' | 'source'>('rich')
+  const [sourceText, setSourceText] = useState(markdown)
+  const sourceInputRef = useRef<HTMLTextAreaElement>(null)
   const [findOpen, setFindOpen] = useState(false)
+  const [chatNotice, setChatNotice] = useState<{ kind: 'ok' | 'err', text: string } | undefined>(undefined)
 
   useEffect(() => {
-    baseline.current = markdownOf(editor)
+    baseline.current = serializeNoteMarkdown(editor)
   }, [editor])
+
+  useEffect(() => {
+    if (chatNotice === undefined) return
+    const timer = setTimeout(() => { setChatNotice(undefined) }, 2400)
+    return () => { clearTimeout(timer) }
+  }, [chatNotice])
+
+  const enterSource = useCallback(() => {
+    const full = richDirty.current
+      ? joinNoteFrontmatter(frontmatterRef.current, serializeNoteMarkdown(editor))
+      : latestRaw.current
+    latestRaw.current = full
+    setSourceText(full)
+    setFindOpen(false)
+    setMode('source')
+  }, [editor])
+
+  const exitSource = useCallback(() => {
+    const nextSplit = splitNoteFrontmatter(sourceText)
+    frontmatterRef.current = nextSplit.raw
+    setFrontmatterRaw(nextSplit.raw)
+    const nextValue = deserializeNoteMarkdown(editor, nextSplit.body)
+    editor.tf.setValue(nextValue)
+    baseline.current = serializeNoteMarkdown(editor, nextValue)
+    latestRaw.current = sourceText
+    richDirty.current = false
+    setMode('rich')
+  }, [editor, sourceText])
+
+  const handleToggleMode = useCallback(() => {
+    if (mode === 'rich') enterSource()
+    else exitSource()
+  }, [enterSource, exitSource, mode])
+
+  const handleSendToChat = useCallback(async () => {
+    if (onSendToChat === undefined) return
+    let selected = ''
+    if (mode === 'source') {
+      const input = sourceInputRef.current
+      if (input !== null && input.selectionStart !== input.selectionEnd) {
+        selected = sourceText.slice(input.selectionStart, input.selectionEnd).trim()
+      }
+    } else if (editor.selection !== null) {
+      selected = editor.api.string(editor.selection).trim()
+    }
+    const full = mode === 'source'
+      ? sourceText
+      : (richDirty.current ? joinNoteFrontmatter(frontmatterRef.current, serializeNoteMarkdown(editor)) : latestRaw.current)
+    const payload = selected !== ''
+      ? formatChatContext(notePath, selected, true)
+      : formatChatContext(notePath, full, false)
+    if (payload === '') return
+    try {
+      await onSendToChat(payload)
+      setChatNotice({ kind: 'ok', text: t('sentToChat') })
+    } catch (error) {
+      setChatNotice({ kind: 'err', text: shown(messageOf(error), t('sendFailed'), t) })
+    }
+  }, [editor, mode, notePath, onSendToChat, sourceText, t])
 
   return (
     <Plate
       editor={editor}
       onChange={() => {
-        if (baseline.current === null) return
-        const next = markdownOf(editor)
+        if (mode !== 'rich' || baseline.current === null) return
+        const next = serializeNoteMarkdown(editor)
         if (next === baseline.current) return
         baseline.current = next
-        onMarkdown(joinNoteFrontmatter(frontmatter.raw, next))
+        richDirty.current = true
+        const joined = joinNoteFrontmatter(frontmatterRef.current, next)
+        latestRaw.current = joined
+        onMarkdown(joined)
       }}
     >
       <NoteSurface
+        mode={mode}
+        sourceText={sourceText}
+        sourceInputRef={sourceInputRef}
+        frontmatterRaw={frontmatterRaw}
         findOpen={findOpen}
         placeholder={placeholder}
         trailing={trailing}
         aside={aside}
+        chatNotice={chatNotice}
         t={t}
         onFind={setFindOpen}
+        onToggleMode={handleToggleMode}
+        onEnterSource={enterSource}
+        onSourceChange={(value) => {
+          setSourceText(value)
+          latestRaw.current = value
+          onMarkdown(value)
+        }}
+        onSendToChat={onSendToChat === undefined ? undefined : () => { void handleSendToChat() }}
       />
     </Plate>
   )
 }
 
 function NoteSurface({
+  mode,
+  sourceText,
+  sourceInputRef,
+  frontmatterRaw,
   findOpen,
   placeholder,
   trailing,
   aside,
+  chatNotice,
   t,
   onFind,
+  onToggleMode,
+  onEnterSource,
+  onSourceChange,
+  onSendToChat,
 }: {
+  mode: 'rich' | 'source'
+  sourceText: string
+  sourceInputRef: React.RefObject<HTMLTextAreaElement>
+  frontmatterRaw: string
   findOpen: boolean
   placeholder?: string
   trailing?: ReactNode
   aside?: ReactNode
+  chatNotice?: { kind: 'ok' | 'err', text: string }
   t: NotesT
   onFind: (open: boolean) => void
+  onToggleMode: () => void
+  onEnterSource: () => void
+  onSourceChange: (next: string) => void
+  onSendToChat?: () => void
 }): ReactNode {
   return (
     <div className="@container/editor relative flex min-h-0 flex-1 flex-col" style={editorTextStyle}>
-      <NoteFormatBar trailing={trailing} t={t} onFind={() => { onFind(true) }} />
+      <NoteFormatBar
+        mode={mode}
+        trailing={trailing}
+        t={t}
+        onFind={() => { onFind(true) }}
+        onToggleMode={onToggleMode}
+        onSendToChat={onSendToChat}
+      />
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {findOpen ? <FindBar t={t} onClose={() => { onFind(false) }} /> : null}
-          <PlateContent
-            className={`${editorContainerClassName} ${editorClassName} ${editorContentClassName} min-h-0 flex-1 h-auto!`}
-            placeholder={placeholder}
-            onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-                event.preventDefault()
-                onFind(true)
-              }
-              if (event.key === 'Escape') onFind(false)
-            }}
-          />
+          {mode === 'rich' && findOpen ? <FindBar t={t} onClose={() => { onFind(false) }} /> : null}
+          {mode === 'rich' ? (
+            <>
+              {frontmatterRaw !== '' ? (
+                <FrontmatterBanner raw={frontmatterRaw} t={t} onEditInSource={onEnterSource} />
+              ) : null}
+              <PlateContent
+                className={`${editorContainerClassName} ${editorClassName} ${editorContentClassName} min-h-0 flex-1 h-auto!`}
+                placeholder={placeholder}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+                    event.preventDefault()
+                    onFind(true)
+                  }
+                  if (event.key === 'Escape') onFind(false)
+                }}
+              />
+            </>
+          ) : (
+            <textarea
+              ref={sourceInputRef}
+              aria-label={t('sourceLabel')}
+              value={sourceText}
+              placeholder={placeholder}
+              spellCheck={false}
+              onChange={(event) => { onSourceChange(event.target.value) }}
+              className="min-h-0 w-full flex-1 resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-12 font-mono text-foreground text-sm leading-relaxed outline-none"
+            />
+          )}
+          <NoteStatusFooter mode={mode} sourceText={sourceText} chatNotice={chatNotice} t={t} />
         </div>
         {aside}
       </div>
@@ -168,25 +310,136 @@ function NoteSurface({
   )
 }
 
+function FrontmatterBanner({
+  raw,
+  t,
+  onEditInSource,
+}: {
+  raw: string
+  t: NotesT
+  onEditInSource: () => void
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  const interior = useMemo(() => frontmatterInterior(raw), [raw])
+  const parsed = useMemo(() => parseFrontmatterProperties(interior), [interior])
+  if (interior.trim() === '') return null
+  const count = parsed.ok ? parsed.properties.length : interior.split('\n').filter(line => /^[^:\s#][^:]*:/.test(line)).length
+
+  return (
+    <div className="shrink-0 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground"
+          onClick={() => { setExpanded(open => !open) }}
+        >
+          <span>{t('properties')}</span>
+          {count > 0 ? <span className="rounded bg-muted px-1.5 py-0.2 text-[11px] tabular-nums">{count}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="text-muted-foreground hover:text-foreground hover:underline"
+          onClick={onEditInSource}
+        >
+          {t('editInSource')}
+        </button>
+      </div>
+      {expanded ? (
+        parsed.ok && parsed.properties.length > 0 ? (
+          <div className="mt-1.5 flex flex-col gap-1">
+            {parsed.properties.map(prop => (
+              <div key={prop.key} className="flex items-baseline gap-2">
+                <span className="w-20 shrink-0 truncate font-mono text-[11px] text-muted-foreground">{prop.key}</span>
+                <span className="min-w-0 flex-1 truncate text-foreground">
+                  {prop.kind === 'list' ? prop.items.join(', ') : prop.value}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">{interior}</pre>
+        )
+      ) : null}
+    </div>
+  )
+}
+
+function NoteStatusFooter({
+  mode,
+  sourceText,
+  chatNotice,
+  t,
+}: {
+  mode: 'rich' | 'source'
+  sourceText: string
+  chatNotice?: { kind: 'ok' | 'err', text: string }
+  t: NotesT
+}): ReactNode {
+  const children = useEditorSelector(editor => editor.children, [])
+  const [stats, setStats] = useState<NoteStats>(() => textStats(
+    mode === 'source' ? splitNoteFrontmatter(sourceText).body : plateDocumentText(children),
+  ))
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const nextText = mode === 'source'
+        ? splitNoteFrontmatter(sourceText).body
+        : plateDocumentText(children)
+      const next = textStats(nextText)
+      setStats(prev => prev.words === next.words && prev.chars === next.chars ? prev : next)
+    }, 180)
+    return () => { clearTimeout(timer) }
+  }, [children, mode, sourceText])
+
+  return (
+    <div
+      role="status"
+      className="flex h-6 shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-background/90 px-3 text-muted-foreground text-xs tabular-nums"
+    >
+      <div className="min-w-0 truncate">
+        {chatNotice !== undefined ? (
+          <span className={chatNotice.kind === 'err' ? 'text-destructive' : 'text-foreground'}>{chatNotice.text}</span>
+        ) : mode === 'source' ? (
+          <span>{t('sourceLabel')}</span>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <span>{`${stats.words} ${t('words')}`}</span>
+        <span aria-hidden className="h-3 w-px bg-border" />
+        <span>{`${stats.chars} ${t('characters')}`}</span>
+      </div>
+    </div>
+  )
+}
+
 function NoteFormatBar({
+  mode,
   trailing,
   t,
   onFind,
+  onToggleMode,
+  onSendToChat,
 }: {
+  mode: 'rich' | 'source'
   trailing?: ReactNode
   t: NotesT
   onFind: () => void
+  onToggleMode: () => void
+  onSendToChat?: () => void
 }): ReactNode {
   const editor = useEditorRef()
   const run = (apply: () => void): void => {
     editor.tf.focus()
     apply()
   }
+  const rich = mode === 'rich'
 
   return (
     <div className="flex shrink-0 items-center border-b border-border bg-background">
       <TooltipProvider>
         <Toolbar className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 px-1 py-0.5">
+          {rich ? (
+            <>
               <FormatButton label={t('bold')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.bold) }) }}>
                 <Bold />
               </FormatButton>
@@ -219,19 +472,42 @@ function NoteFormatBar({
               <FormatButton label={t('table')} onClick={() => { run(() => { insertTable(editor, { rowCount: 3, colCount: 3 }) }) }}>
                 <Table />
               </FormatButton>
-              <FormatButton label={t('equation')} onClick={() => { run(() => {
-                editor.tf.insertNodes({
-                  type: KEYS.equation,
-                  texExpression: 'E = mc^2',
-                  children: [{ text: '' }],
+              <FormatButton label={t('inlineEquation')} onClick={() => {
+                run(() => {
+                  editor.tf.insertNodes({
+                    type: KEYS.inlineEquation,
+                    texExpression: 'x_i',
+                    children: [{ text: '' }],
+                  })
                 })
-              }) }}>
+              }}>
+                <Sigma />
+              </FormatButton>
+              <FormatButton label={t('equation')} onClick={() => {
+                run(() => {
+                  editor.tf.insertNodes({
+                    type: KEYS.equation,
+                    texExpression: 'E = mc^2',
+                    children: [{ text: '' }],
+                  })
+                })
+              }}>
                 <Radical />
               </FormatButton>
               <BarGap />
               <FormatButton label={t('find')} onClick={onFind}>
                 <Search />
               </FormatButton>
+            </>
+          ) : null}
+          <FormatButton label={rich ? t('sourceMode') : t('richMode')} active={!rich} onClick={onToggleMode}>
+            {rich ? <FileCode2 /> : <Eye />}
+          </FormatButton>
+          {onSendToChat !== undefined ? (
+            <FormatButton label={t('sendToChat')} onClick={onSendToChat}>
+              <MessageSquarePlus />
+            </FormatButton>
+          ) : null}
         </Toolbar>
       </TooltipProvider>
       {trailing === undefined ? null : <div className="shrink-0 pe-1">{trailing}</div>}
@@ -245,15 +521,24 @@ function BarGap(): ReactNode {
 
 function FormatButton({
   label,
+  active = false,
   onClick,
   children,
 }: {
   label: string
+  active?: boolean
   onClick: () => void
   children: ReactNode
 }): ReactNode {
   return (
-    <ToolbarButton tooltip={label} aria-label={label} onMouseDown={(event) => { event.preventDefault() }} onClick={onClick}>
+    <ToolbarButton
+      tooltip={label}
+      aria-label={label}
+      aria-pressed={active || undefined}
+      className={active ? 'bg-accent text-accent-foreground' : undefined}
+      onMouseDown={(event) => { event.preventDefault() }}
+      onClick={onClick}
+    >
       {children}
     </ToolbarButton>
   )

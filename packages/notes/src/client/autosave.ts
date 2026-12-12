@@ -23,7 +23,7 @@ export function useAutosave(
     active.current = queue
     return () => {
       active.current = undefined
-      void queue.flush()
+      void queue.dispose()
     }
   }, [queue])
 
