@@ -110,3 +110,17 @@ test('independent vault note and paper note drafts flush and discard in isolatio
   await paperMain.dispose()
   await paperExtra.dispose()
 })
+
+test('a conflict cannot be retried on tab hide, a later edit or unmount', async () => {
+  let attempts = 0
+  const queue = createAutosaveQueue('notes/changed.md', async () => {
+    attempts++
+    throw Object.assign(new Error('changed'), { status: 409 })
+  }, () => {})
+  queue.schedule('mine')
+  await queue.flush()
+  queue.schedule('another edit')
+  await flushAutosaves()
+  await queue.dispose()
+  assert.equal(attempts, 1)
+})

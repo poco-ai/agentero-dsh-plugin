@@ -10,6 +10,7 @@ export interface NotesListing {
 }
 
 export interface NoteFile {
+  draft?: string
   path: string
   text: string
 }

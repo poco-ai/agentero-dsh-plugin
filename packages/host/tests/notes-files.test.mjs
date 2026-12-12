@@ -99,3 +99,19 @@ test('vault notes tree supports mkdir, exclusive create, rename and delete insid
     await rm(vault, { recursive: true, force: true })
   }
 })
+
+test('two simultaneous revisions cannot silently replace one another or replay across vaults', async () => {
+  const { saveAtRevision, noteRevision } = await import('../lib/notes-files.js')
+  const fs = await import('node:fs/promises')
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'revision-'))
+  try {
+    await fs.mkdir(path.join(root, 'notes'))
+    const file = 'notes/sample.md'
+    await fs.writeFile(path.join(root, file), 'initial')
+    const revision = noteRevision(root, 'initial')
+    assert.equal((await saveAtRevision(root, file, 'wrong', noteRevision('other', 'initial'))).status, 409)
+    const results = await Promise.all(['first', 'second'].map(text => saveAtRevision(root, file, text, revision)))
+    assert.deepEqual(results.map(r => r.status), [200, 409])
+    assert.equal(await fs.readFile(path.join(root, file), 'utf8'), 'first')
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
+})

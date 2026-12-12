@@ -89,10 +89,11 @@ export function PaperNotes({
   const canonicalPath = `${paperDir}/NOTES.md`
 
   const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(() => getWorkspaceCwd?.())
+  const memoryKey = JSON.stringify([workspaceCwd, paperDir])
   const [entries, setEntries] = useState<PaperNoteItem[]>(() => [defaultNoteEntry(paperDir, t('mainNote'))])
   const [activePath, setActivePath] = useState<string>(() =>
     takeNoteRequest(path => paperDirOfNote(path) === paperDir)
-    ?? rememberedPaperNote(paperDir)
+    ?? rememberedPaperNote(memoryKey)
     ?? canonicalPath)
   const [menuOpen, setMenuOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -102,6 +103,7 @@ export function PaperNotes({
 
   const [text, setText] = useState('')
   const [failure, setFailure] = useState('')
+  const [recovery, setRecovery] = useState<string>()
   const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
@@ -132,7 +134,7 @@ export function PaperNotes({
   useEffect(() => {
     let cancelled = false
     const initial = takeNoteRequest(path => paperDirOfNote(path) === paperDir)
-      ?? rememberedPaperNote(paperDir)
+      ?? rememberedPaperNote(memoryKey)
       ?? canonicalPath
     setEntries([defaultNoteEntry(paperDir, t('mainNote'))])
     setActivePath(initial)
@@ -149,8 +151,8 @@ export function PaperNotes({
   }, [canonicalPath, listPaperNotes, paperDir, t, workspaceCwd])
 
   useEffect(() => {
-    rememberPaperNote(paperDir, activePath)
-  }, [activePath, paperDir])
+    rememberPaperNote(memoryKey, activePath)
+  }, [activePath, memoryKey])
 
   const switchNote = useCallback((nextPath: string) => {
     setMenuOpen(false)
@@ -172,6 +174,7 @@ export function PaperNotes({
 
   useEffect(() => {
     let cancelled = false
+    setRecovery(undefined)
     setLoaded(false)
     setText('')
     setFailure('')
@@ -179,6 +182,7 @@ export function PaperNotes({
       .then(() => readNote(activePath))
       .then((file) => {
         if (cancelled) return
+        setRecovery(file.draft)
         setText(file.text)
         setLoaded(true)
       })
@@ -410,6 +414,13 @@ export function PaperNotes({
           </button>
         </div>
       </div>
+      {recovery !== undefined && <button className="text-xs underline" onClick={() => {
+        const link = document.createElement('a')
+        link.download = 'draft.md'
+        link.href = URL.createObjectURL(new Blob([recovery], { type: 'text/markdown' }))
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      }}>{t('downloadDraft')}</button>}
       {failure === '' ? null : <p className="px-3 pt-1.5 text-destructive text-xs">{failure}</p>}
       {loaded ? (
         <PlateNote
