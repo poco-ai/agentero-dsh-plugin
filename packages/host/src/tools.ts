@@ -4,7 +4,7 @@ import { discoverArxiv, exportPapers, importId, type CatalogSettings } from './c
 import { resolveCliBin } from './cli-install.js'
 import { runCliJson } from './cli-run.js'
 import { readMarks } from './marks-store.js'
-import { listPaperNotes, listVaultNotes, readVaultFile, writeVaultNote } from './notes-files.js'
+import { listPaperNotes, listVaultNotes, readVaultFile, saveAtRevision, noteRevision } from './notes-files.js'
 import { listEnrichedPapers } from './paper-list.js'
 
 /** How many catalog rows a tool result may carry. */
@@ -212,14 +212,15 @@ export function registerTools(
       const style = stringArg(args, 'style') || undefined
       const papers = stringsArg(args, 'papers')
       const folder = stringArg(args, 'folder') || undefined
+      if (Object.hasOwn(Object(args), 'folder') && !folder) throw new Error('Empty export folder')
       const flat = boolArg(args, 'flat', false)
       const tags = stringsArg(args, 'tags')
       const res = await exportPapers(active, {
         format,
         ...(style !== undefined ? { style } : {}),
-        ...(papers.length > 0 ? { papers } : {}),
+        ...(Object.hasOwn(Object(args), 'papers') ? { papers } : {}),
         ...(folder !== undefined ? { folder, flat } : {}),
-        ...(tags.length > 0 ? { tags } : {}),
+        ...(Object.hasOwn(Object(args), 'tags') ? { tags } : {}),
       }, children)
       if (res.status !== 200) throw new Error(res.error)
       return res.payload
@@ -269,6 +270,7 @@ export function registerTools(
       const truncated = file.text.length > TEXT_CAP
       return {
         path: file.path,
+        revision: noteRevision(active.vault, file.text),
         text: truncated ? file.text.slice(0, TEXT_CAP) : file.text,
         truncated,
       }
@@ -284,6 +286,7 @@ export function registerTools(
       required: ['path', 'text'],
       properties: {
         path: { type: 'string', description: 'Vault-relative .md path under notes/ or papers/<existingPaper>/.' },
+        revision: { type: 'string', description: 'For updates supply the revision returned by agentero_read_note. Omit for new notes.' },
         text: { type: 'string', description: 'Full UTF-8 Markdown content to write.' },
       },
     },
@@ -293,7 +296,7 @@ export function registerTools(
       const notePath = stringArg(args, 'path')
       const text = rawStringArg(args, 'text')
       if (notePath === '' || text === undefined) throw new Error('path and text are required')
-      const written = await writeVaultNote(active.vault, notePath, text)
+      const written = await saveAtRevision(active.vault, notePath, text, stringArg(args, 'revision') || 'missing')
       if (written.status !== 200) throw new Error(written.error)
       return { path: written.path }
     },
@@ -396,6 +399,7 @@ export function registerTools(
           enum: ['all', 'any'],
           description: 'Combine search terms with all (default) or any.',
         },
+        cursor: { type: 'string' },
         limit: { type: 'number', description: 'Maximum hits to return (default 20, max 50).' },
       },
     },
@@ -416,6 +420,7 @@ export function registerTools(
       if (['metadata', 'body', 'note', 'file', 'table'].includes(kind)) cliArgs.push('--kind', kind)
       if (tag !== '') cliArgs.push('--tag', tag)
       if (match === 'all' || match === 'any') cliArgs.push('--match', match)
+      if (stringArg(args, 'cursor')) cliArgs.push('--cursor', stringArg(args, 'cursor'))
       cliArgs.push('--', query)
 
       const bin = await resolveCliBin(active.agenteroBin)
@@ -443,7 +448,8 @@ export function registerTools(
         section: { type: 'string', description: 'Optional section name or ID.' },
         region: { type: 'string', description: 'Optional layout region ID.' },
         quote: { type: 'string', description: 'Optional exact text to locate.' },
-        maxChars: { type: 'number', description: 'Maximum characters to return (default 6000, max 24000).' },
+        cursor: { type: 'string' },
+        maxChars: { type: 'number', description: 'Maximum characters to return (default 6000, max 20000).' },
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
@@ -457,7 +463,7 @@ export function registerTools(
       const region = stringArg(args, 'region')
       const quote = stringArg(args, 'quote')
       const rawMax = numberArg(args, 'maxChars')
-      const maxChars = rawMax !== undefined ? Math.max(200, Math.min(24_000, Math.trunc(rawMax))) : 6000
+      const maxChars = rawMax !== undefined ? Math.max(200, Math.min(20_000, Math.trunc(rawMax))) : 6000
 
       const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'read', '--max-chars', String(maxChars)]
       if (page !== '') cliArgs.push('--page', page)
@@ -465,6 +471,7 @@ export function registerTools(
       if (section !== '') cliArgs.push('--section', section)
       if (region !== '') cliArgs.push('--region', region)
       if (quote !== '') cliArgs.push('--quote', quote)
+      if (stringArg(args, 'cursor')) cliArgs.push('--cursor', stringArg(args, 'cursor'))
       cliArgs.push('--', source)
 
       const bin = await resolveCliBin(active.agenteroBin)
@@ -484,6 +491,7 @@ export function registerTools(
       properties: {
         ref: { type: 'string', description: 'Paper ID or vault-relative paper folder path (e.g. papers/1706.03762).' },
         page: { type: 'number', description: 'Optional 1-based page filter.' },
+        cursor: { type: 'string' },
         kind: { type: 'string', description: 'Optional kind filter (highlight, region, visual, ask, translate).' },
       },
     },
@@ -512,10 +520,13 @@ export function registerTools(
       // Fallback to `agentero annotation list` if `ref` is a catalog paper ID not matching a literal path
       const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'annotation', 'list', ref]
       if (pageFilter !== undefined && pageFilter >= 1) cliArgs.push('--page', String(Math.trunc(pageFilter)))
+      if (stringArg(args, 'cursor')) cliArgs.push('--cursor', stringArg(args, 'cursor'))
       const bin = await resolveCliBin(active.agenteroBin)
       const cliRes = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero annotation list')
-      if (!cliRes.ok) throw new Error(marksRes.error)
-      return cliRes.data
+      if (!cliRes.ok) throw new Error(cliRes.failure.message)
+      const page = cliRes.data as {items: {kind:string}[], next_cursor?:string}
+      const annotations = page.items.filter(m => !kindFilter || m.kind === (kindFilter === 'region' ? 'visual' : kindFilter))
+      return { paperPath: ref, annotations, count: annotations.length, next_cursor: page.next_cursor }
     },
   }))
 

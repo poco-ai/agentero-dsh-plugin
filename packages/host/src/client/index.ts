@@ -44,6 +44,8 @@ export interface AgenteroClient {
    * @param opener - Called by {@link AgenteroClient.open}.
    * @returns Disposer that removes this opener when it is still current.
    */
+  registerThumbnail(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void
+  thumbnail(bytes: ArrayBuffer): Promise<Blob | undefined>
   registerOpener(kind: AgenteroOpenerKind, opener: AgenteroOpener): () => void
   /**
    * Open a document when an opener is registered.
@@ -182,7 +184,7 @@ export function apply(ctx: Context): void {
   ): Promise<VaultInfo> => {
     const cwd = target.cwd.trim()
     const sessionId = target.sessionId.trim()
-    const key = cwd !== '' ? `cwd:${cwd}` : sessionId !== '' ? `sid:${sessionId}` : ''
+    const key = JSON.stringify([sessionId, cwd])
     if (forceRefresh) {
       vaultByWorkspace.delete(key)
     }
@@ -242,7 +244,7 @@ export function apply(ctx: Context): void {
       headers.set('x-agentero-session', encodeURIComponent(sid))
     }
     const target = { sessionId: sid, cwd }
-    const cacheKey = cwd !== '' ? `cwd:${cwd}` : sid !== '' ? `sid:${sid}` : ''
+    const cacheKey = JSON.stringify([sid, cwd])
     const vault = await fetchVaultForTarget(target)
     headers.set('x-agentero-vault', vault.scope)
     let response = await fetch(url, { ...init, headers })
@@ -251,7 +253,7 @@ export function apply(ctx: Context): void {
       const body = await response.clone().json().catch(() => undefined) as { error?: unknown } | undefined
       if (body?.error === 'vault changed') {
         vaultByWorkspace.delete(cacheKey)
-        if (cwd !== '' || sid !== '') {
+        if (['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase()) && (cwd !== '' || sid !== '')) {
           const refreshed = await fetchVaultForTarget(target, true).catch(() => undefined)
           if (refreshed !== undefined && refreshed.scope !== vault.scope) {
             const retryHeaders = new Headers(headers)
@@ -269,6 +271,7 @@ export function apply(ctx: Context): void {
     return response
   }
 
+  let renderThumbnail: ((bytes: ArrayBuffer) => Promise<Blob>) | undefined
   const openers = new Map<AgenteroOpenerKind, AgenteroOpener>()
   const agentero: AgenteroClient = {
     getVault,
@@ -277,6 +280,11 @@ export function apply(ctx: Context): void {
       return requestForSession(undefined, url, init)
     },
     requestForSession,
+    registerThumbnail(render) {
+      renderThumbnail = render
+      return () => { if (renderThumbnail === render) renderThumbnail = undefined }
+    },
+    async thumbnail(bytes) { return renderThumbnail?.(bytes) },
     registerOpener(kind, opener) {
       openers.set(kind, opener)
       return () => {

@@ -24,6 +24,7 @@ import {
 import { retryTranslation } from './translation/retry.js'
 
 export interface TranslationSettings {
+  readonly routingSessionId?: string
   readonly vault?: string
   readonly agenteroSettings?: string
   /**
@@ -55,6 +56,7 @@ interface CallControls {
 }
 
 interface CallConfig extends CallControls {
+  sessionId?: string
   provider: string
   model: string
 }
@@ -213,6 +215,7 @@ async function callHarnessChunk(
     let complete = false
     for await (const chunk of call.stream({
       ...call.config,
+      ...(settings.routingSessionId ? { sessionId: settings.routingSessionId } : {}),
       system: messages.system,
       messages: [{ role: 'user', content: [{ type: 'text', text: messages.user }] }],
       signal,
