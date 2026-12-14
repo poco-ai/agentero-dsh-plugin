@@ -1,25 +1,22 @@
 import {
   Check,
-  ClipboardCopy,
+  Ellipsis,
   FileText,
-  FileX2,
-  Folder,
   FolderOpen,
-  MoreHorizontal,
-  NotebookPen,
   Pencil,
-  Quote,
   Trash2,
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
-import { memo, useState, useRef, useEffect, type MouseEvent, type ReactNode } from 'react'
 import {
-  compactCount,
-  controlButtonClass,
-  readDotLabel,
-  VenueMetricBadges,
-  type CellCtx,
-} from './library-columns'
+  memo,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
 import { LibraryMenuContent, LibraryMenuItem } from './library-controls'
 import {
   LibraryPaperMenuItems,
@@ -27,10 +24,8 @@ import {
   startPaperDrag,
   type RowActions,
 } from './library-paper-row'
-import { PaperTagChip } from './paper-tag-chip'
 import {
-  directChildFolders,
-  formatLabel,
+  folderPreviewPapers,
   type LibraryFolder,
   type LibraryT,
   type PaperRow,
@@ -38,78 +33,308 @@ import {
 } from './papers'
 import { cn, controlReset } from './utils'
 
-type LibraryCardViewProps = {
-  t: LibraryT
-  papers: readonly PaperRow[]
-  folders: readonly LibraryFolder[]
-  currentFolder: string | null
-  showChildFolders: boolean
-  selected: ReadonlySet<string>
-  ctx: CellCtx
-  busy: boolean
-  copyFormats: readonly QuickCopyFormat[]
-  actions: RowActions
-  onNavigateFolder: (folderPath: string) => void
-  onRenameFolder: (folder: LibraryFolder) => void
-  onDeleteFolder: (folder: LibraryFolder) => void
+/**
+ * Motif-faithful Folder & Card View (`motif/src/components/library/library-card-view.tsx`).
+ *
+ * Folders render as 3D pocket cards with up to 3 fanned PDF page-1 cover previews;
+ * papers render as clean 4:3 PDF cover cards with hover checkbox & actions menu.
+ */
+
+const gridClass =
+  'm-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-4 gap-y-5 p-0'
+const cardClass =
+  'block w-full min-w-0 cursor-pointer select-none rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
+const cardSurfaceClass = 'group relative isolate min-w-0'
+const cardIconClass =
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-border/60 bg-popover text-popover-foreground shadow-sm transition-opacity hover:bg-accent focus-visible:border-ring focus-visible:outline-none motion-reduce:transition-none'
+const cardControlClass = cn(
+  controlReset,
+  cardIconClass,
+  'absolute top-2 z-10 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100 aria-checked:pointer-events-auto aria-checked:opacity-100',
+)
+const selectedControlClass =
+  'border-primary bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground'
+const folderPocketClass =
+  'absolute inset-x-0 bottom-0 h-[3.875rem] rounded-xl'
+const folderControlVisibilityClass =
+  '[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 data-[state=open]:opacity-100'
+const cardTitleClass = 'mt-2 text-sm font-medium leading-5 text-foreground'
+const cardCaptionClass = 'mt-0.5 block text-xs text-muted-foreground'
+const sectionHeadingClass = 'mb-2 text-xs font-medium text-muted-foreground'
+
+const folderStackLayouts: readonly (readonly string[])[] = [
+  [],
+  ['top-[16%] left-[13%]'],
+  [
+    'top-[13%] left-[15%] rotate-5 [--folder-paper-x:0.3125rem]',
+    'top-[17%] left-[12%] [--folder-paper-x:-0.1875rem]',
+  ],
+  [
+    'top-[13%] left-[9%] -rotate-5 [--folder-paper-x:-0.375rem]',
+    'top-[14%] left-[16%] rotate-5 [--folder-paper-x:0.375rem]',
+    'top-[18%] left-[12%]',
+  ],
+]
+
+// ---------------------------------------------------------------------------
+// Client-side thumbnail LRU cache & concurrency-2 queue (mirrors Motif `library-thumbnail.ts`)
+
+const MAX_THUMBNAIL_CACHE = 96
+const THUMBNAIL_CONCURRENCY = 2
+const thumbnailCache = new Map<string, Blob | null>()
+const pendingQueue: (() => void)[] = []
+let activeFetches = 0
+
+function readThumbCache(key: string): Blob | null | undefined {
+  if (!thumbnailCache.has(key)) return undefined
+  const hit = thumbnailCache.get(key) ?? null
+  thumbnailCache.delete(key)
+  thumbnailCache.set(key, hit)
+  return hit
 }
 
-// Keep at most one extra PDF open while rendering visible covers.
-let pendingCover = Promise.resolve()
-function Cover({ paper, load }: { paper: PaperRow, load: RowActions['thumbnail'] }): ReactNode {
-  const node = useRef<HTMLSpanElement>(null)
-  const [url, setUrl] = useState('')
-  useEffect(() => {
-    setUrl('')
-    if (paper.hasPdf === false || !node.current || !globalThis.IntersectionObserver) return
-    const controller = new AbortController()
-    let objectUrl = ''
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) {
+function writeThumbCache(key: string, blob: Blob | null): void {
+  if (thumbnailCache.has(key)) thumbnailCache.delete(key)
+  thumbnailCache.set(key, blob)
+  while (thumbnailCache.size > MAX_THUMBNAIL_CACHE) {
+    const oldest = thumbnailCache.keys().next().value
+    if (oldest === undefined) break
+    thumbnailCache.delete(oldest)
+  }
+}
+
+function drainQueue(): void {
+  while (activeFetches < THUMBNAIL_CONCURRENCY && pendingQueue.length > 0) {
+    const next = pendingQueue.shift()
+    if (!next) break
+    activeFetches += 1
+    next()
+  }
+}
+
+function fetchQueuedThumbnail(
+  cacheKey: string,
+  ref: string,
+  loadThumbnail: (ref: string, signal?: AbortSignal) => Promise<Blob | null>,
+  signal: AbortSignal,
+): Promise<Blob | null> {
+  const cached = readThumbCache(cacheKey)
+  if (cached !== undefined) return Promise.resolve(cached)
+  return new Promise<Blob | null>((resolve) => {
+    const run = (): void => {
+      if (signal.aborted) {
+        activeFetches -= 1
+        drainQueue()
+        resolve(null)
         return
       }
-      observer.disconnect()
-      pendingCover = pendingCover.then(async () => {
-        if (controller.signal.aborted) return
-        const blob = await load(paper.openId, controller.signal)
-        if (blob && !controller.signal.aborted) {
-          objectUrl = URL.createObjectURL(blob)
-          setUrl(objectUrl)
-        }
-      }).catch(() => {})
+      void loadThumbnail(ref, signal)
+        .then((blob) => {
+          if (!signal.aborted) writeThumbCache(cacheKey, blob)
+          resolve(blob)
+        })
+        .catch(() => {
+          resolve(null)
+        })
+        .finally(() => {
+          activeFetches -= 1
+          drainQueue()
+        })
+    }
+    pendingQueue.push(run)
+    drainQueue()
+  })
+}
+
+function useInView(ref: React.RefObject<HTMLElement | null>): boolean {
+  const [inView, setInView] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setInView(true)
+      return undefined
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (entry) setInView(entry.isIntersecting)
+      },
+      { rootMargin: '160px 0px' },
+    )
+    observer.observe(el)
+    return () => { observer.disconnect() }
+  }, [ref])
+  return inView
+}
+
+// ---------------------------------------------------------------------------
+// Cover & Folder Artwork (mirroring Motif `CoverFrame`, `PdfThumbnail`, `FolderArtwork`)
+
+function CoverFrame({ children }: { children: (inView: boolean) => ReactNode }): ReactNode {
+  const ref = useRef<HTMLSpanElement>(null)
+  const inView = useInView(ref)
+  return (
+    <span
+      ref={ref}
+      aria-hidden
+      className='relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl bg-muted/40 transition-shadow duration-150 group-hover:shadow-md'
+    >
+      {children(inView)}
+      <span className='pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-border/70 ring-inset' />
+    </span>
+  )
+}
+
+function PdfThumbnail({
+  cacheKey,
+  paperRef,
+  loadThumbnail,
+  className,
+  fallback = null,
+}: {
+  cacheKey: string
+  paperRef: string
+  loadThumbnail?: (ref: string, signal?: AbortSignal) => Promise<Blob | null>
+  className: string
+  fallback?: ReactNode
+}): ReactNode {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!loadThumbnail || paperRef === '') {
+      setUrl(null)
+      return undefined
+    }
+    setUrl(null)
+    const controller = new AbortController()
+    let objectUrl: string | null = null
+    void fetchQueuedThumbnail(cacheKey, paperRef, loadThumbnail, controller.signal).then((cover) => {
+      if (!cover || controller.signal.aborted) return
+      objectUrl = URL.createObjectURL(cover)
+      setUrl(objectUrl)
     })
-    observer.observe(node.current)
     return () => {
-      observer.disconnect()
       controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [paper.openId, paper.revision, paper.hasPdf, load])
-  return <span ref={node} className="flex h-12 w-9 shrink-0 items-center justify-center bg-background">
-    {url ? <img src={url} alt="" className="size-full object-contain" /> : <FileText className="size-4" aria-hidden />}
-  </span>
+  }, [cacheKey, paperRef, loadThumbnail])
+
+  return url ? (
+    <img
+      src={url}
+      alt=''
+      draggable={false}
+      className={cn(
+        'pointer-events-none absolute bg-white object-cover object-top',
+        className,
+      )}
+    />
+  ) : (
+    fallback
+  )
 }
+
+function FolderArtwork({
+  previews,
+  workspaceKey,
+  loadThumbnail,
+}: {
+  previews: readonly PaperRow[]
+  workspaceKey: string
+  loadThumbnail?: (ref: string, signal?: AbortSignal) => Promise<Blob | null>
+}): ReactNode {
+  const ref = useRef<HTMLSpanElement>(null)
+  const inView = useInView(ref)
+  return (
+    <div
+      aria-hidden
+      className='pointer-events-none absolute inset-0 text-[var(--folder-fill)] transition-colors duration-150 peer-hover/open:text-[color-mix(in_oklab,var(--folder-fill),var(--foreground)_6%)] peer-focus-visible/open:text-[color-mix(in_oklab,var(--folder-fill),var(--foreground)_12%)]'
+    >
+      {/* Back body + top-left skewed tab */}
+      <span className='absolute inset-x-0 top-3 bottom-0 rounded-xl bg-current' />
+      <span className='absolute top-0 left-0 h-6 w-[37%] rounded-tl-xl bg-current after:absolute after:inset-y-0 after:right-0 after:w-6 after:origin-top after:skew-x-[40deg] after:rounded-tr-md after:bg-current' />
+
+      {/* Up to 3 stacked paper previews inside the folder */}
+      <span ref={ref} className='absolute inset-x-0 inset-y-1 overflow-hidden rounded-xl'>
+        {previews.map((paper, index) => (
+          <span
+            key={paper.openId}
+            className={cn(
+              'absolute aspect-[3/4] w-3/4 overflow-hidden rounded-lg bg-card shadow-sm ring-1 ring-border/60 last:[--folder-paper-y:-0.4375rem] motion-safe:translate-x-0 motion-safe:translate-y-0 motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out motion-safe:group-hover:translate-x-[var(--folder-paper-x,0px)] motion-safe:group-hover:translate-y-[var(--folder-paper-y,-0.25rem)] motion-safe:group-data-[drop-active]:translate-x-[var(--folder-paper-x,0px)] motion-safe:group-data-[drop-active]:translate-y-[var(--folder-paper-y,-0.25rem)]',
+              folderStackLayouts[previews.length]?.[index],
+            )}
+          >
+            {inView ? (
+              <PdfThumbnail
+                cacheKey={`${workspaceKey}::${paper.openId}::${paper.revision}`}
+                paperRef={paper.openId}
+                loadThumbnail={loadThumbnail}
+                className='inset-0 size-full'
+              />
+            ) : null}
+          </span>
+        ))}
+      </span>
+
+      {/* Frosted front pocket */}
+      <span
+        className={cn(
+          folderPocketClass,
+          'bg-linear-to-b from-[color-mix(in_oklab,var(--folder-pocket-fill),transparent_45%)] to-[color-mix(in_oklab,var(--folder-pocket-fill),transparent_5%)] to-70% shadow-sm ring-1 ring-border/70 ring-inset [--folder-pocket-fill:color-mix(in_oklab,var(--folder-fill),white_40%)] dark:[--folder-pocket-fill:color-mix(in_oklab,var(--folder-fill),var(--foreground)_6%)]',
+        )}
+      />
+    </div>
+  )
+}
+
+function CardSelectionMark({ selected }: { selected: boolean }): ReactNode {
+  return selected ? (
+    <Check className='size-4' aria-hidden />
+  ) : (
+    <span className='size-3.5 rounded-full border border-muted-foreground/65' aria-hidden />
+  )
+}
+
+function formatAddedCaption(paper: PaperRow, t: LibraryT): string {
+  if (paper.addedAt !== '') {
+    const parsed = Date.parse(paper.addedAt)
+    const date = Number.isNaN(parsed)
+      ? paper.addedAt.slice(0, 10)
+      : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(parsed))
+    return t('addedOn', { date })
+  }
+  if (paper.year !== '' && paper.venue !== '') return `${paper.year} · ${paper.venue}`
+  if (paper.year !== '') return paper.year
+  if (paper.venue !== '') return paper.venue
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// Paper Card
 
 const PaperCard = memo(function PaperCard({
   paper,
-  ctx,
+  t,
   busy,
   selected,
   folders,
   copyFormats,
+  workspaceKey,
+  loadThumbnail,
   actions,
 }: {
   paper: PaperRow
-  ctx: CellCtx
+  t: LibraryT
   busy: boolean
   selected: boolean
   folders: readonly LibraryFolder[]
   copyFormats: readonly QuickCopyFormat[]
+  workspaceKey: string
+  loadThumbnail?: (ref: string, signal?: AbortSignal) => Promise<Blob | null>
   actions: RowActions
 }) {
-  const { t } = ctx
-  const quick = copyFormats[0] ?? 'bibtex'
-  const open = (): void => { actions.onOpen(paper.openId) }
+  const title = paper.title.trim() || paper.openId || '—'
+  const caption = formatAddedCaption(paper, t)
+  const fallback = <FileText className='size-8 text-muted-foreground/65' aria-hidden />
 
   return (
     <li
@@ -118,223 +343,163 @@ const PaperCard = memo(function PaperCard({
       draggable={paper.openId !== ''}
       onDragStart={(event) => { startPaperDrag(event, paper, actions) }}
       className={cn(
-        'group/card relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/65 bg-card transition-all duration-150 hover:border-border hover:shadow-md',
-        selected && 'border-primary/65 bg-primary/5 ring-1 ring-primary/35',
+        cardSurfaceClass,
+        'before:pointer-events-none before:absolute before:-inset-1.5 before:-z-1 before:rounded-2xl data-selected:before:bg-primary/15 motion-safe:before:transition-colors motion-safe:before:duration-150',
+        paper.openId !== '' && 'cursor-grab active:cursor-grabbing',
       )}
     >
-      {/* Top cover / document preview banner */}
-      <div
-        className='relative flex h-24 cursor-pointer flex-col justify-between overflow-hidden border-b border-border/50 bg-gradient-to-br from-muted/65 via-muted/30 to-background p-2.5'
-        onClick={(event: MouseEvent<HTMLDivElement>) => {
+      <button
+        type='button'
+        className={cn(controlReset, cardClass)}
+        onClick={(event: MouseEvent<HTMLButtonElement>) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) {
             actions.onSelect(paper, !selected, event.shiftKey)
             return
           }
-          open()
+          actions.onOpen(paper.openId)
         }}
       >
-        <div className='flex items-center justify-between gap-1.5'>
+        <CoverFrame>
+          {(inView) => (
+            inView && paper.openId !== '' && paper.hasPdf !== false && loadThumbnail ? (
+              <PdfThumbnail
+                cacheKey={`${workspaceKey}::${paper.openId}::${paper.revision}`}
+                paperRef={paper.openId}
+                loadThumbnail={loadThumbnail}
+                className='inset-0 size-full'
+                fallback={fallback}
+              />
+            ) : (
+              fallback
+            )
+          )}
+        </CoverFrame>
+        <p className={cn(cardTitleClass, 'm-0 line-clamp-2')} title={title}>
+          {title}
+        </p>
+        {caption !== '' ? (
+          <span className={cn(cardCaptionClass, 'truncate tabular-nums')}>
+            {caption}
+          </span>
+        ) : null}
+      </button>
+
+      {/* Top-left floating checkbox */}
+      <button
+        type='button'
+        role='checkbox'
+        aria-checked={selected}
+        aria-label={`${t('selectRow')}: ${title}`}
+        disabled={paper.openId === ''}
+        onClick={(event) => {
+          event.stopPropagation()
+          actions.onSelect(paper, !selected, event.shiftKey)
+        }}
+        className={cn(
+          cardControlClass,
+          'left-2',
+          selected && selectedControlClass,
+        )}
+      >
+        <CardSelectionMark selected={selected} />
+      </button>
+
+      {/* Top-right floating actions menu */}
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
           <button
             type='button'
-            role='checkbox'
-            aria-checked={selected}
-            aria-label={`${t('selectRow')}: ${paper.title}`}
-            disabled={paper.openId === ''}
-            onClick={(event) => {
-              event.stopPropagation()
-              actions.onSelect(paper, !selected, event.shiftKey)
-            }}
-            className={cn(
-              controlReset,
-              'flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-opacity',
-              selected
-                ? 'border-primary bg-primary text-primary-foreground opacity-100'
-                : 'border-muted-foreground/50 bg-popover/90 text-muted-foreground opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
-            )}
+            onClick={(e) => { e.stopPropagation() }}
+            className={cn(cardControlClass, 'right-2')}
+            aria-label={`${t('moreActions')}: ${title}`}
+            title={t('moreActions')}
           >
-            {selected ? <Check className='size-3' aria-hidden /> : null}
+            <Ellipsis className='size-4' aria-hidden />
           </button>
-
-          <div className='flex items-center gap-1'>
-            {paper.year !== '' ? (
-              <span className='rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground ring-1 ring-border/50'>
-                {paper.year}
-              </span>
-            ) : null}
-            {paper.citationCount !== null ? (
-              <span
-                className='inline-flex items-center gap-0.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground ring-1 ring-border/50'
-                title={t('citationCount', { count: paper.citationCount })}
-              >
-                <Quote className='size-2.5' aria-hidden />{compactCount(paper.citationCount)}
-              </span>
-            ) : null}
-            {paper.hasPdf === false ? (
-              <span
-                className='inline-flex items-center rounded bg-background/85 p-0.5 text-muted-foreground ring-1 ring-border/50'
-                title={t('noPdf')}
-              >
-                <FileX2 className='size-3' aria-hidden />
-              </span>
-            ) : null}
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  type='button'
-                  onClick={(e) => { e.stopPropagation() }}
-                  className={cn(
-                    controlButtonClass('size-6 rounded-full bg-popover/90 shadow-xs'),
-                    'opacity-0 group-hover/card:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100',
-                  )}
-                  aria-label={`${t('moreActions')}: ${paper.title}`}
-                  title={t('moreActions')}
-                >
-                  <MoreHorizontal className='size-3.5' aria-hidden />
-                </button>
-              </DropdownMenu.Trigger>
-              <LibraryMenuContent align='end' onClick={(e) => { e.stopPropagation() }} onKeyDown={(e) => { e.stopPropagation() }}>
-                <LibraryPaperMenuItems
-                  t={t}
-                  paper={paper}
-                  busy={busy}
-                  folders={folders}
-                  copyFormats={copyFormats}
-                  actions={actions}
-                />
-              </LibraryMenuContent>
-            </DropdownMenu.Root>
-          </div>
-        </div>
-
-        {/* Subtle paper page silhouette & abstract preview */}
-        <div className='flex items-end gap-2'>
-          <Cover paper={paper} load={actions.thumbnail} />
-          <p className='m-0 line-clamp-2 min-w-0 flex-1 text-[11px] leading-snug text-muted-foreground/80'>
-            {paper.abstract || paper.venue || paper.openId}
-          </p>
-        </div>
-      </div>
-
-      {/* Card body */}
-      <div
-        className='flex flex-1 cursor-pointer flex-col gap-1.5 p-3'
-        onClick={(event: MouseEvent<HTMLDivElement>) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey) {
-            actions.onSelect(paper, !selected, event.shiftKey)
-            return
-          }
-          open()
-        }}
-      >
-        <div className='flex items-start gap-1.5'>
-          <span
-            className={cn(
-              'mt-1.5 size-2 shrink-0 rounded-full',
-              paper.isRead === false ? 'bg-primary' : paper.isRead === true ? 'border border-muted-foreground/60' : 'border border-dashed border-muted-foreground/60',
-            )}
-            title={t(readDotLabel(paper))}
-            aria-label={t(readDotLabel(paper))}
+        </DropdownMenu.Trigger>
+        <LibraryMenuContent align='end' onClick={(e) => { e.stopPropagation() }} onKeyDown={(e) => { e.stopPropagation() }}>
+          <LibraryPaperMenuItems
+            t={t}
+            paper={paper}
+            busy={busy}
+            folders={folders}
+            copyFormats={copyFormats}
+            actions={actions}
           />
-          <h3 className='m-0 line-clamp-2 min-w-0 flex-1 text-xs leading-snug font-medium text-foreground' title={paper.title || undefined}>
-            {paper.title || '—'}
-          </h3>
-        </div>
-
-        {paper.authors !== '' ? (
-          <p className='m-0 truncate text-[11px] text-muted-foreground' title={paper.authors}>
-            {paper.authors}
-          </p>
-        ) : null}
-
-        {paper.venue !== '' || paper.venueMetrics !== undefined ? (
-          <div className='flex flex-wrap items-center gap-1 pt-0.5'>
-            {paper.venue !== '' ? (
-              <span className='max-w-full truncate text-[11px] font-medium text-muted-foreground' title={paper.venue}>
-                {paper.venue}
-              </span>
-            ) : null}
-            <VenueMetricBadges metrics={paper.venueMetrics} prefs={ctx.venueMetricPrefs} t={t} />
-          </div>
-        ) : null}
-
-        {paper.tags.length > 0 ? (
-          <div className='mt-auto flex flex-wrap gap-1 pt-1'>
-            {paper.tags.slice(0, 4).map(tag => (
-              <PaperTagChip key={tag.name} tag={tag} className='max-w-[7.5rem]' />
-            ))}
-            {paper.tags.length > 4 ? (
-              <span className='text-[10px] text-muted-foreground'>+{paper.tags.length - 4}</span>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      {/* Footer quick actions */}
-      <div
-        className='flex items-center justify-between border-t border-border/40 px-2.5 py-1 text-[11px] text-muted-foreground'
-        onClick={(e) => { e.stopPropagation() }}
-      >
-        <span className='truncate tabular-nums'>
-          {paper.addedAt ? t('addedOn', { date: Number.isNaN(Date.parse(paper.addedAt)) ? paper.addedAt.slice(0, 10)
-            : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(paper.addedAt)) }) : (paper.folder === 'papers' ? t('libraryRoot') : paper.folder.replace(/^papers\//, ''))}
-        </span>
-        <div className='flex items-center gap-0.5'>
-          <button
-            type='button'
-            disabled={paper.openId === ''}
-            className={controlButtonClass('size-5')}
-            title={t('openNotes')}
-            aria-label={t('openNotes')}
-            onClick={() => { actions.onOpenNotes(paper) }}
-          >
-            <NotebookPen className='size-3' aria-hidden />
-          </button>
-          <button
-            type='button'
-            disabled={paper.openId === ''}
-            className={controlButtonClass('size-5')}
-            title={`${t('copyCitation')} · ${formatLabel(quick)}`}
-            aria-label={`${t('copyCitation')} (${formatLabel(quick)})`}
-            onClick={() => { actions.onCopyCitation(paper, quick) }}
-          >
-            <ClipboardCopy className='size-3' aria-hidden />
-          </button>
-        </div>
-      </div>
+        </LibraryMenuContent>
+      </DropdownMenu.Root>
     </li>
   )
 })
 
+// ---------------------------------------------------------------------------
+// Folder + Paper Grid View
+
+export type LibraryCardViewProps = {
+  t: LibraryT
+  /** Papers visible in this view (direct folder papers when browsing, or all matches when filtering). */
+  papers: readonly PaperRow[]
+  /** Full library paper list, used to populate stacked PDF previews inside subfolder cards. */
+  allPapers: readonly PaperRow[]
+  /** All folders in the library (passed to paper context menu's "Move to folder"). */
+  folders: readonly LibraryFolder[]
+  /** Direct child folders to render as 3D folder cards in the Folders section. */
+  childFolders: readonly LibraryFolder[]
+  selected: ReadonlySet<string>
+  busy: boolean
+  copyFormats: readonly QuickCopyFormat[]
+  workspaceKey: string
+  loadThumbnail?: (ref: string, signal?: AbortSignal) => Promise<Blob | null>
+  actions: RowActions
+  onNavigateFolder: (folderPath: string) => void
+  onRenameFolder: (folder: LibraryFolder) => void
+  onDeleteFolder: (folder: LibraryFolder) => void
+}
+
 export function LibraryCardView({
   t,
   papers,
+  allPapers,
   folders,
-  currentFolder,
-  showChildFolders,
+  childFolders,
   selected,
-  ctx,
   busy,
   copyFormats,
+  workspaceKey,
+  loadThumbnail,
   actions,
   onNavigateFolder,
   onRenameFolder,
   onDeleteFolder,
 }: LibraryCardViewProps): ReactNode {
   const [dropFolder, setDropFolder] = useState<string | null>(null)
-  const childFolders = showChildFolders ? directChildFolders(folders, currentFolder) : []
+  const folderLabelId = useId()
+
+  const previewsByFolder = useMemo(() => {
+    const map = new Map<string, PaperRow[]>()
+    for (const folder of childFolders) {
+      map.set(folder.path, folderPreviewPapers(allPapers, folder.path, 3))
+    }
+    return map
+  }, [allPapers, childFolders])
 
   return (
-    <div data-library-card-view className='flex flex-col gap-4 p-3'>
-      {childFolders.length === 0 ? null : (
+    <div data-library-card-view className='space-y-6 px-5 py-4 sm:px-6'>
+      {childFolders.length > 0 ? (
         <section aria-label={t('foldersSection')}>
-          <div className='mb-2 px-0.5 text-caption font-medium text-muted-foreground'>{t('foldersSection')}</div>
-          <ul className='m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,11rem),1fr))] gap-2.5 p-0'>
-            {childFolders.map((folder) => {
+          <h2 className={sectionHeadingClass}>{t('foldersSection')}</h2>
+          <ul className={gridClass}>
+            {childFolders.map((folder, index) => {
               const dropActive = dropFolder === folder.path
+              const previews = previewsByFolder.get(folder.path) ?? []
+              const nameId = `${folderLabelId}-name-${index}`
+              const countId = `${folderLabelId}-count-${index}`
               return (
                 <li
                   key={folder.path}
+                  data-library-card
                   data-library-folder-card={folder.path}
+                  data-drop-active={dropActive || undefined}
                   onDragOver={(event) => {
                     if (readDraggedPaperRefs(event) === null) return
                     event.preventDefault()
@@ -353,38 +518,63 @@ export function LibraryCardView({
                     actions.onMoveToFolder(refs, folder.path)
                   }}
                   className={cn(
-                    'group/folder relative flex items-center gap-2.5 rounded-xl border border-border/65 bg-muted/35 px-3 py-2.5 transition-colors hover:border-border hover:bg-muted/65',
-                    dropActive && 'border-primary bg-primary/12 ring-1 ring-primary/40',
+                    cardSurfaceClass,
+                    'aspect-square min-h-36 self-start rounded-xl md:aspect-[10/11] [--folder-fill:var(--muted)] [--folder-pocket-height:3.875rem] data-[drop-active]:[--folder-fill:color-mix(in_oklab,var(--muted),var(--primary)_28%)]',
                   )}
                 >
                   <button
                     type='button'
+                    title={folder.name}
+                    aria-labelledby={nameId}
+                    aria-describedby={countId}
+                    className={cn(
+                      controlReset,
+                      'peer/open absolute inset-0 z-10 w-full cursor-pointer rounded-xl bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                    )}
                     onClick={() => { onNavigateFolder(folder.path) }}
-                    className={cn(controlReset, 'flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left')}
+                  />
+                  <FolderArtwork
+                    previews={previews}
+                    workspaceKey={workspaceKey}
+                    loadThumbnail={loadThumbnail}
+                  />
+                  <span
+                    className={cn(
+                      folderPocketClass,
+                      'pointer-events-none flex select-none items-end justify-between gap-2 py-3 pr-11 pl-3 text-left',
+                    )}
                   >
-                    <Folder className='size-5 shrink-0 text-primary/80' aria-hidden />
-                    <span className='min-w-0 flex-1'>
-                      <span className='block truncate text-xs font-medium text-foreground'>{folder.name}</span>
-                      <span className='block text-caption tabular-nums text-muted-foreground'>
+                    <span className='min-w-0'>
+                      <span
+                        id={nameId}
+                        className='block truncate text-sm font-medium leading-5 text-foreground'
+                      >
+                        {folder.name}
+                      </span>
+                      <span id={countId} className={cn(cardCaptionClass, 'tabular-nums')}>
                         {t('folderPaperCount', { count: folder.count })}
                       </span>
                     </span>
-                  </button>
+                  </span>
 
                   <DropdownMenu.Root>
                     <DropdownMenu.Trigger asChild>
                       <button
                         type='button'
+                        onClick={(e) => { e.stopPropagation() }}
                         className={cn(
-                          controlButtonClass('size-6'),
-                          'opacity-0 group-hover/folder:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100',
+                          controlReset,
+                          cardIconClass,
+                          folderControlVisibilityClass,
+                          'absolute right-3 bottom-3 z-20 [@media(hover:hover)]:pointer-events-none group-hover:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto data-[state=open]:pointer-events-auto',
                         )}
                         aria-label={`${t('moreActions')}: ${folder.name}`}
+                        title={t('moreActions')}
                       >
-                        <MoreHorizontal className='size-3.5' aria-hidden />
+                        <Ellipsis className='size-4' aria-hidden />
                       </button>
                     </DropdownMenu.Trigger>
-                    <LibraryMenuContent align='end'>
+                    <LibraryMenuContent align='end' onClick={(e) => { e.stopPropagation() }} onKeyDown={(e) => { e.stopPropagation() }}>
                       <LibraryMenuItem onSelect={() => { onNavigateFolder(folder.path) }}>
                         <FolderOpen aria-hidden />{t('openPaper')}
                       </LibraryMenuItem>
@@ -405,29 +595,29 @@ export function LibraryCardView({
             })}
           </ul>
         </section>
-      )}
+      ) : null}
 
-      {papers.length === 0 ? null : (
+      {papers.length > 0 ? (
         <section aria-label={t('papersSection')}>
-          {childFolders.length > 0 ? (
-            <div className='mb-2 px-0.5 text-caption font-medium text-muted-foreground'>{t('papersSection')}</div>
-          ) : null}
-          <ul className='m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-3 p-0'>
+          <h2 className={sectionHeadingClass}>{t('papersSection')}</h2>
+          <ul className={gridClass}>
             {papers.map(paper => (
               <PaperCard
                 key={paper.key}
                 paper={paper}
-                ctx={ctx}
+                t={t}
                 busy={busy}
                 selected={selected.has(paper.openId)}
                 folders={folders}
                 copyFormats={copyFormats}
+                workspaceKey={workspaceKey}
+                loadThumbnail={loadThumbnail}
                 actions={actions}
               />
             ))}
           </ul>
         </section>
-      )}
+      ) : null}
     </div>
   )
 }

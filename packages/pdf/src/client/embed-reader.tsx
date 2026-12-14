@@ -113,6 +113,8 @@ export interface EmbedReaderProps {
   onDeselect?: () => void
   /** Persist the outline back into the PDF; resolves after the host wrote it. */
   saveBookmarks?: (nodes: EditableBookmark[]) => Promise<void>
+  /** Controlled visibility of the left outline panel (driven by `PdfLeftToolbar`). */
+  outlineOpen?: boolean
   /** Translate one paragraph through the host. */
   translate: (text: string, signal?: AbortSignal) => Promise<string>
   loadLayout: (ref: string, signal?: AbortSignal) => Promise<unknown>
@@ -142,6 +144,7 @@ export interface EmbedReaderProps {
   jump?: MarkJump
   /** Region crop mode state (`source` pane). */
   regionSelectActive?: boolean
+  onToggleRegionSelect?: () => void
   onExitRegionSelect?: () => void
   regionDraft?: RegionCropDraft
   onRegionDraftChange?: (draft: RegionCropDraft | undefined) => void
@@ -316,6 +319,7 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     onSelect,
     onDeselect,
     saveBookmarks,
+    outlineOpen,
     translate,
     loadLayout,
     translatePin,
@@ -325,6 +329,7 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     sync,
     sentenceHoverBus,
     regionSelectActive,
+    onToggleRegionSelect,
     onExitRegionSelect,
     regionDraft,
     onRegionDraftChange,
@@ -631,6 +636,7 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
             scroll.provides?.scrollToPage({ pageNumber })
           }}
           onSave={saveBookmarks}
+          open={outlineOpen}
           t={t}
         />
       ) : null}
@@ -648,6 +654,12 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
             sync?.drive(role)
             requestZoom(level)
           }}
+          onFitWidth={() => {
+            sync?.drive(role)
+            zoomProvides?.requestZoom(ZoomMode.FitWidth)
+          }}
+          regionSelectActive={Boolean(regionSelectActive)}
+          onToggleRegionSelect={onToggleRegionSelect}
           t={t}
         />
       ) : null}

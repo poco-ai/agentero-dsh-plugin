@@ -77,8 +77,41 @@ function matchingBrace(css, open) {
   return css.length - 1
 }
 
+function splitSelectorList(selector) {
+  const parts = []
+  let start = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  let quote = ''
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i]
+    if (ch === '\\') {
+      i += 1
+      continue
+    }
+    if (quote !== '') {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '(') parenDepth += 1
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1)
+    else if (ch === '[') bracketDepth += 1
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1)
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(selector.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(selector.slice(start))
+  return parts
+}
+
 function prefixSelector(selector, scope) {
-  return selector.split(',').map((part) => {
+  return splitSelectorList(selector).map((part) => {
     const trimmed = part.trim()
     if (trimmed === '' || trimmed.includes(scope) || trimmed.includes('.agentero-surface')) return part
     if (trimmed.startsWith(':root') || trimmed.startsWith('html') || trimmed.startsWith('@')) return part

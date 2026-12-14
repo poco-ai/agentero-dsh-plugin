@@ -17,9 +17,10 @@ import { type PdfPaperTone } from './page-theme'
 import { DEFAULT_HIGHLIGHT_COLOR, type HighlightColor } from './palette'
 import { AnnotationsPanel } from './panels/annotations-panel'
 import { FiguresPanel, type PdfFigureRegionItem } from './panels/figures-panel'
-import { ReaderSideDrawer, type ReaderDrawerTab } from './panels/reader-drawer'
+import { ReaderSideDrawer } from './panels/reader-drawer'
 import { ReferencesPanel } from './panels/references-panel'
 import { PDF_FLOAT_CARD } from './pdf-chrome-surface'
+import { PdfLeftToolbar, type PdfLeftPanel } from './pdf-left-toolbar'
 import { PdfToolbar } from './pdf-toolbar'
 import type { CapturedRegionImage, NormalizedRegion } from './region-crop'
 import { RegionActionPopover, type RegionCropDraft } from './region-select-layer'
@@ -252,7 +253,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   const hasNotes = useSyncExternalStore(props.notesAvailable.subscribe, props.notesAvailable.getSnapshot)
 
   const [notesOpen, setNotesOpen] = useState(false)
-  const [activeDrawerTab, setActiveDrawerTab] = useState<ReaderDrawerTab | null>(null)
+  const [activeLeftPanel, setActiveLeftPanel] = useState<PdfLeftPanel | null>(null)
   const [status, setStatus] = useState<'empty' | 'loading' | 'missing' | 'error' | 'ready'>('empty')
   const [message, setMessage] = useState('')
   const [bytes, setBytes] = useState<ArrayBuffer | undefined>(undefined)
@@ -1077,20 +1078,18 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
     refreshMarks()
   }, [removeMark, paperPath, refreshMarks])
 
-  const handleToggleDrawerTab = useCallback((tab: ReaderDrawerTab) => {
-    setActiveDrawerTab((cur) => {
-      const next = cur === tab ? null : tab
-      if (next !== null) setNotesOpen(false)
-      return next
-    })
+  const handleToggleLeftPanel = useCallback((panel: PdfLeftPanel) => {
+    setActiveLeftPanel(cur => (cur === panel ? null : panel))
   }, [])
 
   const handleToggleNotes = useCallback(() => {
-    setNotesOpen((cur) => {
-      const next = !cur
-      if (next) setActiveDrawerTab(null)
-      return next
-    })
+    setNotesOpen(cur => !cur)
+  }, [])
+
+  const handleToggleRegionSelect = useCallback(() => {
+    setMenu(undefined)
+    setRegionDraft(undefined)
+    setRegionSelectActive(v => !v)
   }, [])
 
   const comparePane = (): ReactNode => {
@@ -1179,6 +1178,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                   onDeselect={onDeselect}
                   selectionClearVersion={selectionClearVersion}
                   saveBookmarks={(nodes) => saveBookmarks(paperPath, nodes)}
+                  outlineOpen={activeLeftPanel === 'outline'}
                   translate={translateText}
                   loadLayout={loadLayout}
                   translationIdentity={identity}
@@ -1189,6 +1189,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                   paneLabel={compare ? t('viewOriginal') : undefined}
                   jump={jump}
                   regionSelectActive={regionSelectActive}
+                  onToggleRegionSelect={handleToggleRegionSelect}
                   onExitRegionSelect={() => {
                     setRegionSelectActive(false)
                     setRegionDraft(undefined)
@@ -1222,18 +1223,61 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                 </div>
               ) : null}
             </div>
+            <PdfLeftToolbar
+              activePanel={activeLeftPanel}
+              onTogglePanel={handleToggleLeftPanel}
+              showOutline
+              showPaperPanels={paperPath !== ''}
+              marksCount={marks.length}
+              t={t}
+            />
+            {activeLeftPanel === 'figures' || activeLeftPanel === 'references' || activeLeftPanel === 'annotations' ? (
+              <ReaderSideDrawer
+                activeTab={activeLeftPanel}
+                onClose={() => setActiveLeftPanel(null)}
+                marksCount={marks.length}
+                referencesCount={references.length}
+                t={t}
+              >
+                {activeLeftPanel === 'figures' ? (
+                  <FiguresPanel
+                    paperPath={paperPath}
+                    bytes={bytes}
+                    loadRegions={loadRegions}
+                    loadLayout={loadLayout}
+                    onJumpToRegion={jumpToNormalizedRegion}
+                    onAskRegion={handleAskFigureRegion}
+                    t={t}
+                  />
+                ) : activeLeftPanel === 'references' ? (
+                  <ReferencesPanel
+                    references={references}
+                    loading={refsLoading}
+                    verdicts={verdicts}
+                    checking={checkingCitations}
+                    checkError={citationCheckError}
+                    onRunCheck={handleRunCitationCheck}
+                    onImportReference={handleImportReference}
+                    onOpenPaper={openPaper}
+                    onJumpToReference={jumpToReference}
+                    t={t}
+                  />
+                ) : (
+                  <AnnotationsPanel
+                    key={docScope}
+                    paperPath={paperPath}
+                    marks={marks}
+                    onJumpToMark={jumpToMark}
+                    onUpdateMark={handleUpdateMark}
+                    onDeleteMark={handleDeleteMark}
+                    t={t}
+                  />
+                )}
+              </ReaderSideDrawer>
+            ) : null}
             <PdfToolbar
               notesOpen={notesOpen}
               onToggleNotes={hasNotes && notesPath !== undefined ? handleToggleNotes : undefined}
-              regionSelectActive={regionSelectActive}
-              onToggleRegionSelect={() => {
-                setMenu(undefined)
-                setRegionDraft(undefined)
-                setRegionSelectActive(v => !v)
-              }}
-              activeDrawerTab={activeDrawerTab}
-              onToggleDrawerTab={handleToggleDrawerTab}
-              marksCount={marks.length}
               translation={{
                 mode,
                 onSelectMode: selectMode,
@@ -1258,51 +1302,6 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
             />
           </div>
         </div>
-
-        {activeDrawerTab !== null ? (
-          <ReaderSideDrawer
-            activeTab={activeDrawerTab}
-            onSelectTab={setActiveDrawerTab}
-            onClose={() => setActiveDrawerTab(null)}
-            marksCount={marks.length}
-            referencesCount={references.length}
-            t={t}
-          >
-            {activeDrawerTab === 'figures' ? (
-              <FiguresPanel
-                paperPath={paperPath}
-                bytes={bytes}
-                loadRegions={loadRegions}
-                loadLayout={loadLayout}
-                onJumpToRegion={jumpToNormalizedRegion}
-                onAskRegion={handleAskFigureRegion}
-                t={t}
-              />
-            ) : activeDrawerTab === 'references' ? (
-              <ReferencesPanel
-                references={references}
-                loading={refsLoading}
-                verdicts={verdicts}
-                checking={checkingCitations}
-                checkError={citationCheckError}
-                onRunCheck={handleRunCitationCheck}
-                onImportReference={handleImportReference}
-                onOpenPaper={openPaper}
-                onJumpToReference={jumpToReference}
-                t={t}
-              />
-            ) : (
-              <AnnotationsPanel key={docScope}
-                paperPath={paperPath}
-                marks={marks}
-                onJumpToMark={jumpToMark}
-                onUpdateMark={handleUpdateMark}
-                onDeleteMark={handleDeleteMark}
-                t={t}
-              />
-            )}
-          </ReaderSideDrawer>
-        ) : null}
 
         {hasNotes && notesPath !== undefined ? (
           <aside

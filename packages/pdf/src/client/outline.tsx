@@ -39,19 +39,24 @@ type PdfOutlineLayerProps = {
   onGoToPage: (page: number) => void
   /** Persist the whole outline; the parent writes it back into the PDF. */
   onSave: (nodes: EditableBookmark[]) => Promise<void>
+  /** When provided, panel visibility is controlled by the shared top-left toolbar. */
+  open?: boolean
   t: PdfT
 }
 
-/** Top-left outline toggle + inline-editable outline panel. */
+/** Outline panel; when uncontrolled, renders its own top-left toggle chip. */
 export function PdfOutlineLayer({
   docId,
   currentPage,
   onGoToPage,
   onSave,
+  open: controlledOpen,
   t,
 }: PdfOutlineLayerProps): ReactNode {
   const { provides } = useBookmarkCapability()
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const controlled = controlledOpen !== undefined
+  const open = controlled ? controlledOpen : uncontrolledOpen
   const [outline, setOutline] = useState<PdfBookmarkObject[]>([])
   const [nodes, setNodes] = useState<EditableBookmark[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -124,42 +129,43 @@ export function PdfOutlineLayer({
 
   return (
     <>
-      <div className="absolute top-2 left-3 z-30">
-        <TooltipProvider delayDuration={200}>
-          <div
-            data-pdf-chrome
-            className={cn(
-              'flex h-7 select-none items-center gap-0.5 rounded-lg p-0.5',
-              PDF_CHROME_CHIP,
-            )}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant={open ? 'secondary' : 'ghost'}
-                  aria-label={t('outline')}
-                  aria-pressed={open}
-                  onClick={() => setOpen((value) => !value)}
-                >
-                  <List className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{t('outline')}</TooltipContent>
-            </Tooltip>
-          </div>
-        </TooltipProvider>
-      </div>
+      {controlled ? null : (
+        <div className="absolute top-2 left-3 z-30">
+          <TooltipProvider delayDuration={200}>
+            <div
+              data-pdf-chrome
+              className={cn(
+                'flex h-7 select-none items-center gap-0.5 rounded-lg p-0.5',
+                PDF_CHROME_CHIP,
+              )}
+            >
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant={open ? 'secondary' : 'ghost'}
+                    aria-label={t('outline')}
+                    aria-pressed={open}
+                    onClick={() => setUncontrolledOpen((value) => !value)}
+                  >
+                    <List className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('outline')}</TooltipContent>
+              </Tooltip>
+            </div>
+          </TooltipProvider>
+        </div>
+      )}
 
       {open ? (
         <aside
           data-pdf-chrome
           aria-label={t('outline')}
           className={cn(
-            'agentero-scroll',
+            'agentero-scroll flex max-w-[calc(100%-1.5rem)] flex-col overflow-auto px-2',
             PDF_SIDE_PANEL,
-            'absolute top-12 bottom-auto left-3 z-20 max-h-[calc(100%-5rem)] w-64 overflow-auto rounded-lg p-1.5',
           )}
         >
           <div className="flex items-center justify-between gap-1 px-2 py-1">

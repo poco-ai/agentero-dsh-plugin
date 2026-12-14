@@ -1,6 +1,6 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { Check, ChevronDown, Download, FileDown, Languages, Loader2, Pause, Play, RotateCw, X } from 'lucide-react'
-import { memo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Check, Download, FileDown, Languages, Loader2, Play, RotateCw, Square, X } from 'lucide-react'
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Button } from './button'
 import { cn } from './cn'
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
@@ -64,7 +64,14 @@ export const PdfViewModeSwitch = memo(function PdfViewModeSwitch({ mode, onSelec
   )
 })
 
-/** Page count, stop / resume and retry for the running full-text translation. */
+const METER_LINGER_MS = 1500
+
+/**
+ * Compact translation meter mirroring Motif `pdf-translate-meter.tsx`.
+ * Shows `done/total · percent%` + inset 4px rail + stop square while running,
+ * briefly lingers with a check mark upon completion, then collapses so the
+ * top-right chip stays uncluttered.
+ */
 export function TranslateProgress({ snapshot, onPause, onRetry, t }: {
   snapshot: TranslationSnapshot
   onPause: () => void
@@ -72,46 +79,117 @@ export function TranslateProgress({ snapshot, onPause, onRetry, t }: {
   t: PdfT
 }): ReactNode {
   const { running, preparing, paused, done, total, failed, error } = snapshot
-  const complete = !running && total > 0 && done >= total
-  if (!running && !paused && failed === 0 && error === '' && !complete) return null
-  const label = preparing
-    ? t('translatePreparing')
-    : t('translatePages').replace('{done}', String(done)).replace('{total}', String(total))
-  const percent = total > 0 ? Math.round((done / total) * 100) : 0
-  const retryable = paused || failed > 0 || error !== ''
-  return (
-    <div className="flex items-center gap-0.5" role="status" aria-live="polite">
-      <span
-        className="relative flex h-5 items-center gap-1 overflow-hidden rounded-md px-1.5 text-xs tabular-nums text-muted-foreground"
-        title={error !== '' ? error : failed > 0 ? t('translatePartial').replace('{count}', String(failed)) : label}
-      >
-        {running ? (
-          <span className="absolute inset-y-0 left-0 bg-primary/10 transition-[width] duration-300" style={{ width: `${percent}%` }} aria-hidden />
-        ) : null}
-        {running ? <Loader2 className="relative size-3 animate-spin" aria-hidden /> : complete && failed === 0 ? <Check className="relative size-3 text-emerald-600" aria-hidden /> : null}
-        <span className="relative">
-          {error !== '' && !running ? t('translationFailed') : failed > 0 && !running ? t('translatePartial').replace('{count}', String(failed)) : label}
+  const complete = !running && total > 0 && done >= total && failed === 0 && error === ''
+  const [lingerFull, setLingerFull] = useState(false)
+  const wasRunningRef = useRef(false)
+
+  useEffect(() => {
+    if (running) {
+      wasRunningRef.current = true
+      setLingerFull(false)
+      return undefined
+    }
+    if (complete && wasRunningRef.current) {
+      wasRunningRef.current = false
+      setLingerFull(true)
+      const timer = window.setTimeout(() => { setLingerFull(false) }, METER_LINGER_MS)
+      return () => { window.clearTimeout(timer) }
+    }
+    wasRunningRef.current = false
+    setLingerFull(false)
+    return undefined
+  }, [running, complete])
+
+  const retryable = !running && (paused || failed > 0 || error !== '')
+  if (!running && !lingerFull && !retryable) return null
+
+  const pagesText = total > 0 ? `${done}/${total}` : null
+  const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+  const indeterminate = running && (preparing || total <= 0)
+  const tooltipText = error !== ''
+    ? error
+    : failed > 0
+      ? t('translatePartial').replace('{count}', String(failed))
+      : preparing
+        ? t('translatePreparing')
+        : t('translatePages').replace('{done}', String(done)).replace('{total}', String(total))
+
+  if (running || lingerFull) {
+    return (
+      <div className="relative flex h-6 items-center" role="status" aria-live="polite" title={tooltipText}>
+        <span className="pointer-events-none flex min-w-0 items-center gap-1.5 pb-0.5 pl-2 pr-1">
+          {pagesText === null ? (
+            <span className="max-w-28 truncate text-[11px] font-medium leading-none text-foreground/80">
+              {t('translatePreparing')}
+            </span>
+          ) : (
+            <span className="shrink-0 text-[11px] leading-none text-muted-foreground tabular-nums">
+              {pagesText}
+            </span>
+          )}
+          {!indeterminate ? (
+            <span className="shrink-0 text-[11px] leading-none text-muted-foreground tabular-nums">
+              {lingerFull ? '100%' : `${percent}%`}
+            </span>
+          ) : null}
         </span>
+        <span className="flex size-6 shrink-0 items-center justify-center">
+          {lingerFull ? (
+            <Check className="size-3.5 text-foreground/70" aria-hidden />
+          ) : (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="size-6 text-foreground"
+                  aria-label={t('translateStop')}
+                  onClick={onPause}
+                >
+                  <Square className="size-2.5 fill-current opacity-60" aria-hidden />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('translateStop')}</TooltipContent>
+            </Tooltip>
+          )}
+        </span>
+        <span
+          aria-hidden
+          className="pointer-events-none absolute right-7 bottom-0.5 left-2 h-1 overflow-hidden rounded-full bg-foreground/10"
+        >
+          <span
+            className={cn(
+              'absolute inset-y-0 left-0 rounded-full bg-primary transition-[width] duration-300',
+              indeterminate && 'animate-pulse',
+            )}
+            style={{ width: indeterminate ? '35%' : lingerFull ? '100%' : `${percent}%` }}
+          />
+        </span>
+      </div>
+    )
+  }
+
+  const isResume = paused && failed === 0 && error === ''
+  const actionLabel = isResume ? t('translateResume') : t('translationRetry')
+  return (
+    <div className="flex h-6 items-center gap-0.5 pl-1.5" role="status" aria-live="polite" title={tooltipText}>
+      <span
+        className={cn(
+          'max-w-28 truncate text-[11px] leading-none tabular-nums',
+          error !== '' || failed > 0 ? 'text-destructive' : 'text-muted-foreground',
+        )}
+      >
+        {error !== '' ? t('translationFailed') : failed > 0 ? t('translatePartial').replace('{count}', String(failed)) : pagesText}
       </span>
-      {running ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button type="button" size="icon-xs" variant="ghost" aria-label={t('translateStop')} onClick={onPause}>
-              <Pause className="size-3.5" aria-hidden />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{t('translateStop')}</TooltipContent>
-        </Tooltip>
-      ) : retryable ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button type="button" size="icon-xs" variant="ghost" aria-label={paused && failed === 0 && error === '' ? t('translateResume') : t('translationRetry')} onClick={onRetry}>
-              {paused && failed === 0 && error === '' ? <Play className="size-3.5" aria-hidden /> : <RotateCw className="size-3.5" aria-hidden />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{paused && failed === 0 && error === '' ? t('translateResume') : t('translationRetry')}</TooltipContent>
-        </Tooltip>
-      ) : null}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button type="button" size="icon-xs" variant="ghost" aria-label={actionLabel} onClick={onRetry}>
+            {isResume ? <Play className="size-3.5" aria-hidden /> : <RotateCw className="size-3.5" aria-hidden />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{actionLabel}</TooltipContent>
+      </Tooltip>
     </div>
   )
 }
@@ -226,18 +304,15 @@ export function TranslateMenu({
           <PopoverTrigger asChild>
             <Button
               type="button"
-              size="xs"
+              size="icon-xs"
               variant={open ? 'secondary' : 'ghost'}
-              className="gap-0.5 px-1"
               aria-label={t('translateSettings')}
             >
               <Languages className="size-3.5" aria-hidden />
-              <span className="max-w-16 truncate text-[11px] text-muted-foreground">{targetLangLabel(config.targetLang)}</span>
-              <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">{`${t('translateSettings')} · ${engineLabel}`}</TooltipContent>
+        <TooltipContent side="bottom">{`${t('translateSettings')} · ${targetLangLabel(config.targetLang)} · ${engineLabel}`}</TooltipContent>
       </Tooltip>
       <PopoverContent align="end" className="w-64 gap-2 p-1.5" data-pdf-chrome onOpenAutoFocus={(event) => { event.preventDefault() }}>
         <Section title={t('translateTarget')}>

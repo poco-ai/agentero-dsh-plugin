@@ -41,6 +41,7 @@ import { LibraryTableHeader } from './library-table-header'
 import { LibraryUndoBar, type UndoEntry } from './library-undo-bar'
 import {
   chatContextText,
+  directChildFolders,
   EMPTY_FILTER,
   filterActive,
   filterPapers,
@@ -51,6 +52,7 @@ import {
   loadExportPrefs,
   loadVenueMetricPrefs,
   loadViewMode,
+  paperIsInFolder,
   papersFrom,
   quickCopyOrder,
   quickCopyRequest,
@@ -138,6 +140,7 @@ export function LibraryPanel({
   notify,
   notifyError,
   loadVault,
+  loadThumbnail,
   getWorkspace,
   subscribeWorkspace,
 }: LibraryPanelProps): ReactNode {
@@ -240,15 +243,28 @@ export function LibraryPanel({
     copy.sort((a, b) => compareRows(a, b, sortKey, sortDir, customProperties))
     return copy
   }, [customProperties, filter, papers, sortDir, sortKey])
-  const filteredRef = useRef(filtered)
-  filteredRef.current = filtered
 
   const folders = useMemo(() => libraryFolders(papers, meta.folders), [meta.folders, papers])
+  const cardFiltering = filter.query.trim() !== '' || filter.read !== 'all' || filter.tags.length > 0
+  const cardChildFolders = useMemo(
+    () => (viewMode === 'card' && !cardFiltering ? directChildFolders(folders, filter.folder) : []),
+    [cardFiltering, filter.folder, folders, viewMode],
+  )
+  const cardPapers = useMemo(
+    () => (viewMode === 'card' && !cardFiltering
+      ? filtered.filter(paper => paperIsInFolder(paper, filter.folder))
+      : filtered),
+    [cardFiltering, filter.folder, filtered, viewMode],
+  )
+  const visiblePapers = viewMode === 'card' ? cardPapers : filtered
+  const filteredRef = useRef(visiblePapers)
+  filteredRef.current = visiblePapers
+
   const tags = useMemo(() => collectTags(papers, meta.allTags), [meta.allTags, papers])
   const active = filterActive(filter)
   const byId = useMemo(() => new Map(papers.map(paper => [paper.openId, paper])), [papers])
   const selectedRows = useMemo(() => [...selected].map(id => byId.get(id)).filter((row): row is PaperRow => row !== undefined), [byId, selected])
-  const visibleSelectable = filtered.filter(paper => paper.openId !== '')
+  const visibleSelectable = visiblePapers.filter(paper => paper.openId !== '')
   const visibleSelected = visibleSelectable.filter(paper => selected.has(paper.openId)).length
   const selectAllState = visibleSelected === 0 ? 'none' : visibleSelected === visibleSelectable.length ? 'all' : 'some'
   const copyFormats = useMemo(() => quickCopyOrder({ ...loadExportPrefs(), quickCopy }), [quickCopy])
@@ -644,7 +660,9 @@ export function LibraryPanel({
   )
 
   const dropFolderLabel = filter.folder === null ? t('libraryRoot') : filter.folder.replace(/^papers\//, '')
-  const showChildFoldersInCards = filter.query.trim() === '' && filter.read === 'all' && filter.tags.length === 0
+  const isEmptyView = viewMode === 'card'
+    ? (cardPapers.length === 0 && cardChildFolders.length === 0)
+    : filtered.length === 0
 
   const toggleSelectAll = (value: boolean): void => {
     setSelected((current) => {
@@ -786,7 +804,6 @@ export function LibraryPanel({
             })}
           </div>
           <div className='flex items-center gap-0.5'>
-            {columnSettings}
             {actions}
           </div>
         </div>
@@ -844,14 +861,15 @@ export function LibraryPanel({
           ) : (
             <LibraryCardView
               t={t}
-              papers={filtered}
+              papers={cardPapers}
+              allPapers={papers}
               folders={folders}
-              currentFolder={filter.folder}
-              showChildFolders={showChildFoldersInCards}
+              childFolders={cardChildFolders}
               selected={selected}
-              ctx={ctx}
               busy={busy || loading}
               copyFormats={copyFormats}
+              workspaceKey={vault?.path || workspaceCwd}
+              loadThumbnail={loadThumbnail}
               actions={rowActions}
               onNavigateFolder={(folderPath) => { setFilter(prev => ({ ...prev, folder: folderPath })) }}
               onRenameFolder={(folder) => { setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name }) }}
@@ -859,7 +877,7 @@ export function LibraryPanel({
             />
           )}
 
-          {filtered.length !== 0 ? null : (
+          {!isEmptyView ? null : (
             <div className='sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
               <span>{!loaded ? t('loading') : vault?.path === '' ? t('vaultMissing') : loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
               {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>

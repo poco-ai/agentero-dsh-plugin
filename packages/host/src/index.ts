@@ -56,6 +56,7 @@ import {
   type CitationCheckInputItem,
 } from './pdf-citations.js'
 import { listVaultPdfVariants, locateVaultPdf, readVaultPdf, saveVaultTranslatedPdf } from './pdf-file.js'
+import { renderPdfCoverThumbnail } from './thumbnail.js'
 import { registerTools, type ToolExecutionContext } from './tools.js'
 import {
   createRichTranslator,
@@ -196,6 +197,7 @@ const MERMAID_JS_PATH = '/agentero/api/mermaid.js'
 
 /** PDF bytes, variants, bookmarks, CJK font, sidecar translations, layout regions, and citations. */
 const PDF_PATH = '/agentero/api/pdf'
+const PDF_THUMBNAIL_PATH = '/agentero/api/pdf/thumbnail'
 const PDF_VARIANTS_PATH = '/agentero/api/pdf/variants'
 const PDF_BOOKMARKS_PATH = '/agentero/api/pdf/bookmarks'
 const PDF_CJK_FONT_PATH = '/agentero/api/pdf/cjk-font'
@@ -1331,6 +1333,36 @@ async function handlePdf(settings: HostSettings, req: IncomingMessage, res: Serv
   res.setHeader('content-type', 'application/pdf')
   res.setHeader('cache-control', 'no-store')
   res.end(result.bytes)
+}
+
+async function handlePdfThumbnail(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'GET') {
+    res.statusCode = 405
+    res.setHeader('allow', 'GET')
+    res.end()
+    return
+  }
+  if (!requireVault(settings, res)) return
+  const ref = queryParam(req, 'ref')
+  if (ref === null || ref.trim() === '') {
+    sendJson(res, 400, { error: 'invalid path' })
+    return
+  }
+  const located = await locateVaultPdf(settings.vault, ref)
+  if (located.status !== 200) {
+    sendJson(res, located.status, { error: located.error })
+    return
+  }
+  const png = await renderPdfCoverThumbnail(located.realPath)
+  if (png === null) {
+    sendJson(res, 404, { error: 'thumbnail unavailable' })
+    return
+  }
+  res.statusCode = 200
+  res.setHeader('content-type', 'image/png')
+  res.setHeader('content-length', String(png.length))
+  res.setHeader('cache-control', 'private, max-age=300')
+  res.end(png)
 }
 
 async function handlePdfVariants(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -2491,6 +2523,10 @@ async function handleApi(
   // PDF, Marks & Translation routes
   if (pathname === PDF_PATH) {
     await handlePdf(settings, req, res)
+    return
+  }
+  if (pathname === PDF_THUMBNAIL_PATH) {
+    await handlePdfThumbnail(settings, req, res)
     return
   }
   if (pathname === PDF_VARIANTS_PATH) {

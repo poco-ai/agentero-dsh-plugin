@@ -207,6 +207,12 @@ export function apply(ctx: Context): void {
         signal.throwIfAborted()
         return service.thumbnail(bytes)
       },
+      async loadThumbnail(ref, signal) {
+        const params = new URLSearchParams({ ref })
+        const response = await request(`/agentero/api/pdf/thumbnail?${params.toString()}`, { signal })
+        if (!response.ok) return null
+        return response.blob()
+      },
       async openCitation(uri) {
         const cwd = getWorkspace()
         const result = await post('/agentero/api/citation/resolve', { uri }) as { kind: 'paper' | 'note', target: string }
