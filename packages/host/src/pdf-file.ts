@@ -55,9 +55,10 @@ function classifyVariantFilename(filename: string): { id: string, kind: 'transla
   return { id, kind, ...(lang !== undefined ? { lang } : {}) }
 }
 
-async function readRegularFile(realPath: string): Promise<PdfReadResult> {
+async function readRegularFile(realPath: string, maxBytes = Infinity): Promise<PdfReadResult> {
   const stat = await lstat(realPath)
   if (!stat.isFile()) return { status: 400, error: 'invalid path' }
+  if (stat.size > maxBytes) return { status: 400, error: 'PDF too large for card preview' }
   return { status: 200, bytes: await readFile(realPath) }
 }
 
@@ -369,8 +370,9 @@ export async function readVaultPdf(
   vault: string,
   rawRef: string,
   variant?: string | null,
+  maxBytes?: number,
 ): Promise<PdfReadResult> {
   const located = await locateVaultPdf(vault, rawRef, variant)
   if (located.status !== 200) return located
-  return readRegularFile(located.realPath)
+  return readRegularFile(located.realPath, maxBytes)
 }

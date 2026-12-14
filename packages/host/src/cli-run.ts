@@ -175,6 +175,13 @@ export async function runCliJson(
 /** Largest `--limit` every listing accepts. */
 export const CLI_PAGE_LIMIT = 200
 
+export async function pagedCommand(bin: string, args: string[], timeout: number, children: Set<ChildProcess>, label: string): Promise<CliJson> {
+  const result = await collectPages((page, name) => runCliJson(bin, page, timeout, children, name), args, label)
+  if (!result.ok) return result
+  const data = { items: result.items, truncated: result.more }
+  return { ok: true, data, raw: JSON.stringify(data) }
+}
+
 /** Pages one listing may span; a cursor that never advances cannot hang a request. */
 const MAX_PAGES = 500
 

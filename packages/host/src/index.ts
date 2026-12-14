@@ -38,7 +38,7 @@ import { deleteMark, readMarks, updateMark, writeMark, type MarkKind, type MarkR
 import {
   createVaultNote,
   createVaultNotesFolder,
-  deleteVaultNote,
+  deleteVaultNote, noteRevision, saveAtRevision, serialized,
   listPaperNotes,
   listVaultNoteTree,
   locateVaultPath,
@@ -645,6 +645,7 @@ async function handlePapersUpdate(
   const result = await updatePaperMetadata(settings, {
     ref,
     ...(typeof body.revision === 'string' ? { revision: body.revision } : {}),
+    ...(typeof body.paperRevision === 'string' ? { paperRevision: body.paperRevision } : {}),
     ...(typeof body.title === 'string' ? { title: body.title } : {}),
     ...(authors !== undefined ? { authors } : {}),
     ...(typeof body.venue === 'string' ? { venue: body.venue } : {}),
@@ -852,7 +853,12 @@ async function handleNotesList(settings: HostSettings, req: IncomingMessage, res
   sendJson(res, 200, { notes: tree.notes, folders: tree.folders })
 }
 
-async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse, children: Set<ChildProcess>): Promise<void> {
+  const trash = async (file: string) => {
+    const removed = await deletePaper(settings, file, children)
+    if (removed.status !== 200) return { status: 409 as const, error: removed.error }
+    return { status: 200 as const, path: file }
+  }
   if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
     res.statusCode = 405
     res.setHeader('allow', 'GET, PUT, POST, DELETE')
@@ -869,7 +875,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
     }
     const result = await readVaultFile(settings.vault, rawPath)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path, text: result.text })
+      sendJson(res, 200, { path: result.path, text: result.text, revision: noteRevision(settings.vault, result.text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -893,9 +899,12 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
-    const result = await writeVaultNote(settings.vault, rawPath, text)
+    const expected = req.headers['if-match']
+    const result = typeof expected === 'string'
+      ? await saveAtRevision(settings.vault, rawPath, text, expected)
+      : await writeVaultNote(settings.vault, rawPath, text)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path })
+      sendJson(res, 200, { path: result.path, revision: noteRevision(settings.vault, text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -913,7 +922,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath.trim())
+    const deleted = await deleteVaultNote(settings.vault, targetPath.trim(), trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -976,7 +985,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath)
+    const deleted = await deleteVaultNote(settings.vault, targetPath, trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -1296,7 +1305,7 @@ async function handlePdfCitationCheck(
           : {}),
     })
   }
-  const checked = await checkPaperCitations(settings, items, children)
+  const checked = await checkPaperCitations(settings, items, children, fetch, body.online === true)
   sendJson(res, 200, checked)
 }
 
@@ -1314,7 +1323,8 @@ async function handlePdf(settings: HostSettings, req: IncomingMessage, res: Serv
     return
   }
   const variant = queryParam(req, 'variant')
-  const result = await readVaultPdf(settings.vault, ref, variant)
+  const result = await readVaultPdf(settings.vault, ref, variant,
+    queryParam(req, 'thumbnail') === '1' ? 16 * 1024 * 1024 : undefined)
   if (result.status !== 200) {
     sendJson(res, result.status, { error: result.error })
     return
@@ -1539,6 +1549,16 @@ function markAddFrom(raw: string): MarkAddBody | undefined {
   }
 }
 
+async function markUnchanged(vault: string, ref: string, id: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const expected = req.headers['if-match']
+  if (expected === undefined) return true
+  const latest = await readMarks(vault, ref, '*')
+  const mark = latest.ok && latest.marks.find(entry => entry.id === id)
+  if (mark && noteRevision(vault, JSON.stringify(mark)) === expected) return true
+  sendJson(res, 409, { error: 'Annotation changed. Reload before editing.' })
+  return false
+}
+
 async function handleMarks(
   settings: HostSettings,
   req: IncomingMessage,
@@ -1565,7 +1585,8 @@ async function handleMarks(
       sendJson(res, result.status, { error: result.error })
       return
     }
-    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey, marks: result.marks })
+    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey,
+      marks: result.marks.map(mark => ({ ...mark, revision: noteRevision(settings.vault, JSON.stringify(mark)) })) })
     return
   }
   if (req.method === 'PATCH' || req.method === 'PUT') {
@@ -1583,6 +1604,7 @@ async function handleMarks(
         ? body.note
         : undefined
     const color = typeof body.color === 'string' ? body.color : undefined
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const patched = await updateMark(settings.vault, {
       ref,
       id,
@@ -1619,6 +1641,7 @@ async function handleMarks(
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const removed = await deleteMark(settings.vault, ref, id)
     if (!removed.ok) {
       sendJson(res, removed.status, { error: removed.error })
@@ -1853,7 +1876,7 @@ async function handleTranslateConfig(
   res.end()
 }
 
-function contextFrom(raw: string): { sessionId: string, text: string } | undefined {
+function contextFrom(raw: string): { sessionId: string, text: string, scope?: string } | undefined {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
@@ -1861,7 +1884,7 @@ function contextFrom(raw: string): { sessionId: string, text: string } | undefin
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId.trim() : ''
     const text = typeof record.text === 'string' ? record.text.trim() : ''
     if (sessionId === '' || text === '') return undefined
-    return { sessionId, text }
+    return { sessionId, text, ...(typeof record.scope === 'string' ? { scope: record.scope } : {}) }
   } catch {
     return undefined
   }
@@ -1887,6 +1910,11 @@ async function handleContext(
   const body = contextFrom(raw)
   if (body === undefined) {
     sendJson(res, 400, { error: 'invalid body' })
+    return
+  }
+  const sender = decodeWorkspaceHeader(req.headers['x-agentero-session'])
+  if ((body.scope && body.scope !== firstHeader(req.headers['x-agentero-vault'])) || (sender && sender !== body.sessionId)) {
+    sendJson(res, 409, { error: 'session changed' })
     return
   }
   const agent = agents.get(body.sessionId)
@@ -2128,6 +2156,11 @@ async function handleExport(
   const body = await readObject(req, res)
   if (body === undefined) return
   const scope = parseExportScope(body.scope)
+  if (('scope' in body && !scope) || ('folder' in body && (typeof body.folder !== 'string' || !body.folder.trim()))
+      || ['papers', 'refs', 'tags'].some(k => k in body && !Array.isArray(body[k]))) {
+    sendJson(res, 400, { error: 'Invalid export selection' })
+    return
+  }
   const papers = Array.isArray(body.papers)
     ? body.papers.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
     : undefined
@@ -2283,7 +2316,7 @@ async function handleApi(
   res: ServerResponse,
   children: Set<ChildProcess>,
   vaultHost: VaultHost,
-  makeTranslator: (effective: HostSettings) => RichTranslateText,
+  makeTranslator: (effective: HostSettings, sessionId: string) => RichTranslateText,
   getTranslateConfig: (effective: HostSettings) => Promise<TranslateConfigSummary>,
   updateTranslateConfig: (patch: { provider?: string, targetLang?: string, presetId?: string, model?: string }) => Promise<TranslateConfigSummary>,
   persistBin: (bin: string) => Promise<void>,
@@ -2471,7 +2504,7 @@ async function handleApi(
     return
   }
   if (pathname === NOTES_FILE_PATH) {
-    await handleNotesFile(settings, req, res)
+    await handleNotesFile(settings, req, res, children)
     return
   }
   if (pathname === NOTES_ASSET_PATH) {
@@ -2521,7 +2554,9 @@ async function handleApi(
     return
   }
   if (pathname === MARKS_PATH) {
-    await handleMarks(settings, req, res, children, makeTranslator(settings))
+    const handle = () => handleMarks(settings, req, res, children, makeTranslator(settings, requestSessionIdOf(req)))
+    if (req.method === 'GET') await handle()
+    else await serialized('marks:' + settings.vault, handle)
     return
   }
   if (pathname === MARK_ASSET_PATH) {
@@ -2533,7 +2568,7 @@ async function handleApi(
     return
   }
   if (pathname === TRANSLATE_PATH) {
-    await handleTranslate(settings, req, res, makeTranslator(settings))
+    await handleTranslate(settings, req, res, makeTranslator(settings, requestSessionIdOf(req)))
     return
   }
   if (pathname === CONTEXT_PATH) {
@@ -2548,6 +2583,34 @@ async function handleApi(
   }
   if (pathname === IMPORT_BIB_PATH) {
     await handleImportBib(settings, req, res, children)
+    return
+  }
+  if (pathname === '/agentero/api/citation/resolve') {
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'POST required' }); return }
+    if (!requireVault(settings, res)) return
+    const body = await readObject(req, res)
+    if (!body) return
+    const uri = body.uri
+    if (typeof uri !== 'string' || !/^agentero:\/\/cite\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(uri) || uri.length > 65536) {
+      sendJson(res, 400, { error: 'Invalid citation' })
+      return
+    }
+    // CLI validates both the vault key and the current resource revision.
+    const result = await runCliJson(await resolveCliBin(settings.agenteroBin),
+      ['--vault', settings.vault, '--json', '--no-input', 'read', uri, '--max-chars', '512'],
+      20000, children, 'agentero read')
+    if (!result.ok) { sendJson(res, 409, { error: result.failure.message }); return }
+    const data = result.data as { source?: string, evidence?: { locator?: { page?: number } }[] }
+    const source = data?.source
+    if (typeof source !== 'string' || !/^(notes|papers)\//.test(source) || /[\\#]/.test(source)
+        || source.split('/').some(p => !p || p === '..' || p === '.')) {
+      sendJson(res, 400, { error: 'Unsupported citation target' })
+      return
+    }
+    const page = data.evidence?.[0]?.locator?.page
+    const note = source.endsWith('.md') && !source.endsWith('/PAPER.md')
+    const target = source.replace(/\/PAPER\.md$/, '')
+    sendJson(res, 200, { kind: note ? 'note' : 'paper', target: !note && page && Number.isSafeInteger(page) && page > 0 ? target + '#page=' + page : target })
     return
   }
   if (pathname === IMPORT_PATH) {
@@ -2651,65 +2714,12 @@ export function apply(ctx: Context, config?: Config): void {
     const getDefault = (): DefaultTranslationModel | undefined => ctx.get('agentDefaultModel') as DefaultTranslationModel | undefined
     const sharedTranslationCache = createTranslationCache()
 
-    const lookupSessionController = (): SessionControllerLike | undefined => {
-      try {
-        const fromGet = (ctx as unknown as { get?: (key: string) => unknown }).get?.('sessionController')
-        if (fromGet !== undefined && fromGet !== null && typeof (fromGet as SessionControllerLike).list === 'function') {
-          return fromGet as SessionControllerLike
-        }
-        const direct = (ctx as unknown as { sessionController?: SessionControllerLike }).sessionController
-        if (direct !== undefined && direct !== null && typeof direct.list === 'function') {
-          return direct
-        }
-      } catch {
-        // Optional service
-      }
-      return undefined
-    }
+    // Discovery is read-only. Only the explicit create endpoint initializes a vault.
+    const workspaceResolver = createWorkspaceVaultResolver({})
 
-    const getActiveSessionCwd = async (): Promise<string | undefined> => {
-      const sc = lookupSessionController()
-      if (sc === undefined) return undefined
-      const listed = await sc.list({}, AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]))
-      const items = Array.isArray(listed?.items) ? [...listed.items] : []
-      items.sort((a, b) => {
-        const aPrimary = a.origin !== 'subagent' ? 1 : 0
-        const bPrimary = b.origin !== 'subagent' ? 1 : 0
-        if (aPrimary !== bPrimary) return bPrimary - aPrimary
-        const aRunning = a.running === true ? 1 : 0
-        const bRunning = b.running === true ? 1 : 0
-        if (aRunning !== bRunning) return bRunning - aRunning
-        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
-      })
-      for (const item of items) {
-        if (typeof item.cwd === 'string' && item.cwd.trim() !== '') {
-          return item.cwd.trim()
-        }
-      }
-      return undefined
-    }
-
-    const workspaceResolver = createWorkspaceVaultResolver({
-      async initVault(realDir) {
-        const created = await runCliJson(
-          await resolveCliBin(settings.agenteroBin),
-          ['--json', '--no-input', 'vault', 'create', realDir],
-          VAULT_CREATE_TIMEOUT_MS,
-          children,
-          'agentero vault create',
-        )
-        if (!created.ok) {
-          throw new Error(created.failure.message)
-        }
-        const record = created.data
-        const createdPath = record !== null && typeof record === 'object' ? (record as { path?: unknown }).path : undefined
-        return typeof createdPath === 'string' && createdPath.trim() !== '' ? createdPath.trim() : realDir
-      },
-      getActiveSessionCwd,
-    })
-
-    const makeTranslator = (effective: HostSettings): RichTranslateText => {
-      const base = createRichTranslator(effective, getLlm, getDefault, { cache: sharedTranslationCache })
+    const makeTranslator = (effective: HostSettings, sessionId: string): RichTranslateText => {
+      const routed = Object.assign(Object.create(effective) as HostSettings, { routingSessionId: sessionId || noteRevision(effective.vault, 'translation') })
+      const base = createRichTranslator(routed, getLlm, getDefault, { cache: sharedTranslationCache })
       return (text, options, signal) => base(text, options, AbortSignal.any([signal, lifetime.signal]))
     }
 
@@ -2781,7 +2791,7 @@ export function apply(ctx: Context, config?: Config): void {
         const directCwd = exec?.agent?.session?.header?.cwd?.trim()
         const activeCwd = directCwd !== undefined && directCwd !== ''
           ? directCwd
-          : await getActiveSessionCwd().catch(() => undefined)
+          : undefined
         if (activeCwd !== undefined && activeCwd !== '') {
           const resolved = await workspaceResolver.resolve(settings, activeCwd)
           if (resolved.path !== '') return resolved.path

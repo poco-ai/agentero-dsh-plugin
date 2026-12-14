@@ -34,6 +34,7 @@ export interface SettingsCliStatus {
   available: boolean
   /** False when the CLI predates the commands this plugin calls. */
   supported: boolean
+  extendedExport?: boolean
   minimumVersion: string
   version: string | null
   bin: string | null
@@ -306,7 +307,7 @@ function CliStatusBadge({ status, loading, t }: {
     </span>
   }
   return <span className="flex items-center gap-1 text-xs text-muted-foreground" title={status.bin ?? undefined}>
-    <Check className="size-3" aria-hidden />{t('cliReady')}{version}
+    <Check className="size-3" aria-hidden />{t('cliReady')}{version} · {status.extendedExport ? 'CLI' : 'Local'} export
   </span>
 }
 

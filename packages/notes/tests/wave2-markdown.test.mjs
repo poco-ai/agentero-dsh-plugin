@@ -232,3 +232,12 @@ test('local image asset resolution, width syntax, and Wave-2 editor triggers wor
   assert.equal(computeBlockMoveIndex(3, 1, 'top'), 1)
   assert.equal(computeBlockMoveIndex(1, 1, 'bottom'), null)
 })
+
+test('CJK emphasis adjacent to punctuation survives editing alongside math and code', async () => {
+  const { save, read } = await harnessPromise
+  const input = '**定义：**中文🙂\n\n`**代码：**原文`\n\n$E=mc^2$'
+  assert.match(JSON.stringify(read(input)), /"bold":true/)
+  const saved = save(input)
+  assert.equal(saved.trim(), input)
+  assert.equal(save(saved), saved)
+})

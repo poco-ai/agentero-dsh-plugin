@@ -30,9 +30,9 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5"
+    "@deepseek-ai/cordis": ">=4.0.5 <4.1.0 || 4.0.6-alpha.2"
   },
-  "dependencies": {
+  "devDependencies": {
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.554.0",

@@ -303,20 +303,6 @@ function parseYamlScalar(raw: string): unknown {
   return trimmed
 }
 
-function formatYamlValue(value: unknown): string {
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  if (Array.isArray(value)) {
-    return `[${value.map(item => JSON.stringify(String(item))).join(', ')}]`
-  }
-  const str = String(value ?? '')
-  if (str === '') return '""'
-  if (/[\r\n:#{}[\],&*?|<>=!%@`"'\\]/.test(str) || /^\s|\s$/.test(str) || /^(?:true|false|null|~|-?\d+(?:\.\d+)?)$/i.test(str)) {
-    return JSON.stringify(str)
-  }
-  return str
-}
-
 export interface ParsedPaperFrontmatter {
   hasFrontmatter: boolean
   fields: Record<string, unknown>
@@ -402,6 +388,8 @@ export function extractCustomPropertiesFromFrontmatter(
   return out
 }
 
+import { parseDocument } from 'yaml'
+
 export function updatePaperFrontmatter(
   existingMarkdown: string,
   patch: {
@@ -440,13 +428,18 @@ export function updatePaperFrontmatter(
     }
   }
 
-  const entries = Object.entries(fields).filter(([, v]) => v !== undefined)
-  if (entries.length === 0) {
-    return parsed.body
+  const match = /^---[ \t]*\r?\n([\s\S]*?)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m.exec(existingMarkdown)
+  if (existingMarkdown.startsWith('---') && !parsed.hasFrontmatter) throw new Error('Invalid frontmatter')
+  const doc = parseDocument(parsed.hasFrontmatter && match ? match[1] ?? '' : '')
+  if (doc.errors.length) throw new Error('Invalid frontmatter')
+  for (const key of Object.keys(parsed.fields)) {
+    if (!Object.hasOwn(fields, key)) doc.delete(key)
   }
-  const yamlLines = entries.map(([k, v]) => `${k}: ${formatYamlValue(v)}`)
-  const bodyPart = parsed.body.startsWith('\n') ? parsed.body.slice(1) : parsed.body
-  return `---\n${yamlLines.join('\n')}\n---\n${bodyPart}`
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== parsed.fields[key]) doc.set(key, value)
+  }
+  if (!doc.contents) return parsed.body
+  return '---\n' + doc.toString({ lineWidth: 0 }) + '---\n' + parsed.body
 }
 
 // ---------------------------------------------------------------------------

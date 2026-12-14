@@ -1,4 +1,5 @@
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import * as path from 'node:path'
 
 /** Markdown files returned from one vault `notes` directory. */
@@ -398,6 +399,48 @@ export async function locateVaultPath(vault: string, rawPath: string): Promise<
  * Create or replace `papers/<...>/*.md`.
  * The containing directory inside `papers/` must already exist; this does not create missing paper folders.
  */
+async function replaceMarkdown(filename: string, text: string, exists: boolean): Promise<void> {
+  if (!exists) return writeFile(filename, text, { encoding: 'utf8', flag: 'wx' })
+  const tmp = filename + '.' + randomUUID() + '.tmp'
+  try {
+    const before = await lstat(filename)
+    if (!before.isFile()) throw new Error(INVALID_PATH)
+    await writeFile(tmp, text, { flag: 'wx', mode: before.mode })
+    const current = await lstat(filename)
+    if (current.ino !== before.ino || current.mtimeMs !== before.mtimeMs) throw new Error('File changed during save')
+    await rename(tmp, filename)
+  } finally {
+    await rm(tmp, { force: true })
+  }
+}
+
+export function noteRevision(vault: string, text: string): string {
+  return createHash('sha256').update(vault).update('\0').update(text).digest('hex')
+}
+
+const pending = new Map<string, Promise<void>>()
+
+export async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = pending.get(key) ?? Promise.resolve()
+  const result = previous.then(work)
+  const tail = result.then(() => {}, () => {})
+  pending.set(key, tail)
+  try { return await result } finally {
+    if (pending.get(key) === tail) pending.delete(key)
+  }
+}
+
+export function saveAtRevision(vault: string, file: string, text: string, expected: string): Promise<NoteWriteResult> {
+  return serialized<NoteWriteResult>(path.resolve(vault, file), async () => {
+    const before = await readVaultFile(vault, file)
+    if (before.status === 404 && expected === 'missing') return createVaultNote(vault, file, text)
+    if (before.status !== 200 || noteRevision(vault, before.text) !== expected) {
+      return { status: 409, error: 'Note changed. Reload before saving.' }
+    }
+    return writeVaultNote(vault, file, text)
+  })
+}
+
 async function writePaperNotes(vault: string, relative: string, text: string, exclusive: boolean): Promise<NoteWriteResult> {
   const located = await locateVaultPath(vault, relative)
   if (!located.ok) return { status: located.status, error: located.error }
@@ -438,7 +481,7 @@ async function writePaperNotes(vault: string, relative: string, text: string, ex
     if (!fileStat.isFile()) return { status: 400, error: INVALID_PATH }
   }
   try {
-    await writeFile(lexical, text, { encoding: 'utf8', flag: exists ? 'w' : 'wx' })
+    await replaceMarkdown(lexical, text, exists)
   } catch (error) {
     if (ioCode(error) === 'EEXIST') return { status: 409, error: ALREADY_EXISTS }
     throw error
@@ -547,7 +590,7 @@ async function writeVaultNoteImpl(
   if (checked.exists && exclusive) return { status: 409, error: ALREADY_EXISTS }
   if (!checked.exists) await mkdir(path.dirname(checked.fileLexical), { recursive: true })
   try {
-    await writeFile(checked.fileLexical, text, { encoding: 'utf8', flag: checked.exists ? 'w' : 'wx' })
+    await replaceMarkdown(checked.fileLexical, text, checked.exists)
   } catch (error) {
     if (ioCode(error) === 'EEXIST') return { status: 409, error: ALREADY_EXISTS }
     throw error
@@ -666,7 +709,7 @@ export async function renameVaultNote(vault: string, rawFrom: string, rawTo: str
  * Delete a `.md` note (or subfolder inside `notes/`).
  * Generated `PAPER.md` inside paper folders is protected from note deletion.
  */
-export async function deleteVaultNote(vault: string, rawPath: string): Promise<NoteWriteResult> {
+export async function deleteVaultNote(vault: string, rawPath: string, trash?: (file: string) => Promise<NoteWriteResult>): Promise<NoteWriteResult> {
   const relative = vaultRelative(rawPath)
   if (relative === undefined) return { status: 400, error: INVALID_PATH }
   const root = await vaultDirectory(vault)
@@ -679,6 +722,7 @@ export async function deleteVaultNote(vault: string, rawPath: string): Promise<N
     const stat = await lstat(checked.fileLexical)
     if (stat.isSymbolicLink()) return { status: 400, error: INVALID_PATH }
     if (stat.isFile() && !relative.endsWith('.md')) return { status: 400, error: INVALID_PATH }
+    if (trash) return trash(relative)
     await rm(checked.fileLexical, { recursive: stat.isDirectory() })
     return { status: 200, path: relative }
   }
@@ -705,6 +749,7 @@ export async function deleteVaultNote(vault: string, rawPath: string): Promise<N
       throw error
     }
     if (!stat.isFile() || stat.isSymbolicLink()) return { status: 400, error: INVALID_PATH }
+    if (trash) return trash(relative)
     await rm(lexical)
     return { status: 200, path: relative }
   }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
@@ -72,6 +73,8 @@ export interface EnrichedPaperRow extends PaperRow {
   translatedPdfs: string[]
   noteCount: number
   notesPath: string | null
+  paperRevision?: string
+  desktopProperties?: Record<string, unknown>
   customProperties: Record<string, unknown>
 }
 
@@ -121,6 +124,8 @@ interface Detail {
 }
 
 interface SqliteSupplement {
+  desktop?: Record<string, unknown>
+  detail?: Detail
   citationCount?: number
   addedAt?: string
   updatedAt?: string
@@ -147,7 +152,7 @@ const details = new Map<string, Detail>()
 
 export function invalidatePaperDetailCache(revision?: string): void {
   if (revision !== undefined && revision !== '') {
-    details.delete(revision)
+    for (const key of details.keys()) if (key.endsWith('\0' + revision)) details.delete(key)
   } else {
     details.clear()
   }
@@ -182,8 +187,9 @@ function briefOf(value: unknown): Brief | undefined {
   }
 }
 
-async function detailOf(call: CliCall, brief: Brief): Promise<Detail | undefined> {
-  const cached = details.get(brief.revision)
+async function detailOf(call: CliCall, brief: Brief, vault = ''): Promise<Detail | undefined> {
+  const key = [vault, brief.path, brief.revision].join('\0')
+  const cached = details.get(key)
   if (cached !== undefined) return cached
   const result = await call(['paper', 'get', brief.path], 'agentero paper get')
   if (!result.ok) return undefined
@@ -203,7 +209,7 @@ async function detailOf(call: CliCall, brief: Brief): Promise<Detail | undefined
     notesAsset: assets !== undefined && textOf(assets.notes) !== '' ? textOf(assets.notes) : null,
   }
   if (details.size >= DETAIL_CACHE_LIMIT) details.clear()
-  details.set(brief.revision, detail)
+  details.set(key, detail)
   return detail
 }
 
@@ -237,13 +243,13 @@ async function fetchVaultTags(call: CliCall): Promise<{ colors: Map<string, stri
 async function mapConcurrent<T, R>(
   items: readonly T[],
   limit: number,
-  task: (item: T) => Promise<R>,
+  task: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
   const results: R[] = new Array(items.length)
   let next = 0
   const worker = async (): Promise<void> => {
     for (let index = next++; index < items.length; index = next++) {
-      results[index] = await task(items[index])
+      results[index] = await task(items[index], index)
     }
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()))
@@ -339,8 +345,12 @@ function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(dbFile, { readOnly: true })
+    const columns = new Set(db.prepare('PRAGMA table_info(papers)').all().map(row => row.name))
+    const fields = ['authors_json','date','publication','doi','arxiv_id','status','abstract']
+    const full = fields.every(field => columns.has(field))
     const rows = db.prepare(`
-      SELECT
+      SELECT ${columns.has('custom_props_json') ? 'custom_props_json,' : ''}
+        ${full ? fields.join(',') + ',' : ''}
         path, type, citation_count, added_at, updated_at,
         volume, issue, pages, publisher, place, series, language,
         isbn, issn, pmid, pdf_url, html_url, source_url,
@@ -362,7 +372,20 @@ function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
       const citationCount = typeof r.citation_count === 'number' && Number.isFinite(r.citation_count)
         ? r.citation_count
         : undefined
+      let detail: Detail | undefined
+      if (full) {
+        try {
+          const date = textOf(r.date)
+          detail = { date, year: /^\d{4}/.exec(date)?.[0] ?? '', authors: stringsOf(JSON.parse(String(r.authors_json))),
+            venue: textOf(r.publication), doi: textOf(r.doi), arxivId: textOf(r.arxiv_id),
+            status: textOf(r.status), abstract: textOf(r.abstract), pdfAsset: null, notesAsset: null }
+        } catch { /* malformed rows fall back to paper get */ }
+      }
+      let desktop: Record<string, unknown> | undefined
+      try { desktop = recordOf(JSON.parse(String(r.custom_props_json ?? '{}'))) } catch { /* invalid sidecar */ }
       map.set(p, {
+        ...(desktop ? { desktop } : {}),
+        ...(detail ? { detail } : {}),
         ...(citationCount !== undefined ? { citationCount } : {}),
         ...(textOf(r.added_at) !== '' ? { addedAt: textOf(r.added_at) } : {}),
         ...(textOf(r.updated_at) !== '' ? { updatedAt: textOf(r.updated_at) } : {}),
@@ -406,6 +429,8 @@ async function probeDiskPaperAssets(
   frontmatterFields: Record<string, unknown>
   frontmatterAbstract?: string
   frontmatterReadAt?: string
+  paperRevision?: string
+  desktopProperties?: Record<string, unknown>
   customProperties: Record<string, unknown>
 }> {
   if (vault.trim() === '') {
@@ -431,6 +456,7 @@ async function probeDiskPaperAssets(
   let frontmatterFields: Record<string, unknown> = {}
   let frontmatterAbstract: string | undefined
   let frontmatterReadAt: string | undefined
+  let paperRevision = 'missing'
   let customProperties: Record<string, unknown> = {}
 
   const dirLexical = path.join(vault, ...paperPath.split('/'))
@@ -450,6 +476,7 @@ async function probeDiskPaperAssets(
       if (hasPaperMd) {
         try {
           const rawPaperMd = await readFile(path.join(dirLexical, 'PAPER.md'), 'utf8')
+          paperRevision = createHash('sha256').update(rawPaperMd).digest('hex')
           if (rawPaperMd.startsWith('---') || rawPaperMd.startsWith('\ufeff---')) {
             const parsed = parsePaperFrontmatter(rawPaperMd)
             if (parsed.hasFrontmatter) {
@@ -481,7 +508,7 @@ async function probeDiskPaperAssets(
     frontmatterFields,
     ...(frontmatterAbstract !== undefined ? { frontmatterAbstract } : {}),
     ...(frontmatterReadAt !== undefined ? { frontmatterReadAt } : {}),
-    customProperties,
+    customProperties, paperRevision,
   }
 }
 
@@ -535,16 +562,31 @@ export async function queryEnrichedPapers(
     if (brief !== undefined) briefs.push(brief)
   }
   const selected = briefs.slice(0, limit)
+  const supplements = readCatalogSupplements(vault)
   const [found, tagData, customSchema, readingLog] = await Promise.all([
-    mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => detailOf(call, brief)),
+    mapConcurrent(selected, DETAIL_CONCURRENCY, async (brief) => supplements.get(brief.path)?.detail ?? detailOf(call, brief, vault)),
     fetchVaultTags(call),
     readCustomPropertiesSchema(vault),
     readPaperReadingLog(vault),
   ])
+  // Read desktop option IDs without copying display names into PAPER.md.
+  const labels = new Map<string, { name: string, options: Map<string, string> }>()
+  try {
+    const file = path.join(vault, '.agentero', 'properties.json')
+    const stat = await lstat(file)
+    if (stat.isFile() && stat.size < 2_000_000) {
+      for (const def of JSON.parse(await readFile(file, 'utf8')).properties) {
+        if (typeof def.id !== 'string' || typeof def.name !== 'string') continue
+        const options = new Map<string, string>()
+        for (const opt of def.options ?? []) {
+          if (typeof opt.id === 'string' && typeof opt.name === 'string') options.set(opt.id, opt.name)
+        }
+        labels.set(def.id, { name: def.name, options })
+      }
+    }
+  } catch { /* Desktop definitions are optional. */ }
   const definedPropIds = new Set(customSchema.map(prop => prop.id))
-  const supplements = readCatalogSupplements(vault)
-  const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => {
-    const idx = selected.indexOf(brief)
+  const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief, idx) => {
     return probeDiskPaperAssets(vault, brief.path, found[idx], definedPropIds)
   })
   const allCatalogPaths = new Set(briefs.map(b => b.path))
@@ -595,6 +637,11 @@ export async function queryEnrichedPapers(
       translatedPdfs: assets.translatedPdfs,
       noteCount: assets.noteCount,
       notesPath: assets.notesPath,
+      paperRevision: assets.paperRevision ?? 'missing',
+      desktopProperties: Object.fromEntries(Object.entries(supp?.desktop ?? {}).map(([id, value]) => {
+        const def = labels.get(id)
+        return [def ? def.name + ' (' + id + ')' : id, def?.options.get(String(value)) ?? value]
+      })),
       customProperties: assets.customProperties,
     }
     rows.push(enriched)

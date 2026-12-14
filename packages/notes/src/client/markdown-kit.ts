@@ -40,7 +40,10 @@ import { remarkWikiLinks, wikiLinkRules } from './wikilink-model'
  * 3. `remarkColumns` extracts `::::columns` / `:::columns` containers using the math-aware parser.
  * 4. `remarkHighlightMark`, `remarkWikiLinks`, and `remarkCallouts` transform mdast nodes and attach `toMarkdownExtensions`.
  */
+import remarkCjkFriendly from 'remark-cjk-friendly'
+
 export const noteRemarkPlugins = [
+  remarkCjkFriendly,
   remarkMath,
   remarkGfm,
   remarkNoteSource,

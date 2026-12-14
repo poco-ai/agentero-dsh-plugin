@@ -41,12 +41,13 @@ export function ReferencesPanel({
   verdicts: ReadonlyMap<string, PdfCitationCheckResult>
   checking: boolean
   checkError: string
-  onRunCheck: () => void
+  onRunCheck: (online: boolean) => void
   onImportReference: (item: PdfReferenceItem) => Promise<void>
   onOpenPaper: (paperPath: string) => void
   onJumpToReference: (item: PdfReferenceItem) => void
   t: PdfT
 }): ReactNode {
+  const [online, setOnline] = useState(false)
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [importingIds, setImportingIds] = useState<Set<string>>(() => new Set())
@@ -62,7 +63,7 @@ export function ReferencesPanel({
       if (!v) continue
       if (v.status === 'verified') verified += 1
       else if (v.status === 'suspect') suspect += 1
-      else notFound += 1
+      else if (v.status === 'not_found') notFound += 1
     }
     return { total: references.length, verified, suspect, notFound, checked: verdicts.size > 0 }
   }, [references, verdicts])
@@ -139,6 +140,10 @@ export function ReferencesPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1.5 border-b border-border/70 p-2">
+        <label className="flex items-center gap-1 text-xs">
+          <input type="checkbox" checked={online} onChange={event => setOnline(event.target.checked)} />
+          {t('referencesOnline')}
+        </label>
         <div className="flex items-center gap-1.5">
           <input
             type="search"
@@ -153,7 +158,7 @@ export function ReferencesPanel({
             variant="secondary"
             data-check-citations-btn
             disabled={checking}
-            onClick={onRunCheck}
+            onClick={() => onRunCheck(online)}
             className="shrink-0 gap-1"
           >
             {checking ? (
@@ -239,6 +244,8 @@ export function ReferencesPanel({
                         <AlertTriangle className="size-2.5" aria-hidden />
                         {t('referencesFilterSuspect')}
                       </span>
+                    ) : verdict?.status === 'offline' || verdict?.status === 'unavailable' ? (
+                      <span>{t(verdict.status === 'offline' ? 'referencesOffline' : 'referencesUnavailable')}</span>
                     ) : verdict?.status === 'not_found' ? (
                       <span className="inline-flex items-center gap-0.5 rounded bg-destructive/10 px-1.5 py-px text-[10px] font-medium text-destructive">
                         <CircleSlash className="size-2.5" aria-hidden />

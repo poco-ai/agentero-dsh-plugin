@@ -113,3 +113,14 @@ test('BibTeX, RIS and CSL-JSON decode HTML entities, disambiguate citekeys and f
   assert.equal(parsed.length, 1)
   assert.deepEqual(parsed[0].author[0], { literal: '张三' })
 })
+
+test('empty explicit selections never export the entire catalog', () => {
+  for (const input of [{ papers: [] }, { refs: [' '] }, { tags: [] }, { folder: ' ' },
+    { scope: { kind: 'paths', paths: [] } }, { refs: ['missing'] }]) {
+    assert.equal(generateLocalExport([journalRecord], input).count, 0)
+  }
+  const all = generateLocalExport([journalRecord], {})
+  assert.equal(all.count, 1)
+  assert.equal(all.backend, 'local')
+  assert.equal(all.preflight, true)
+})

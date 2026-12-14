@@ -253,7 +253,8 @@ export function ExportDialog({ t, state, onClose, papers, viewPaths, folder, exp
             <div className='rounded-lg border border-border/60'>
               <button type='button' className={cn(controlReset, 'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs')} aria-expanded={issuesOpen} onClick={() => { setIssuesOpen(value => !value) }}>
                 <AlertTriangle className='size-3.5 shrink-0 text-amber-500' aria-hidden />
-                <span className='flex-1 truncate'>{t('checkSummary', { warnings: preview.warnings.length, skipped: preview.skipped.length })}</span>
+                <span className='flex-1 truncate'>{preview.backend === 'cli' ? 'CLI · ' : preview.backend === 'local' ? t('exportLocal') + ' · ' : ''}
+                  {preview.preflight === false ? t('noPreflight') : t('checkSummary', { warnings: preview.warnings.length, skipped: preview.skipped.length })}</span>
               </button>
               {issuesOpen ? (
                 <div className='max-h-32 overflow-y-auto border-t border-border/60 px-3 py-1'>

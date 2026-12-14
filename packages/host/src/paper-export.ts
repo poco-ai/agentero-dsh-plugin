@@ -68,6 +68,8 @@ export interface ExportPreflightReport {
 }
 
 export interface ExportPayload {
+  backend: 'cli' | 'local'
+  preflight: boolean
   format: ExportFormatId
   style?: CitationStyleId
   content: string
@@ -141,9 +143,12 @@ export function filterRecordsForExport(
     : !(request.flat ?? false)
   const tags = (request.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)
 
+  if ((request.tags && !tags.length) || (folder !== undefined && !folder.trim())) {
+    return { selected: [], effectiveScope: { kind: 'paths', paths: [] } }
+  }
   let effectiveScope: ExportScope = { kind: 'all' }
   let rows: ExportablePaperRecord[]
-  if (Array.isArray(explicitPaths) && explicitPaths.length > 0) {
+  if (Array.isArray(explicitPaths)) {
     effectiveScope = { kind: 'paths', paths: explicitPaths }
     const byPath = new Map<string, ExportablePaperRecord>()
     const byId = new Map<string, ExportablePaperRecord>()
@@ -1173,6 +1178,8 @@ export function generateLocalExport(
   }
   const { filename, ext } = suggestedExportFilename(effectiveScope, format, style)
   return {
+    backend: 'local',
+    preflight: true,
     format,
     ...(style !== undefined ? { style } : {}),
     content,

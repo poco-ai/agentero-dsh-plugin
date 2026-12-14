@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -224,7 +224,7 @@ test('HTTP routes serve translate/config, pdf/variants and multi-note CRUD end-t
   const mutated = []
   const liveConfig = {
     vault,
-    agenteroBin: 'agentero',
+    agenteroBin: path.join(vault, 'missing-test-cli'),
     translationEngine: 'auto',
     translationTargetLang: 'zh-CN',
   }
@@ -317,7 +317,9 @@ test('HTTP routes serve translate/config, pdf/variants and multi-note CRUD end-t
       method: 'DELETE',
       headers,
     })
-    assert.equal(delRes.status, 200)
+    // A missing trash provider must not fall back to permanent deletion.
+    assert.equal(delRes.status, 409)
+    assert.equal(await readFile(path.join(vault, 'papers/1706.03762/summary.md'), 'utf8'), '# New Idea\n')
   } finally {
     cleanupEffect?.()
     await new Promise((resolve) => server.close(resolve))

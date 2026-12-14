@@ -142,7 +142,7 @@ export interface WorkspaceVaultResolution {
 
 export interface WorkspaceVaultResolverOptions {
   /** Initializes a plain workspace directory via `agentero vault create <dir>`. */
-  initVault: (realDir: string) => Promise<string>
+  initVault?: (realDir: string) => Promise<string>
   /** Optional lookup of the most recently active DSH session's `cwd`. */
   getActiveSessionCwd?: () => Promise<string | undefined>
 }
@@ -183,12 +183,14 @@ export function createWorkspaceVaultResolver(options: WorkspaceVaultResolverOpti
       return { vaultRoot: existing, realCwd }
     }
 
+    const initialize = options.initVault
+    if (!initialize) return null
     let pending = inFlight.get(key)
     if (pending === undefined) {
       pending = (async () => {
         const recheck = await findEnclosingVault(realCwd)
         if (recheck !== null) return recheck
-        const created = await options.initVault(realCwd)
+        const created = await initialize(realCwd)
         const target = created.trim() !== '' ? created.trim() : realCwd
         const validated = await validateVault(target)
         cachedByRealCwd.set(key, validated)

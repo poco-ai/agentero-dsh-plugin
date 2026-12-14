@@ -20,6 +20,7 @@ import {
   ScrollPluginPackage,
   ScrollStrategy,
   useScroll,
+  useScrollCapability,
 } from '@embedpdf/plugin-scroll/react'
 import {
   SelectionLayer,
@@ -416,6 +417,39 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
   // Anchor annotation/figure/wikilink jumps to the target rect, recording Jump-Back origin when requested.
   const jump = props.jump
   const scrollProvides = scroll.provides
+  const positionKey = 'agentero:reading:' + docId
+  const { provides: scrollCapability } = useScrollCapability()
+  const [readyDoc, setReadyDoc] = useState('')
+  const [restored, setRestored] = useState('')
+  useEffect(() => scrollCapability?.onLayoutReady(event => {
+    if (event.documentId === docId) setReadyDoc(event.documentId)
+  }), [scrollCapability, docId])
+  useEffect(() => {
+    if (readyDoc !== docId || !total || !scrollProvides || !zoomProvides || restored === positionKey || !source) return
+    let saved: { page: number, zoom: number } | null = null
+    try { saved = JSON.parse(localStorage.getItem(positionKey) ?? 'null') } catch { /* optional */ }
+    if (jump || !saved || !Number.isInteger(saved.page) || saved.page < 1 || saved.page > total) {
+      setRestored(positionKey)
+      return
+    }
+    // EmbedPDF resets the viewport on layout ready. Apply the stored page
+    // after the zoom layout commits, before enabling persistence.
+    if (saved.zoom >= 0.25 && saved.zoom <= 5 && saved.zoom !== zoomLevel) zoomProvides.requestZoom(saved.zoom)
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        scrollProvides.scrollToPage({ pageNumber: saved.page, behavior: 'instant' })
+        setRestored(positionKey)
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [positionKey, readyDoc, docId, total, scrollProvides, zoomProvides, zoomLevel, source, jump, restored])
+  useEffect(() => {
+    if (!source || !page || !total || restored !== positionKey) return
+    const timer = setTimeout(() => {
+      try { localStorage.setItem(positionKey, JSON.stringify({ page, zoom: zoomLevel })) } catch { /* optional */ }
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [positionKey, page, total, zoomLevel, source, restored])
   useEffect(() => {
     if (jump === undefined) return
     if (jump.recordBack) {

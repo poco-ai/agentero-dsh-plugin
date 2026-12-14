@@ -1,3 +1,4 @@
+import { loadPdfEngine } from './engine'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -63,6 +64,7 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Opener registry and HTTP bridge from the host browser plugin. */
     agentero: {
+      registerThumbnail?(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void
       registerOpener(kind: 'paper' | 'note', opener: (id: string) => void): () => void
       open?(kind: 'paper' | 'note', id: string): boolean
       request(url: string, init?: RequestInit): Promise<Response>
@@ -297,6 +299,18 @@ export function apply(ctx: Context): void {
       return (paper === undefined ? resourceName(address) : lastSegment(paper)) ?? t('title')
     },
   }))
+  ctx.effect(() => ctx.agentero.registerThumbnail?.(async content => {
+    const engine = await loadPdfEngine()
+    const doc = await engine.openDocumentBuffer({ id: 'cover-' + crypto.randomUUID(), content }).toPromise()
+    try {
+      const page = doc.pages[0]
+      if (!page) throw new Error('Missing PDF page')
+      const scaleFactor = Math.min(1, 192 / Math.max(1, page.size.width, page.size.height))
+      return await engine.renderPage(doc, page, { scaleFactor, imageType: 'image/png', withAnnotations: false }).toPromise()
+    } finally {
+      await engine.closeDocument(doc).toPromise().catch(() => undefined)
+    }
+  }) ?? (() => {}))
   ctx.effect(() => ctx.agentero.registerOpener('paper', (id) => {
     const target = parsePaperTarget(id)
     ctx.sidebarRight.openResource(paperAddress(id))
@@ -311,6 +325,11 @@ export function apply(ctx: Context): void {
 
   const makeSessionFace = (sessionId: SessionId): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
     const req = (url: string, init?: RequestInit) => requestFor(sessionId, url, init)
+    const markRevisions = new Map<string, string>()
+    const markHeaders = (ref: string, id: string) => {
+      const revision = markRevisions.get(JSON.stringify([ref, id]))
+      return { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) }
+    }
     return {
       workspace: {
         getSnapshot: () => sessionCwd(sessionId) ?? '',
@@ -346,6 +365,9 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(body) ?? '')
         const data = envelopeData(body)
         const items = Array.isArray(data?.marks) ? data.marks : []
+        for (const item of items) {
+          if (typeof item.revision === 'string') markRevisions.set(JSON.stringify([ref, item.id]), item.revision)
+        }
         let scope = ''
         try {
           scope = (await vaultFor(sessionId)).scope
@@ -390,7 +412,7 @@ export function apply(ctx: Context): void {
       async updateMark(body) {
         const response = await req('/agentero/api/marks', {
           method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
+          headers: markHeaders(body.ref, body.id),
           body: JSON.stringify(body),
           cache: 'no-store',
         })
@@ -400,7 +422,7 @@ export function apply(ctx: Context): void {
       async removeMark(ref, id) {
         const response = await req('/agentero/api/marks', {
           method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
+          headers: markHeaders(ref, id),
           body: JSON.stringify({ ref, id }),
           cache: 'no-store',
         })
@@ -441,11 +463,11 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parsePdfReferences(parsed)
       },
-      async checkCitations(items, signal) {
+      async checkCitations(items, signal, online = false) {
         const response = await req('/agentero/api/pdf/citation-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ items }),
+          body: JSON.stringify({ items, online }),
           signal,
           cache: 'no-store',
         })

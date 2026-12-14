@@ -15,6 +15,7 @@
   "scripts": {
     "build": "node scripts/build-all.mjs",
     "typecheck": "node scripts/build-all.mjs --noEmit",
+    "test": "node scripts/test.mjs",
     "bump": "node scripts/bump-version.mjs",
     "release": "pnpm build && pnpm -r publish --registry=https://registry.npmjs.org"
   },

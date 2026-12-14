@@ -37,6 +37,7 @@ const zh = {
   invalid: '无法读取笔记',
   missing: '找不到笔记',
   readFailed: '无法打开笔记',
+  downloadDraft: '下载未保存的草稿',
   saveFailed: '无法保存笔记',
   edit: '编辑',
   save: '保存',
@@ -207,6 +208,7 @@ const en: typeof zh = {
   invalid: 'Could not read notes',
   missing: 'Note not found',
   readFailed: 'Could not open the note',
+  downloadDraft: 'Download unsaved draft',
   saveFailed: 'Could not save the note',
   edit: 'Edit',
   save: 'Save',
@@ -545,7 +547,7 @@ async function bodyOf(response: Response): Promise<unknown> {
 }
 
 function failure(response: Response, body: unknown): Error {
-  if (response.status === 409) return new Error(errorText(body) ?? 'exists')
+  if (response.status === 409) return Object.assign(new Error(errorText(body) ?? 'exists'), { status: 409 })
   if (response.status === 405 || (response.status === 404 && errorText(body) === undefined)) return new Error('unsupported')
   return new Error(errorText(body) ?? (response.ok ? 'invalid notes response' : ''))
 }
@@ -564,7 +566,7 @@ export const name = 'agentero-notes'
  * Slot, locale and sidebar services. The panels receive note IO through their
  * inject face and do not take the plugin context.
  */
-export const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
+export const inject = ['agentero', 'slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
 
 /**
  * Register the notes library as one page in the session's right sidebar and
@@ -658,6 +660,8 @@ export function apply(ctx: Context): void {
       body: JSON.stringify(payload),
     })
 
+    const revisions = new Map<string, string>()
+    const noteKey = (path: string) => JSON.stringify([sessionId, getSessionCwd(sessionId), path])
     const bound: NotesFace & NotesChat = {
       getWorkspaceCwd: () => getSessionCwd(sessionId),
       subscribeWorkspace: listener => subscribeSessionWorkspace(sessionId, listener),
@@ -665,14 +669,33 @@ export function apply(ctx: Context): void {
         return listingFrom(await call('/agentero/api/notes'))
       },
       async readNote(notePath) {
-        return noteFileFrom(await call(fileUrl(notePath)))
+        const key = noteKey(notePath)
+        const body = await call(fileUrl(notePath))
+        const file = noteFileFrom(body)
+        try {
+          const draft = sessionStorage.getItem('agentero-draft:' + key)
+          if (draft !== null && draft !== file.text) file.draft = draft
+        } catch { /* private browsing */ }
+        revisions.set(key, (body as {revision?:string}).revision ?? 'missing')
+        return file
       },
       async writeNote(notePath, text) {
-        return pathFrom(await call(fileUrl(notePath), {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ text }),
-        }), notePath)
+        const key = noteKey(notePath)
+        const revision = revisions.get(key) ?? 'missing'
+        try {
+          const saved = await call(fileUrl(notePath), {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json', 'if-match': revision },
+            body: JSON.stringify({ text }),
+          })
+          const path = pathFrom(saved, notePath)
+          try { sessionStorage.removeItem('agentero-draft:' + key) } catch { /* private browsing */ }
+          revisions.set(key, (saved as {revision?:string}).revision ?? 'missing')
+          return path
+        } catch (error) {
+          try { sessionStorage.setItem('agentero-draft:' + key, text) } catch { /* editor still holds text */ }
+          throw error
+        }
       },
       async createNote(notePath, text = '') {
         try {
@@ -688,7 +711,13 @@ export function apply(ctx: Context): void {
         return pathFrom(await postFile({ op: 'mkdir', path: folderPath }), folderPath)
       },
       async renameNote(from, to) {
-        return pathFrom(await postFile({ op: 'rename', from, to }), to)
+        const oldKey = noteKey(from)
+        const newKey = noteKey(to)
+        const result = pathFrom(await postFile({ op: 'rename', from, to }), to)
+        const previous = revisions.get(oldKey)
+        if (previous) revisions.set(newKey, previous)
+        revisions.delete(oldKey)
+        return result
       },
       async deleteNote(notePath) {
         try {

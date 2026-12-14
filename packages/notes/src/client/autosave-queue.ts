@@ -68,23 +68,28 @@ export function createAutosaveQueue(
   let chain = Promise.resolve()
   let saved: string | undefined
   let discarded = false
+  let conflict = false
 
   function flush(): Promise<void> {
     clearTimeout(timer)
     timer = undefined
     const text = pending
     pending = undefined
-    if (text === undefined || path === '' || discarded) return chain
+    if (conflict || text === undefined || path === '' || discarded) return chain
     const previous = waitForAutosave(path, write)
     chain = Promise.all([chain, previous]).then(async () => {
-      if (text === saved || discarded) return
+      if (conflict || text === saved || discarded) return
       try {
         await write(path, text)
         saved = text
         onResult()
       } catch (error) {
-        // Keep the draft so a later flush can retry it.
-        pending ??= text
+        // The editor keeps its draft on conflict. Retrying after a different
+        // reader refreshed its revision could silently overwrite the other edit.
+        if (error instanceof Error && 'status' in error && error.status === 409) {
+          conflict = true
+          pending = undefined
+        } else pending ??= text
         onResult(error)
       }
     })

@@ -296,7 +296,11 @@ function CardSelectionMark({ selected }: { selected: boolean }): ReactNode {
 
 function formatAddedCaption(paper: PaperRow, t: LibraryT): string {
   if (paper.addedAt !== '') {
-    return t('addedOn', { date: paper.addedAt.slice(0, 10) })
+    const parsed = Date.parse(paper.addedAt)
+    const date = Number.isNaN(parsed)
+      ? paper.addedAt.slice(0, 10)
+      : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(parsed))
+    return t('addedOn', { date })
   }
   if (paper.year !== '' && paper.venue !== '') return `${paper.year} · ${paper.venue}`
   if (paper.year !== '') return paper.year

@@ -147,7 +147,7 @@ export interface PdfInjected {
   loadLayout: (ref: string, signal?: AbortSignal) => Promise<unknown>
   loadRegions: (ref: string, signal?: AbortSignal) => Promise<unknown>
   loadReferences: (ref: string, signal?: AbortSignal) => Promise<PdfReferenceItem[]>
-  checkCitations: (items: PdfCitationCheckRequestItem[], signal?: AbortSignal) => Promise<PdfCitationCheckResult[]>
+  checkCitations: (items: PdfCitationCheckRequestItem[], signal?: AbortSignal, online?: boolean) => Promise<PdfCitationCheckResult[]>
   importReference: (item: PdfReferenceItem) => Promise<void>
   loadCjkFont: (signal?: AbortSignal) => Promise<Uint8Array | undefined>
   saveTranslatedPdf: (
@@ -379,13 +379,14 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
     return () => { cancelled = true }
   }, [mode, activeVariant?.id, paperPath, workspaceCwd, loadPdf, t])
 
-  const docScope = workspaceCwd !== '' ? `${workspaceCwd}::${paperPath}` : paperPath
+  const [fingerprint, setFingerprint] = useState('')
+  const docScope = JSON.stringify([workspaceCwd, paperPath, fingerprint])
   const targetLang = config.targetLang
   const translateText = useCallback(
     (text: string, signal?: AbortSignal) => translate(text, signal, { to: targetLang }),
     [translate, targetLang],
   )
-  const identity = paperPath === '' || !configReady ? '' : translationIdentity(docScope, config)
+  const identity = paperPath === '' || !configReady || !fingerprint ? '' : translationIdentity(docScope, config)
   const snapshot = useTranslationSnapshot(identity)
   const sync = useMemo(() => createCompareSync(), [docScope, mode === 'compare'])
   const orientation = compareOrientation(areaWidth)
@@ -448,6 +449,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   // Load main PDF + marks whenever `paperPath` or active `workspaceCwd` changes.
   useEffect(() => {
     let cancelled = false
+    setFingerprint('')
     setBytes(undefined)
     setMarks([])
     setMarksLoaded(false)
@@ -464,6 +466,11 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
     setStatus('loading')
     void loadPdf(paperPath).then(async (next) => {
       if (cancelled) return
+      const hash = globalThis.crypto?.subtle
+        ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', next)), n => n.toString(16).padStart(2, '0')).join('')
+        : String(Date.now())
+      if (cancelled) return
+      setFingerprint(hash)
       setBytes(next)
       setStatus('ready')
       try {
@@ -864,7 +871,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   }, [addMark, paperPath, refreshMarks, t])
 
   // Citation Check & Reference Import
-  const handleRunCitationCheck = useCallback(() => {
+  const handleRunCitationCheck = useCallback((online: boolean) => {
     if (references.length === 0 || checkingCitations) return
     setCheckingCitations(true)
     setCitationCheckError('')
@@ -876,7 +883,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
       ...(ref.arxivId === undefined ? {} : { arxivId: ref.arxivId }),
       ...(ref.year === undefined ? {} : { year: ref.year }),
     }))
-    void checkCitations(items).then((results) => {
+    void checkCitations(items, undefined, online).then((results) => {
       const map = new Map<string, PdfCitationCheckResult>()
       for (const r of results) map.set(r.id, r)
       setVerdicts(map)
@@ -1257,6 +1264,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                   />
                 ) : (
                   <AnnotationsPanel
+                    key={docScope}
                     paperPath={paperPath}
                     marks={marks}
                     onJumpToMark={jumpToMark}
