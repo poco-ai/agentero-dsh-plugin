@@ -240,7 +240,7 @@ export function PlateNote({
   const navigateWikiTarget = useCallback(async (rawTarget: string, preResolved?: WikiResolveResult) => {
     const trimmed = rawTarget.trim()
     if (trimmed === '') return
-    const resolved = preResolved ?? (resolveWikiTarget ? await resolveWikiTarget(trimmed) : { kind: 'missing' as const })
+    const resolved = preResolved ?? (resolveWikiTarget ? await resolveWikiTarget(trimmed, notePath) : { kind: 'missing' as const })
     const fragment = extractTargetFragment(trimmed)
 
     if (resolved.kind === 'annotation') {
@@ -295,7 +295,7 @@ export function PlateNote({
       ? cleanPath
       : (cleanPath.startsWith('notes/') ? `${cleanPath}.md` : `notes/${cleanPath}.md`)
     openTarget?.('note', candidateNote)
-  }, [openTarget, resolveWikiTarget])
+  }, [notePath, openTarget, resolveWikiTarget])
 
   const docContextValue = useMemo<NoteDocContextValue>(() => ({
     notePath,
@@ -305,7 +305,8 @@ export function PlateNote({
     exportMode: false,
     expandEmbeds: false,
     searchWikiTargets: async query => (searchWikiTargets ? searchWikiTargets(query) : []),
-    resolveWikiTarget: async target => (resolveWikiTarget ? resolveWikiTarget(target) : { kind: 'missing' }),
+    resolveWikiTarget: async (target, explicitBase) =>
+      (resolveWikiTarget ? resolveWikiTarget(target, explicitBase ?? notePath) : { kind: 'missing' }),
     uploadImageBlob,
     loadAssetDataUrl: async pathOrUrl => (fetchAssetDataUrl ? fetchAssetDataUrl(pathOrUrl) : null),
     loadCjkFont: async () => (fetchCjkFont ? fetchCjkFont() : null),

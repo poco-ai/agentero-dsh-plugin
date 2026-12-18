@@ -4,8 +4,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { apply as applyHost } from '../lib/index.js'
+import { apply as applyHost, Config as HostConfig } from '../lib/index.js'
 import { createRichTranslator, describeTranslateConfig } from '../lib/translate.js'
+import { translationCacheHash } from '../lib/translation/cache.js'
 import {
   applyOpenAiCompatibleTranslatePreset,
   matchOpenAiCompatibleTranslatePreset,
@@ -26,6 +27,7 @@ import {
   findUnknownPlaceholders,
   hasTextPlaceholder,
   matchClientOpenAiPreset,
+  validateExtraBodyJson,
 } from '../src/client/translate-presets.ts'
 
 const signal = () => new AbortController().signal
@@ -210,6 +212,103 @@ test('client settings preset helpers and template validators behave identically 
   assert.deepEqual(findUnknownPlaceholders('Translate {{text}} to {{targetLang}} with {{badVar}}'), ['badVar'])
   assert.equal(hasTextPlaceholder('Quote: {{ text }}'), true)
   assert.equal(hasTextPlaceholder('No placeholder'), false)
+
+  // Extra request body JSON object validation (matching providers.ts)
+  assert.equal(validateExtraBodyJson(''), 'ok')
+  assert.equal(validateExtraBodyJson('   '), 'ok')
+  assert.equal(validateExtraBodyJson('{"temperature": 0.1, "top_p": 0.9}'), 'ok')
+  assert.equal(validateExtraBodyJson('{invalid'), 'invalid_json')
+  assert.equal(validateExtraBodyJson('[1, 2, 3]'), 'invalid_json')
+  assert.equal(validateExtraBodyJson('"hello"'), 'invalid_json')
+  assert.equal(validateExtraBodyJson('null'), 'invalid_json')
+  assert.equal(validateExtraBodyJson('{"model": "gpt-5"}'), 'reserved_key')
+  assert.equal(validateExtraBodyJson('{"messages": []}'), 'reserved_key')
+  assert.equal(validateExtraBodyJson('{"stream": true}'), 'reserved_key')
+
+  // Host Config schema exposes volatile translationGlossary with default ''
+  assert.ok('translationGlossary' in HostConfig.dict)
+})
+
+test('translation cache hash and persistent cache vary with translationGlossary and translationExtraBody', async () => {
+  const baseKey = {
+    text: 'The LLM uses KV cache.',
+    targetLang: 'zh-CN',
+    provider: 'openaiCompatible',
+    model: 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1',
+    systemPrompt: '',
+    userPrompt: '',
+    glossary: '',
+    extraBody: '',
+  }
+  const withGlossary = translationCacheHash({ ...baseKey, glossary: 'KV cache -> 键值缓存' })
+  const withExtraBody = translationCacheHash({ ...baseKey, extraBody: '{"temperature":0.1}' })
+  assert.notEqual(translationCacheHash(baseKey), withGlossary)
+  assert.notEqual(translationCacheHash(baseKey), withExtraBody)
+  assert.notEqual(withGlossary, withExtraBody)
+
+  const vault = await mkdtemp(path.join(tmpdir(), 'agentero-tr-cache-key-'))
+  try {
+    let calls = 0
+    const fakeFetch = async (_url, init) => {
+      calls += 1
+      const body = JSON.parse(init.body)
+      const tag = `temp=${body.temperature ?? 'default'}|hasGloss=${String(body.messages[0].content).includes('键值缓存')}`
+      return new Response(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: `译文(${tag})` } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+
+    const baseSettings = {
+      vault,
+      agenteroSettings: path.join(vault, 'missing.json'),
+      translationEngine: 'openaiCompatible',
+      translationTargetLang: 'zh-CN',
+      translationProvider: '',
+      translationModel: '',
+      translationApiKey: 'test-key',
+      translationBaseUrl: 'https://api.openai.com/v1',
+      translationOpenaiModel: 'gpt-4o-mini',
+      translationGlossary: '',
+      translationExtraBody: '',
+    }
+
+    const t1 = createRichTranslator(baseSettings, () => undefined, () => undefined, { fetchImpl: fakeFetch })
+    const r1 = await t1('The LLM uses KV cache.', {}, signal())
+    assert.equal(r1.cached, false)
+    assert.equal(calls, 1)
+
+    // Identical settings hit cache.
+    const r1Hit = await t1('The LLM uses KV cache.', {}, signal())
+    assert.equal(r1Hit.cached, true)
+    assert.equal(calls, 1)
+
+    // Changing translationGlossary misses cache and re-translates with the new glossary.
+    const t2 = createRichTranslator(
+      { ...baseSettings, translationGlossary: 'KV cache -> 键值缓存' },
+      () => undefined,
+      () => undefined,
+      { fetchImpl: fakeFetch },
+    )
+    const r2 = await t2('The LLM uses KV cache.', {}, signal())
+    assert.equal(r2.cached, false)
+    assert.match(r2.text, /hasGloss=true/)
+    assert.equal(calls, 2)
+
+    // Changing translationExtraBody misses cache and sends new sampling parameter.
+    const t3 = createRichTranslator(
+      { ...baseSettings, translationGlossary: 'KV cache -> 键值缓存', translationExtraBody: '{"temperature":0.7}' },
+      () => undefined,
+      () => undefined,
+      { fetchImpl: fakeFetch },
+    )
+    const r3 = await t3('The LLM uses KV cache.', {}, signal())
+    assert.equal(r3.cached, false)
+    assert.match(r3.text, /temp=0\.7/)
+    assert.equal(calls, 3)
+  } finally {
+    await rm(vault, { recursive: true, force: true })
+  }
 })
 
 test('HTTP routes serve translate/config, pdf/variants and multi-note CRUD end-to-end', async () => {

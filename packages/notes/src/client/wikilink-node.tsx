@@ -253,61 +253,67 @@ function WikiEmbedCard(props: PlateElementProps & { element: WikiSlateNode }): R
     setState({ status: 'loading' })
 
     void (async () => {
-      const resolved = await doc.resolveWikiTarget(fullTarget)
-      if (cancelled) return
+      try {
+        const resolved = await doc.resolveWikiTarget(fullTarget, doc.notePath)
+        if (cancelled) return
 
-      // 1. Embedded Vault Image (`![[photo.png]]` or `![[fig.png|400]]`)
-      if (resolved.kind === 'image' || looksLikeImage) {
-        const candidates = [
-          ...(resolved.assetUrl ? [resolved.assetUrl] : []),
-          ...(resolved.path ? [resolved.path] : []),
-          ...resolveNoteAssetCandidates(doc.notePath, element.value),
-        ]
-        for (const candidate of candidates) {
-          const dataUrl = await doc.loadAssetDataUrl(candidate)
-          if (cancelled) return
-          if (dataUrl !== null) {
-            setState({
-              status: 'ready',
-              resolved: { ...resolved, kind: 'image', path: resolved.path ?? candidate },
-              imageSrc: dataUrl,
-            })
-            return
+        // 1. Embedded Vault Image (`![[photo.png]]` or `![[fig.png|400]]`)
+        if (resolved.kind === 'image' || looksLikeImage) {
+          const candidates = [
+            ...(resolved.assetUrl ? [resolved.assetUrl] : []),
+            ...(resolved.path ? [resolved.path] : []),
+            ...resolveNoteAssetCandidates(doc.notePath, element.value),
+          ]
+          for (const candidate of candidates) {
+            const dataUrl = await doc.loadAssetDataUrl(candidate)
+            if (cancelled) return
+            if (dataUrl !== null) {
+              setState({
+                status: 'ready',
+                resolved: { ...resolved, kind: 'image', path: resolved.path ?? candidate },
+                imageSrc: dataUrl,
+              })
+              return
+            }
           }
+          if (!cancelled) setState({ status: 'missing' })
+          return
         }
-        if (!cancelled) setState({ status: 'missing' })
-        return
-      }
 
-      if (resolved.kind === 'missing') {
-        if (!cancelled) setState({ status: 'missing' })
-        return
-      }
+        if (resolved.kind === 'missing') {
+          if (!cancelled) setState({ status: 'missing' })
+          return
+        }
 
-      // 2. Embedded PDF Highlight / Visual Crop Annotation
-      if (resolved.kind === 'annotation') {
-        const normalized = normalizeResolvedMark(resolved, fullTarget, element.value)
-        let cropSrc: string | null = null
-        for (const candidate of normalized.cropCandidates) {
-          const loaded = await doc.loadAssetDataUrl(candidate)
-          if (cancelled) return
-          if (loaded !== null) {
-            cropSrc = loaded
-            break
+        // 2. Embedded PDF Highlight / Visual Crop Annotation
+        if (resolved.kind === 'annotation') {
+          const normalized = normalizeResolvedMark(resolved, fullTarget, element.value)
+          let cropSrc: string | null = null
+          for (const candidate of normalized.cropCandidates) {
+            const loaded = await doc.loadAssetDataUrl(candidate)
+            if (cancelled) return
+            if (loaded !== null) {
+              cropSrc = loaded
+              break
+            }
           }
+          if (!cancelled) {
+            setState({ status: 'ready', resolved, imageSrc: cropSrc })
+          }
+          return
         }
-        if (!cancelled) {
-          setState({ status: 'ready', resolved, imageSrc: cropSrc })
-        }
-        return
-      }
 
-      // 3. Embedded Vault / Paper Note
-      setState({ status: 'ready', resolved, imageSrc: null })
+        // 3. Embedded Vault / Paper Note
+        setState({ status: 'ready', resolved, imageSrc: null })
+      } catch {
+        if (!cancelled) setState({ status: 'missing' })
+      }
     })()
 
     return () => { cancelled = true }
   }, [doc, element.value, fullTarget, looksLikeImage])
+
+  const embedStatus = state.status === 'missing' ? 'error' : state.status
 
   return (
     <PlateElement
@@ -318,6 +324,7 @@ function WikiEmbedCard(props: PlateElementProps & { element: WikiSlateNode }): R
       <span
         contentEditable={false}
         data-wiki-embed={fullTarget}
+        data-wiki-embed-status={embedStatus}
         className={cn(
           'block w-full overflow-hidden rounded-lg border border-border bg-muted/20 text-left shadow-xs',
           selected && !exportMode && 'ring-2 ring-ring',

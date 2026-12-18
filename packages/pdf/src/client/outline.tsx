@@ -8,7 +8,6 @@
  */
 
 import { useBookmarkCapability } from '@embedpdf/plugin-bookmark/react'
-import type { PdfBookmarkObject } from '@embedpdf/models'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { List, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -16,7 +15,10 @@ import {
   bookmarkPageIndex,
   type EditableBookmark,
   editableBookmarks,
+  getCachedOutline,
+  rebaseSavedBookmarks,
   removeBookmark,
+  setCachedOutline,
   updateBookmark,
 } from './bookmark'
 import { Button } from './button'
@@ -57,17 +59,41 @@ export function PdfOutlineLayer({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const controlled = controlledOpen !== undefined
   const open = controlled ? controlledOpen : uncontrolledOpen
-  const [outline, setOutline] = useState<PdfBookmarkObject[]>([])
-  const [nodes, setNodes] = useState<EditableBookmark[]>([])
-  const [loaded, setLoaded] = useState(false)
+  const [nodes, setNodes] = useState<EditableBookmark[]>(() => getCachedOutline(docId) ?? [])
+  const [loaded, setLoaded] = useState(() => getCachedOutline(docId) !== undefined)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const savingRef = useRef(false)
+  const loadedDocRef = useRef<string>(getCachedOutline(docId) !== undefined ? docId : '')
 
-  // Load the document outline whenever the panel opens or the document changes.
+  // Reset local outline state when switching to a different PDF session.
+  useEffect(() => {
+    const cached = getCachedOutline(docId)
+    setEditingId(null)
+    setFailed(false)
+    if (cached !== undefined) {
+      setNodes(cached)
+      setLoaded(true)
+      loadedDocRef.current = docId
+    } else if (loadedDocRef.current !== docId) {
+      setNodes([])
+      setLoaded(false)
+    }
+  }, [docId])
+
+  // Load initial bookmarks from PDFium once per loaded PDF session; reopening
+  // after saving keeps the saved outline instead of reverting to stale PDFium state.
   useEffect(() => {
     if (!open || !provides) return undefined
+    const cached = getCachedOutline(docId)
+    if (cached !== undefined) {
+      setNodes(cached)
+      setLoaded(true)
+      loadedDocRef.current = docId
+      return undefined
+    }
+    if (loadedDocRef.current === docId) return undefined
     let cancelled = false
     setLoaded(false)
     void provides
@@ -76,9 +102,10 @@ export function PdfOutlineLayer({
       .toPromise()
       .then((res) => {
         if (cancelled) return
+        if (getCachedOutline(docId) !== undefined) return
         const bookmarks = res.bookmarks ?? []
-        setOutline(bookmarks)
         setNodes(editableBookmarks(bookmarks))
+        loadedDocRef.current = docId
         setLoaded(true)
       })
       .catch(() => {
@@ -92,13 +119,22 @@ export function PdfOutlineLayer({
 
   const commit = (next: EditableBookmark[]): void => {
     if (savingRef.current) return
+    const previous = nodes
     savingRef.current = true
     setEditingId(null)
     setNodes(next)
     setSaving(true)
     setFailed(false)
     void onSave(next)
+      .then(() => {
+        const rebased = rebaseSavedBookmarks(next)
+        setCachedOutline(docId, rebased)
+        loadedDocRef.current = docId
+        setNodes(rebased)
+        setLoaded(true)
+      })
       .catch(() => {
+        setNodes(previous)
         setFailed(true)
       })
       .finally(() => {
@@ -207,7 +243,7 @@ export function PdfOutlineLayer({
               onDelete={(id) => commit(removeBookmark(nodes, id))}
               t={t}
             />
-          ) : loaded && outline.length === 0 ? (
+          ) : loaded ? (
             <p className="px-2 py-3 text-muted-foreground text-xs">
               {t('outlineEmpty')}
             </p>

@@ -1,18 +1,13 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Check, Copy, Highlighter, MessageCircle, MessageSquareText, Pencil, ScanSearch, Trash2 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '../button'
 import { cn } from '../cn'
+import { filterAnnotations, isRegionMark, type AnnotationKindFilter } from '../mark-wire'
 import { HIGHLIGHT_COLORS, swatchColorClass, type HighlightColor } from '../palette'
 import type { PaintMark } from '../pdf-panel'
 
 type PdfT = PropsLocale<'agentero.pdf'>['t']
-
-type AnnotationKindFilter = 'all' | 'highlight' | 'region' | 'ask'
-
-function isRegionMark(mark: PaintMark): boolean {
-  return mark.kind === 'region' || mark.kind === 'visual' || (mark.asset !== undefined && mark.kind !== 'ask')
-}
 
 export function AnnotationsPanel({
   paperPath,
@@ -37,27 +32,51 @@ export function AnnotationsPanel({
   const [undo, setUndo] = useState<{ id: string, before: string, after: string }>()
   const [editError, setEditError] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
-  const filtered = useMemo(() => {
-    return marks
-      .filter((mark) => {
-        if (kindFilter === 'highlight' && mark.kind !== 'highlight') return false
-        if (kindFilter === 'region' && !isRegionMark(mark)) return false
-        if (kindFilter === 'ask' && mark.kind !== 'ask') return false
-        if (colorFilter !== null) {
-          if ((mark.color ?? 'yellow') !== colorFilter) return false
+  useEffect(() => {
+    if (confirmDeleteId === null) return undefined
+    let pendingClickDismiss: (() => void) | undefined
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target instanceof Element ? e.target : null
+      const confirmEl = target?.closest('[data-confirm-delete]')
+      if (confirmEl?.getAttribute('data-confirm-delete') === confirmDeleteId) return
+      if (target?.closest('button, a, input, textarea')) {
+        if (pendingClickDismiss) window.removeEventListener('click', pendingClickDismiss)
+        pendingClickDismiss = () => {
+          pendingClickDismiss = undefined
+          setConfirmDeleteId(cur => (cur === confirmDeleteId ? null : cur))
         }
-        return true
-      })
-      .sort((a, b) => a.page - b.page || (a.rects[0]?.y ?? 0) - (b.rects[0]?.y ?? 0))
-  }, [marks, kindFilter, colorFilter])
+        window.addEventListener('click', pendingClickDismiss, { once: true })
+        return
+      }
+      setConfirmDeleteId(cur => (cur === confirmDeleteId ? null : cur))
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setConfirmDeleteId(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      if (pendingClickDismiss) window.removeEventListener('click', pendingClickDismiss)
+    }
+  }, [confirmDeleteId])
+
+  const filtered = useMemo(
+    () => filterAnnotations(marks, kindFilter, colorFilter),
+    [marks, kindFilter, colorFilter],
+  )
 
   const startEdit = (mark: PaintMark): void => {
+    setConfirmDeleteId(null)
     setEditingId(mark.id)
     setDraftComment(mark.note)
   }
 
   const commitEdit = async (id: string): Promise<void> => {
+    if (busyId !== null) return
     setBusyId(id)
     try {
       const before = marks.find(m => m.id === id)?.note
@@ -67,7 +86,36 @@ export function AnnotationsPanel({
       setEditError('')
       setEditingId(null)
     } catch (err) {
-      setEditError(String(err))
+      setEditError(err instanceof Error && err.message !== '' ? err.message : String(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleColorChange = async (id: string, color: HighlightColor): Promise<void> => {
+    if (busyId !== null) return
+    setBusyId(id)
+    try {
+      await onUpdateMark(id, { color })
+      setEditError('')
+    } catch (err) {
+      setEditError(err instanceof Error && err.message !== '' ? err.message : String(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleDelete = async (id: string): Promise<void> => {
+    if (busyId !== null) return
+    setBusyId(id)
+    try {
+      await onDeleteMark(id)
+      setConfirmDeleteId(cur => (cur === id ? null : cur))
+      setEditingId(cur => (cur === id ? null : cur))
+      setUndo(cur => (cur?.id === id ? undefined : cur))
+      setEditError('')
+    } catch (err) {
+      setEditError(err instanceof Error && err.message !== '' ? err.message : String(err))
     } finally {
       setBusyId(null)
     }
@@ -95,14 +143,30 @@ export function AnnotationsPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {editError && <p role="alert">{editError}</p>}
-      {undo && marks.some(mark => mark.id === undo.id && mark.note === undo.after) &&
-        <button type="button" disabled={busyId !== null} onClick={() => {
-          setBusyId(undo.id)
-          void onUpdateMark(undo.id, { comment: undo.before })
-            .then(() => { setUndo(undefined); setEditError('') })
-            .catch(err => setEditError(String(err))).finally(() => setBusyId(null))
-        }}>{t('undoAnnotation')}</button>}
+      {editError ? (
+        <p role="alert" className="m-0 border-b border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+          {editError}
+        </p>
+      ) : null}
+      {undo && marks.some(mark => mark.id === undo.id && mark.note === undo.after) ? (
+        <div className="flex items-center justify-end border-b border-border/70 bg-muted/30 px-2 py-1">
+          <button
+            type="button"
+            disabled={busyId !== null}
+            onClick={() => {
+              if (busyId !== null) return
+              setBusyId(undo.id)
+              void onUpdateMark(undo.id, { comment: undo.before })
+                .then(() => { setUndo(undefined); setEditError('') })
+                .catch(err => setEditError(err instanceof Error && err.message !== '' ? err.message : String(err)))
+                .finally(() => setBusyId(null))
+            }}
+            className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
+          >
+            {t('undoAnnotation')}
+          </button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/70 p-2">
         <div className="flex items-center gap-0.5">
           {kindTabs.map(tab => (
@@ -152,7 +216,8 @@ export function AnnotationsPanel({
             {filtered.map((mark) => {
               const region = isRegionMark(mark)
               const editing = editingId === mark.id
-              const busy = busyId === mark.id
+              const busy = busyId !== null
+              const confirmingDelete = confirmDeleteId === mark.id
               return (
                 <li
                   key={mark.id}
@@ -189,11 +254,11 @@ export function AnnotationsPanel({
                               type="button"
                               aria-label={c}
                               disabled={busy}
-                              onClick={() => { void onUpdateMark(mark.id, { color: c }) }}
+                              onClick={() => { void handleColorChange(mark.id, c) }}
                               className={cn(
-                                'size-2.5 rounded-full',
+                                'size-2.5 rounded-full disabled:opacity-50',
                                 swatchColorClass(c),
-                                mark.color === c && 'ring-1 ring-foreground',
+                                (mark.color ?? 'yellow') === c && 'ring-1 ring-foreground',
                               )}
                             />
                           ))}
@@ -224,20 +289,46 @@ export function AnnotationsPanel({
                           <Copy className="size-3" aria-hidden />
                         )}
                       </Button>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t('annotationsDelete')}
-                        title={t('annotationsDelete')}
-                        disabled={busy}
-                        onClick={() => {
-                          setBusyId(mark.id)
-                          void onDeleteMark(mark.id).finally(() => { setBusyId(null) })
-                        }}
-                      >
-                        <Trash2 className="size-3 text-muted-foreground hover:text-destructive" aria-hidden />
-                      </Button>
+                      {confirmingDelete ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive"
+                          // eslint-disable-next-line jsx-a11y/no-autofocus
+                          autoFocus
+                          data-confirm-delete={mark.id}
+                          aria-label={t('annotationsConfirmDelete')}
+                          disabled={busy}
+                          onMouseDown={(e) => { e.preventDefault() }}
+                          onBlur={(e) => {
+                            if (!busy && e.relatedTarget !== null) {
+                              setConfirmDeleteId(cur => (cur === mark.id ? null : cur))
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setConfirmDeleteId(null)
+                            }
+                          }}
+                          onClick={() => { void handleDelete(mark.id) }}
+                          className="h-5 px-1.5 text-[10px]"
+                        >
+                          {t('annotationsConfirmDelete')}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t('annotationsDelete')}
+                          title={t('annotationsDelete')}
+                          disabled={busy}
+                          onClick={() => { setConfirmDeleteId(mark.id) }}
+                        >
+                          <Trash2 className="size-3 text-muted-foreground hover:text-destructive" aria-hidden />
+                        </Button>
+                      )}
                     </div>
                   </div>
 
@@ -271,6 +362,7 @@ export function AnnotationsPanel({
                         // eslint-disable-next-line jsx-a11y/no-autofocus
                         autoFocus
                         rows={2}
+                        aria-label={t('annotationsEdit')}
                         value={draftComment}
                         disabled={busy}
                         onChange={e => setDraftComment(e.target.value)}

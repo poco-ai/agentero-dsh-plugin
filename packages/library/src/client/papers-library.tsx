@@ -804,6 +804,7 @@ export function LibraryPanel({
             })}
           </div>
           <div className='flex items-center gap-0.5'>
+            {columnSettings}
             {actions}
           </div>
         </div>

@@ -8,7 +8,12 @@ import { test } from 'node:test'
 import fontkit from '@pdf-lib/fontkit'
 import { PDFDocument } from 'pdf-lib'
 import { apply as applyHost } from '../lib/index.js'
-import { ttcToTtf } from '../lib/cjk-font.js'
+import {
+  defaultCjkFontCandidates,
+  discoverLinuxFontconfigCandidates,
+  resolveSystemCjkFont,
+  ttcToTtf,
+} from '../lib/cjk-font.js'
 import { createWorkspaceVaultResolver, vaultScope } from '../lib/vault.js'
 import { checkPaperCitations, parseBibliographyFromText } from '../lib/pdf-citations.js'
 
@@ -115,6 +120,96 @@ test('ttcToTtf unpacks TrueType Collection faces with valid checksums and embeds
     page.drawText('注意力机制 Transformer 论文译文', { x: 20, y: 60, size: 14, font })
     const saved = await pdf.save()
     assert.ok(saved.byteLength > 500)
+  }
+})
+
+test('Linux CJK font discovery covers Arch, Fedora, openSUSE, XDG user dirs, and safe fontconfig fallback', async () => {
+  const candidates = defaultCjkFontCandidates('linux', { XDG_DATA_HOME: '/xdg/share' }, '/home/alice')
+  assert.ok(candidates.includes('/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc'))
+  assert.ok(candidates.includes('/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf'))
+  assert.ok(candidates.includes('/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc'))
+  assert.ok(candidates.includes('/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc'))
+  assert.ok(candidates.includes('/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc'))
+  assert.ok(candidates.includes('/xdg/share/fonts/NotoSansCJKsc-Regular.otf'))
+  assert.ok(candidates.includes('/home/alice/.local/share/fonts/NotoSansCJKsc-Regular.otf'))
+
+  // Fontconfig discovery prefers `.otf`/`.ttf` before `.ttc`, Sans CJK before Serif, and rejects non-CJK fallbacks.
+  const ranked = await discoverLinuxFontconfigCandidates(async (cmd, args) => {
+    assert.equal(args[0], '-f')
+    if (cmd === 'fc-match') {
+      return [
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\tDejaVu Sans\tRegular\ten|fr|de',
+        '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc\tNoto Sans CJK SC\tRegular\tja|ko|zh-cn|zh-tw',
+      ].join('\n')
+    }
+    return [
+      '/usr/share/fonts/custom/NotoSerifCJKsc-Regular.otf\tNoto Serif CJK SC\tRegular\tzh-cn',
+      '/usr/share/fonts/custom/SourceHanSansSC-Regular.otf\tSource Han Sans SC\tRegular\tzh-cn',
+      '/usr/share/fonts/custom/NotoSansCJKsc-Regular.otf\tNoto Sans CJK SC\tRegular\tzh-cn',
+      '/usr/share/fonts/custom/wqy-microhei.ttc\tWenQuanYi Micro Hei\tRegular\tzh-cn',
+    ].join('\n')
+  })
+  assert.ok(!ranked.includes('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
+  assert.equal(ranked[0], '/usr/share/fonts/custom/NotoSansCJKsc-Regular.otf')
+  assert.equal(ranked[1], '/usr/share/fonts/custom/SourceHanSansSC-Regular.otf')
+  assert.equal(ranked[2], '/usr/share/fonts/custom/NotoSerifCJKsc-Regular.otf')
+  assert.ok(ranked.indexOf('/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc') > ranked.indexOf('/usr/share/fonts/custom/NotoSerifCJKsc-Regular.otf'))
+
+  // Missing fc-match / fc-list (`ENOENT`) bails out early after 1 call without spawning 9 subprocesses.
+  let enoentCalls = 0
+  const enoentMissing = await discoverLinuxFontconfigCandidates(async () => {
+    enoentCalls += 1
+    throw Object.assign(new Error('spawn fc-list ENOENT'), { code: 'ENOENT' })
+  })
+  assert.deepEqual(enoentMissing, [])
+  assert.equal(enoentCalls, 1)
+
+  // resolveSystemCjkFont on Linux loads a standalone CJK .ttf over .ttc, and rejects Latin DejaVuSans.ttf in favor of CJK .ttc!
+  const dir = await mkdtemp(path.join(tmpdir(), 'agentero-cjk-linux-'))
+  try {
+    const ttcPath = path.join(dir, 'NotoSansCJK-Regular.ttc')
+    const ttfPath = path.join(dir, 'NotoSansSC-Regular.ttf')
+    const latinTtfPath = path.join(dir, 'DejaVuSans.ttf')
+    const syntheticTtc = buildSyntheticTtcBuffer()
+    const paddedTtc = Buffer.concat([syntheticTtc, Buffer.alloc(1200)])
+    const unpackedFace = ttcToTtf(syntheticTtc, 0)
+    const paddedTtf = Buffer.concat([unpackedFace, Buffer.alloc(1200)])
+    await writeFile(ttcPath, paddedTtc)
+    await writeFile(ttfPath, paddedTtf)
+    await writeFile(latinTtfPath, paddedTtf)
+
+    const pickedTtf = await resolveSystemCjkFont({
+      platform: 'linux',
+      staticCandidates: [ttcPath],
+      fontconfigRunner: async (cmd) => (cmd === 'fc-match' ? `${ttfPath}\tNoto Sans SC\tRegular\tzh-cn\n` : ''),
+    })
+    assert.equal(pickedTtf?.path, ttfPath)
+    assert.equal(pickedTtf?.bytes.readUInt32BE(0), 0x00010000)
+
+    // When fc-match returns a Latin DejaVuSans.ttf (lang=en) alongside NotoSansCJK-Regular.ttc (lang=zh-cn), CJK .ttc MUST win!
+    const pickedCjkOverLatin = await resolveSystemCjkFont({
+      platform: 'linux',
+      staticCandidates: [],
+      fontconfigRunner: async (cmd) => {
+        if (cmd === 'fc-match') {
+          return `${latinTtfPath}\tDejaVu Sans\tRegular\ten\n${ttcPath}\tNoto Sans CJK SC\tRegular\tzh-cn\n`
+        }
+        return `${ttcPath}\tNoto Sans CJK SC\tRegular\tzh-cn\n`
+      },
+    })
+    assert.equal(pickedCjkOverLatin?.path, ttcPath)
+    assert.equal(pickedCjkOverLatin?.bytes.readUInt32BE(0), 0x00010000)
+
+    // Falls back to unpacking static .ttc when fontconfig returns nothing.
+    const pickedTtc = await resolveSystemCjkFont({
+      platform: 'linux',
+      staticCandidates: [ttcPath],
+      fontconfigRunner: async () => '',
+    })
+    assert.equal(pickedTtc?.path, ttcPath)
+    assert.equal(pickedTtc?.bytes.readUInt32BE(0), 0x00010000)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })
 
@@ -784,13 +879,77 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     assert.ok(addedMark.id)
     assert.equal(addedMark.asset, `papers/cat-paper/marks/${addedMark.id}.png`)
 
-    const markAssetRes = await fetch(`${base}/agentero/api/marks/asset?path=${encodeURIComponent(addedMark.asset)}&workspace=${encodeURIComponent(wsA)}`)
+    const markAssetRes = await fetch(`${base}/agentero/api/marks/asset?path=${encodeURIComponent(addedMark.asset)}&scope=${encodeURIComponent(vaultA.scope)}&workspace=${encodeURIComponent(wsA)}`)
     assert.equal(markAssetRes.status, 200)
     assert.equal(markAssetRes.headers.get('content-type'), 'image/png')
 
+    // Multi-workspace marks/asset check: asset in wsB with scopeB + workspace=wsB succeeds (no 409 vault changed!)
+    const wsBPaperDir = path.join(wsB, 'papers', 'transformers', 'Attention 2017_')
+    await mkdir(path.join(wsBPaperDir, 'marks'), { recursive: true })
+    await writeFile(path.join(wsBPaperDir, 'marks', 'crop-b.png'), Buffer.from(tinyPngBase64, 'base64'))
+    const markAssetBRes = await fetch(
+      `${base}/agentero/api/marks/asset?path=${encodeURIComponent('papers/transformers/Attention 2017_/marks/crop-b.png')}&scope=${encodeURIComponent(vaultB.scope)}&workspace=${encodeURIComponent(wsB)}`,
+    )
+    assert.equal(markAssetBRes.status, 200)
+    // Without workspace query param, scopeB against wsA/none vault would hit 409 vault changed.
+    const markAssetBNoWs = await fetch(
+      `${base}/agentero/api/marks/asset?path=${encodeURIComponent('papers/transformers/Attention 2017_/marks/crop-b.png')}&scope=${encodeURIComponent(vaultB.scope)}`,
+    )
+    assert.equal(markAssetBNoWs.status, 409)
+
+    // Workspace path containing spaces, CJK characters, AND literal `%20` must NOT be double-decoded in `?workspace=`.
+    const wsSpecial = path.join(root, 'ws 论文 %20 literal')
+    await mkdir(path.join(wsSpecial, '.agentero'), { recursive: true })
+    await mkdir(path.join(wsSpecial, 'papers', 'p1', 'marks'), { recursive: true })
+    await mkdir(path.join(wsSpecial, 'notes'), { recursive: true })
+    await writeFile(path.join(wsSpecial, '.agentero', 'catalog.sqlite'), '')
+    await writeFile(path.join(wsSpecial, 'papers', 'p1', 'marks', 'crop-special.png'), Buffer.from(tinyPngBase64, 'base64'))
+    const vaultSpecial = await (await fetch(`${base}/agentero/api/vault`, {
+      headers: { 'x-agentero-workspace': encodeURIComponent(wsSpecial) },
+    })).json()
+    assert.equal(vaultSpecial.source, 'workspace')
+    const specialParams = new URLSearchParams({
+      path: 'papers/p1/marks/crop-special.png',
+      scope: vaultSpecial.scope,
+      workspace: wsSpecial,
+    })
+    const specialAssetRes = await fetch(`${base}/agentero/api/marks/asset?${specialParams.toString()}`)
+    assert.equal(specialAssetRes.status, 200)
+    assert.equal(specialAssetRes.headers.get('content-type'), 'image/png')
+
+    // Fetch initial revision, then perform two sequential If-Match PATCHes using the fresh returned revision!
+    const marksBeforePatch = await (await fetch(`${base}/agentero/api/marks?ref=papers/cat-paper`, { headers: headersA })).json()
+    assert.equal(marksBeforePatch.marks.length, 1)
+    assert.equal(marksBeforePatch.marks[0].kind, 'visual')
+    const rev1 = marksBeforePatch.marks[0].revision
+    assert.ok(typeof rev1 === 'string' && rev1.length > 0)
+
     const patchMarkRes = await fetch(`${base}/agentero/api/marks`, {
       method: 'PATCH',
-      headers: headersA,
+      headers: { ...headersA, 'if-match': rev1 },
+      body: JSON.stringify({
+        ref: 'papers/cat-paper',
+        id: addedMark.id,
+        comment: 'First edit',
+        color: 'blue',
+      }),
+    })
+    assert.equal(patchMarkRes.status, 200)
+    const patch1Json = await patchMarkRes.json()
+    assert.ok(typeof patch1Json.revision === 'string' && patch1Json.revision !== rev1)
+
+    // Stale revision must be rejected with 409.
+    const stalePatchRes = await fetch(`${base}/agentero/api/marks`, {
+      method: 'PATCH',
+      headers: { ...headersA, 'if-match': rev1 },
+      body: JSON.stringify({ ref: 'papers/cat-paper', id: addedMark.id, comment: 'Stale edit' }),
+    })
+    assert.equal(stalePatchRes.status, 409)
+
+    // Sequential PATCH using fresh returned revision succeeds with 200!
+    const patchMarkRes2 = await fetch(`${base}/agentero/api/marks`, {
+      method: 'PATCH',
+      headers: { ...headersA, 'if-match': patch1Json.revision },
       body: JSON.stringify({
         ref: 'papers/cat-paper',
         id: addedMark.id,
@@ -798,10 +957,11 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
         color: 'purple',
       }),
     })
-    assert.equal(patchMarkRes.status, 200)
+    assert.equal(patchMarkRes2.status, 200)
 
     const marksList = await (await fetch(`${base}/agentero/api/marks?ref=papers/cat-paper`, { headers: headersA })).json()
     assert.equal(marksList.marks.length, 1)
+    assert.equal(marksList.marks[0].kind, 'visual')
     assert.equal(marksList.marks[0].note, 'Edited visual annotation comment')
     assert.equal(marksList.marks[0].color, 'purple')
 
@@ -905,6 +1065,16 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     assert.equal(resolvedImage.kind, 'image')
     assert.equal(resolvedImage.path, uploadedAsset.path)
 
+    // Relative paper-local image resolves via `baseNotePath` query param on `/agentero/api/wiki/resolve`!
+    await mkdir(path.join(wsA, 'papers', 'cat-paper', 'assets'), { recursive: true })
+    await writeFile(path.join(wsA, 'papers', 'cat-paper', 'assets', 'local-fig.png'), Buffer.from(tinyPngBase64, 'base64'))
+    const resolvedPaperLocalImage = await (await fetch(
+      `${base}/agentero/api/wiki/resolve?target=${encodeURIComponent('![[local-fig.png]]')}&baseNotePath=${encodeURIComponent('papers/cat-paper/NOTES.md')}`,
+      { headers: headersA },
+    )).json()
+    assert.equal(resolvedPaperLocalImage.kind, 'image')
+    assert.equal(resolvedPaperLocalImage.path, 'papers/cat-paper/assets/local-fig.png')
+
     // 6. Expanded Model Tools (`agentero_search`, `agentero_read_paper`, `agentero_paper_annotations`)
     // An unrelated active session cannot implicitly supply a tool's target.
     const execution = { agent: { session: { header: { cwd: wsA } } } }
@@ -922,6 +1092,18 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     const annToolOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper' }, execution)
     assert.equal(annToolOut.count, 1)
     assert.equal(annToolOut.annotations[0].id, addedMark.id)
+
+    // `kind: 'region'` on the fast `readMarks` path must normalize to `'visual'` and match visual annotations!
+    const annRegionOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper', kind: 'region' }, execution)
+    assert.equal(annRegionOut.count, 1)
+    assert.equal(annRegionOut.annotations[0].id, addedMark.id)
+    assert.equal(annRegionOut.annotations[0].kind, 'visual')
+
+    const annVisualOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper', kind: 'visual' }, execution)
+    assert.equal(annVisualOut.count, 1)
+
+    const annHighlightOut = await registeredTools.get('agentero_paper_annotations').execute({ ref: 'papers/cat-paper', kind: 'highlight' }, execution)
+    assert.equal(annHighlightOut.count, 0)
   } finally {
     cleanupEffect?.()
     await new Promise(resolve => server.close(resolve))

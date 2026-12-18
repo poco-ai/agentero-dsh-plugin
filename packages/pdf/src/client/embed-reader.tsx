@@ -74,7 +74,7 @@ import {
   type PdfPaperTone,
 } from './page-theme'
 import { PdfBottomBar } from './pdf-bottom-bar'
-import { DEFAULT_HIGHLIGHT_COLOR, highlightFill } from './palette'
+import { DEFAULT_HIGHLIGHT_COLOR, highlightFill, type HighlightColor } from './palette'
 import { PDF_CHROME_CHIP, PDF_FLOAT_CARD } from './pdf-chrome-surface'
 import type { PaintMark, PdfPageSize, PdfRect } from './pdf-panel'
 import { TranslateCardPin } from './translate-card'
@@ -153,6 +153,8 @@ export interface EmbedReaderProps {
   verdicts?: ReadonlyMap<string, PdfCitationCheckResult>
   onImportReference?: (ref: PdfReferenceItem) => Promise<void>
   onOpenPaper?: (paperPath: string) => void
+  onUpdateMark?: (id: string, patch: { comment?: string, color?: HighlightColor }) => Promise<void>
+  onDeleteMark?: (id: string) => Promise<void>
   t: PdfT
 }
 
@@ -337,6 +339,8 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     verdicts,
     onImportReference,
     onOpenPaper,
+    onUpdateMark,
+    onDeleteMark,
     t,
   } = props
   const source = role === 'source'
@@ -563,6 +567,8 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
       onRecordJumpOrigin={source ? recordJumpOrigin : undefined}
       onImportReference={onImportReference}
       onOpenPaper={onOpenPaper}
+      onUpdateMark={source ? onUpdateMark : undefined}
+      onDeleteMark={source ? onDeleteMark : undefined}
       t={t}
     />
   ), [
@@ -585,6 +591,8 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     recordJumpOrigin,
     onImportReference,
     onOpenPaper,
+    onUpdateMark,
+    onDeleteMark,
   ])
 
   const currentTranslated = pages.get(Math.max(0, page - 1))
@@ -686,6 +694,8 @@ function PdfPage(props: {
   onRecordJumpOrigin: (() => void) | undefined
   onImportReference: ((ref: PdfReferenceItem) => Promise<void>) | undefined
   onOpenPaper: ((paperPath: string) => void) | undefined
+  onUpdateMark: ((id: string, patch: { comment?: string, color?: HighlightColor }) => Promise<void>) | undefined
+  onDeleteMark: ((id: string) => Promise<void>) | undefined
   t: PdfT
 }): ReactNode {
   const {
@@ -707,6 +717,8 @@ function PdfPage(props: {
     onRecordJumpOrigin,
     onImportReference,
     onOpenPaper,
+    onUpdateMark,
+    onDeleteMark,
     t,
   } = props
   const documentState = useDocumentState(documentId)
@@ -816,7 +828,16 @@ function PdfPage(props: {
           t={t}
         />
       ) : null}
-      {selectable || regionSelectActive ? <CommentCards marks={pageMarks} pageHeight={cssH} pageSize={pageSize} t={t} /> : null}
+      {selectable || regionSelectActive ? (
+        <CommentCards
+          marks={pageMarks}
+          pageHeight={cssH}
+          pageSize={pageSize}
+          onUpdateMark={onUpdateMark}
+          onDeleteMark={onDeleteMark}
+          t={t}
+        />
+      ) : null}
       {pinRect === undefined || translatePin === undefined ? null : (
         <TranslateCardPin x={pinX} y={pinY} onOpen={translatePin.onOpen} t={t} />
       )}

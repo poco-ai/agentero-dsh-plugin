@@ -26,6 +26,7 @@ export interface AgenteroCliSettings {
   translationExtraBody?: string
   translationSystemPrompt?: string
   translationUserPrompt?: string
+  translationGlossary?: string
 }
 
 /** Draft and shared form status. */
@@ -44,6 +45,7 @@ export interface AgenteroSettingsState extends SettingsFormShell {
   translationExtraBody: SettingsFieldState
   translationSystemPrompt: SettingsFieldState
   translationUserPrompt: SettingsFieldState
+  translationGlossary: SettingsFieldState
 }
 
 /** Registration-side observable and edit/save actions. */
@@ -83,6 +85,7 @@ const FIELDS = [
   settingsTextField('translationExtraBody'),
   settingsTextField('translationSystemPrompt'),
   settingsTextField('translationUserPrompt'),
+  settingsTextField('translationGlossary'),
 ] as const
 
 /** Stages CLI and Translation edits over the `agentero-host` namespace. */
@@ -109,6 +112,7 @@ export class AgenteroSettingsModel {
       translationExtraBody: this.form.field('translationExtraBody'),
       translationSystemPrompt: this.form.field('translationSystemPrompt'),
       translationUserPrompt: this.form.field('translationUserPrompt'),
+      translationGlossary: this.form.field('translationGlossary'),
     }))
   }
 

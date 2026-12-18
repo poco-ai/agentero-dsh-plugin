@@ -53,7 +53,7 @@ type DocStatus =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'error', message: string }
-  | { kind: 'ready', path: string, text: string }
+  | { kind: 'ready', path: string, text: string, draft?: string }
 
 function collectFolders(nodes: readonly TreeNode[], out: Set<string>): void {
   for (const node of nodes) {
@@ -119,6 +119,13 @@ export function NotesPanel({
 
   const saveMarkdown = useAutosave(doc.kind === 'ready' ? doc.path : '', writeNote, (message) => {
     setWriteError(message === '' ? undefined : message)
+    if (message === '') {
+      setDoc(current => (
+        current.kind === 'ready' && current.draft !== undefined
+          ? { kind: 'ready', path: current.path, text: current.text }
+          : current
+      ))
+    }
   })
 
   const refreshList = useCallback(async (preferPath?: string) => {
@@ -191,7 +198,12 @@ export function NotesPanel({
       .then(() => readNote(selected))
       .then((note) => {
         if (cancelled || ticket.current !== current) return
-        setDoc({ kind: 'ready', path: note.path, text: note.text })
+        setDoc({
+          kind: 'ready',
+          path: note.path,
+          text: note.text,
+          ...(note.draft !== undefined ? { draft: note.draft } : {}),
+        })
       })
       .catch((error: unknown) => {
         if (cancelled || ticket.current !== current) return
@@ -453,6 +465,23 @@ export function NotesPanel({
   } else {
     reader = (
       <>
+        {doc.draft !== undefined ? (
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-1.5 text-xs">
+            <button
+              type="button"
+              className="cursor-pointer text-xs underline"
+              onClick={() => {
+                const link = document.createElement('a')
+                link.download = `${noteStem(doc.path) || 'draft'}.draft.md`
+                link.href = URL.createObjectURL(new Blob([doc.draft!], { type: 'text/markdown' }))
+                link.click()
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+              }}
+            >
+              {t('downloadDraft')}
+            </button>
+          </div>
+        ) : null}
         {writeError === undefined ? null : (
           <p className="px-3 pt-2 text-destructive text-sm">{shown(writeError, t('saveFailed'), t)}</p>
         )}

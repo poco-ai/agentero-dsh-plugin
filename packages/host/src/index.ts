@@ -122,9 +122,10 @@ export interface Config {
   translationBaseUrl: Volatile<string>
   translationOpenaiModel: Volatile<string>
   translationExtraBody: Volatile<string>
-  /** Custom translation prompt overrides. */
+  /** Custom translation prompt & glossary overrides. */
   translationSystemPrompt: Volatile<string>
   translationUserPrompt: Volatile<string>
+  translationGlossary: Volatile<string>
 }
 
 export const Config = z.object({
@@ -143,6 +144,7 @@ export const Config = z.object({
   translationExtraBody: z.string().default('').volatile(),
   translationSystemPrompt: z.string().default('').volatile(),
   translationUserPrompt: z.string().default('').volatile(),
+  translationGlossary: z.string().default('').volatile(),
 })
 
 /** Plain values every handler reads; live fields delegate to their references + runtime quick-switch overlay. */
@@ -162,6 +164,7 @@ interface HostSettings {
   readonly translationExtraBody: string
   readonly translationSystemPrompt: string
   readonly translationUserPrompt: string
+  readonly translationGlossary: string
 }
 
 /** Prefix owned by this plugin. Longer paths under it are answered here. */
@@ -306,6 +309,7 @@ function settingsFrom(config: unknown, overrides: Map<string, unknown>): HostSet
     get translationExtraBody() { return text('translationExtraBody', '') },
     get translationSystemPrompt() { return text('translationSystemPrompt', '') },
     get translationUserPrompt() { return text('translationUserPrompt', '') },
+    get translationGlossary() { return text('translationGlossary', '') },
   }
 }
 
@@ -326,6 +330,7 @@ function withResolvedVault(base: HostSettings, resolvedVault: string): HostSetti
     get translationExtraBody() { return base.translationExtraBody },
     get translationSystemPrompt() { return base.translationSystemPrompt },
     get translationUserPrompt() { return base.translationUserPrompt },
+    get translationGlossary() { return base.translationGlossary },
   }
 }
 
@@ -530,14 +535,14 @@ function requestWorkspaceOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-workspace'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'workspace')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function requestSessionIdOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-session'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'sessionId') ?? queryParam(req, 'session')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function readTextBody(req: IncomingMessage, maxBytes = NOTE_BODY_LIMIT): Promise<string | undefined> {
@@ -1620,7 +1625,16 @@ async function handleMarks(
       sendJson(res, patched.status, { error: patched.error })
       return
     }
-    sendJson(res, 200, { ok: true, id, ids: patched.ids, path: patched.path })
+    const refreshed = await readMarks(settings.vault, ref, '*')
+    const updatedMark = refreshed.ok ? refreshed.marks.find(entry => entry.id === id) : undefined
+    const revision = updatedMark ? noteRevision(settings.vault, JSON.stringify(updatedMark)) : undefined
+    sendJson(res, 200, {
+      ok: true,
+      id,
+      ids: patched.ids,
+      path: patched.path,
+      ...(revision !== undefined ? { revision } : {}),
+    })
     return
   }
   if (req.method === 'DELETE') {

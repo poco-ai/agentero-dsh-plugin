@@ -250,6 +250,8 @@ interface ResolvedBackend {
   presetId: OpenAiCompatibleTranslatePresetId | null
   systemPrompt: string
   userPrompt: string
+  glossary: string
+  extraBody: string
   runChunk: (source: string, target: string, operationSignal: AbortSignal) => Promise<string>
 }
 
@@ -297,6 +299,8 @@ async function resolveBackend(
       presetId: null,
       systemPrompt: settings.translationSystemPrompt ?? '',
       userPrompt: settings.translationUserPrompt ?? '',
+      glossary: settings.translationGlossary?.trim() ?? '',
+      extraBody: '',
       runChunk: (source, target, opSignal) => callHarnessChunk(llm, route, source, target, settings, opSignal),
     }
   }
@@ -309,6 +313,8 @@ async function resolveBackend(
     presetId: null,
     systemPrompt: '',
     userPrompt: '',
+    glossary: settings.translationGlossary?.trim() ?? '',
+    extraBody: '',
     runChunk: (source, target, opSignal) => retryTranslation(
       () => translateWithFreeProvider(freeId, {
         text: source,
@@ -329,6 +335,8 @@ async function resolveBackend(
     presetId: null,
     systemPrompt: '',
     userPrompt: '',
+    glossary: settings.translationGlossary?.trim() ?? '',
+    extraBody: '',
     runChunk: async (source, target, opSignal) => {
       const res = await translateFreeMtRace({
         text: source,
@@ -363,6 +371,8 @@ async function resolveBackend(
       presetId: preset?.id ?? null,
       systemPrompt: opts.sysPrompt,
       userPrompt: opts.usrPrompt,
+      glossary: settings.translationGlossary?.trim() ?? '',
+      extraBody: opts.extraRequestBody.trim(),
       runChunk: (source, target, opSignal) => retryTranslation(
         () => translateOpenAiCompatibleCompat({
           text: source,
@@ -390,6 +400,8 @@ async function resolveBackend(
     presetId: null,
     systemPrompt: '',
     userPrompt: '',
+    glossary: '',
+    extraBody: '',
     runChunk: (source, target, opSignal) => retryTranslation(
       () => translateWithCommercialProvider('deepl', {
         text: source,
@@ -641,6 +653,8 @@ export function createRichTranslator(
       baseUrl: backend.baseUrl,
       systemPrompt: backend.systemPrompt,
       userPrompt: backend.userPrompt,
+      glossary: backend.glossary,
+      extraBody: backend.extraBody,
     }
     if (runOpts.noCache !== true) {
       const hit = await cache.get(vault, cacheKey)

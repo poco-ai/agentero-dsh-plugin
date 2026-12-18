@@ -13,6 +13,8 @@ export interface TranslationCacheKeyInput {
   baseUrl?: string
   systemPrompt?: string
   userPrompt?: string
+  glossary?: string
+  extraBody?: string
 }
 
 export interface PersistentTranslationCache {
@@ -32,6 +34,8 @@ export function translationCacheHash(input: TranslationCacheKeyInput): string {
       input.baseUrl ?? '',
       input.systemPrompt ?? '',
       input.userPrompt ?? '',
+      input.glossary ?? '',
+      input.extraBody ?? '',
     ]))
     .digest('hex')
 }

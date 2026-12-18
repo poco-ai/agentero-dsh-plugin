@@ -148,7 +148,7 @@ export interface PdfInjected {
   loadRegions: (ref: string, signal?: AbortSignal) => Promise<unknown>
   loadReferences: (ref: string, signal?: AbortSignal) => Promise<PdfReferenceItem[]>
   checkCitations: (items: PdfCitationCheckRequestItem[], signal?: AbortSignal, online?: boolean) => Promise<PdfCitationCheckResult[]>
-  importReference: (item: PdfReferenceItem) => Promise<void>
+  importReference: (item: PdfReferenceItem) => Promise<{ vaultPath?: string } | void>
   loadCjkFont: (signal?: AbortSignal) => Promise<Uint8Array | undefined>
   saveTranslatedPdf: (
     body: { ref: string, lang: string, kind?: 'translated' | 'bilingual', filename?: string, dataBase64: string },
@@ -297,6 +297,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   const [citationCheckError, setCitationCheckError] = useState('')
 
   const translateRun = useRef(0)
+  const marksReqSeqRef = useRef(0)
   const appliedAddressJumpRef = useRef('')
   const appliedLiveJumpNonceRef = useRef(0)
 
@@ -449,6 +450,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   // Load main PDF + marks whenever `paperPath` or active `workspaceCwd` changes.
   useEffect(() => {
     let cancelled = false
+    marksReqSeqRef.current += 1
     setFingerprint('')
     setBytes(undefined)
     setMarks([])
@@ -473,14 +475,15 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
       setFingerprint(hash)
       setBytes(next)
       setStatus('ready')
+      const reqSeq = ++marksReqSeqRef.current
       try {
         const painted = await loadMarks(paperPath)
-        if (!cancelled) {
+        if (!cancelled && reqSeq === marksReqSeqRef.current) {
           setMarks(painted)
           setMarksLoaded(true)
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && reqSeq === marksReqSeqRef.current) {
           setMarks([])
           setMarksLoaded(true)
         }
@@ -627,18 +630,24 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
     }
   }, [status, liveExternalJump, paperPath, applyJumpTarget])
 
-  const refreshMarks = useCallback((): void => {
+  const refreshMarks = useCallback(async (): Promise<void> => {
     if (paperPath === '') return
-    void loadMarks(paperPath).then(setMarks).catch(() => { setBanner(t('markFailed')) })
+    const reqSeq = ++marksReqSeqRef.current
+    try {
+      const latest = await loadMarks(paperPath)
+      if (reqSeq === marksReqSeqRef.current) setMarks(latest)
+    } catch {
+      if (reqSeq === marksReqSeqRef.current) setBanner(t('markFailed'))
+    }
   }, [paperPath, loadMarks, t])
 
   const runMark = (body: MarkAdd): void => {
     setBusy(true)
     setMenu(undefined)
-    void addMark(body).then((res) => {
+    void addMark(body).then(async (res) => {
       if (res.translation !== undefined) setBanner(res.translation)
       setSelectionClearVersion(version => version + 1)
-      refreshMarks()
+      await refreshMarks()
     }).catch((error: unknown) => {
       const text = error instanceof Error ? error.message : ''
       setBanner(text === '' ? t('markFailed') : text)
@@ -665,7 +674,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
         setBanner(t('asked'))
         try {
           await addMark({ ref: paperPath, kind: 'ask', quote, page: pageNumber, ...geometry, question })
-          refreshMarks()
+          await refreshMarks()
         } catch {
           setBanner(t('askedMarkFailed'))
         }
@@ -827,7 +836,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
           imageBase64: captured.base64,
         })
         markId = saved.id
-        refreshMarks()
+        await refreshMarks()
       } catch {
         // Proceed with chat send even if mark write fails
       }
@@ -858,7 +867,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
         ...(comment !== '' ? { comment } : {}),
         imageBase64: captured.base64,
       })
-      refreshMarks()
+      await refreshMarks()
       setRegionDraft(undefined)
       setRegionSelectActive(false)
       setBanner(t('regionSaved'))
@@ -896,9 +905,36 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   }, [references, checkingCitations, checkCitations, t])
 
   const handleImportReference = useCallback(async (item: PdfReferenceItem) => {
-    await importReference(item)
-    setReferences(prev => prev.map(r => (r.id === item.id ? { ...r, inVault: true } : r)))
-  }, [importReference])
+    const imported = await importReference(item)
+    let vaultPath = imported && typeof imported === 'object' ? imported.vaultPath : undefined
+    if (vaultPath === undefined && paperPath !== '') {
+      try {
+        const refreshed = await loadReferences(paperPath)
+        const matched = refreshed.find(r => r.id === item.id)
+          ?? refreshed.find(r =>
+            (item.doi !== undefined && r.doi === item.doi)
+            || (item.arxivId !== undefined && r.arxivId === item.arxivId)
+            || (item.title !== undefined && r.title !== undefined && r.title.toLowerCase() === item.title.toLowerCase()))
+        vaultPath = matched?.vaultPath
+      } catch {
+        // Ignore refresh error; still reflect imported status below.
+      }
+    }
+    setReferences(prev => prev.map(r => (
+      r.id === item.id
+        ? { ...r, inVault: true, ...(vaultPath !== undefined ? { vaultPath } : {}) }
+        : r
+    )))
+    if (vaultPath !== undefined) {
+      setVerdicts((prev) => {
+        const cur = prev.get(item.id)
+        if (cur === undefined) return prev
+        const next = new Map(prev)
+        next.set(item.id, { ...cur, inVault: true, vaultPath })
+        return next
+      })
+    }
+  }, [importReference, loadReferences, paperPath])
 
   // Selection translation card
   const openTranslate = (target: MenuState): void => {
@@ -981,9 +1017,9 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
         const id = clearHighlightId
         setBusy(true)
         setMenu(undefined)
-        void removeMark(paperPath, id).then(() => {
+        void removeMark(paperPath, id).then(async () => {
           setSelectionClearVersion(version => version + 1)
-          refreshMarks()
+          await refreshMarks()
         }).catch((error: unknown) => {
           const text = error instanceof Error ? error.message : ''
           setBanner(text === '' ? t('markFailed') : text)
@@ -1052,7 +1088,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
             imageBase64: captured.base64,
           })
           markId = saved.id
-          refreshMarks()
+          await refreshMarks()
         } catch {
           // Non-fatal
         }
@@ -1070,12 +1106,12 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
 
   const handleUpdateMark = useCallback(async (id: string, patch: { comment?: string, color?: HighlightColor }) => {
     await updateMark({ ref: paperPath, id, ...patch })
-    refreshMarks()
+    await refreshMarks()
   }, [updateMark, paperPath, refreshMarks])
 
   const handleDeleteMark = useCallback(async (id: string) => {
     await removeMark(paperPath, id)
-    refreshMarks()
+    await refreshMarks()
   }, [removeMark, paperPath, refreshMarks])
 
   const handleToggleLeftPanel = useCallback((panel: PdfLeftPanel) => {
@@ -1200,6 +1236,8 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                   verdicts={verdicts}
                   onImportReference={handleImportReference}
                   onOpenPaper={openPaper}
+                  onUpdateMark={handleUpdateMark}
+                  onDeleteMark={handleDeleteMark}
                   translatePin={translateCard === undefined || !translateCard.pinned
                     ? undefined
                     : {

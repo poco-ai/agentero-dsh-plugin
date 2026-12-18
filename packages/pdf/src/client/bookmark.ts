@@ -85,3 +85,55 @@ export function removeBookmark(
       : [{ ...node, children: removeBookmark(node.children, id) }],
   )
 }
+
+/**
+ * Re-index `origin` and `originalTitle` to match the PDF outline just written
+ * to disk by `writePdfBookmarks`, so subsequent edits in the same reader session
+ * succeed without reloading the PDF buffer.
+ */
+export function rebaseSavedBookmarks(
+  nodes: readonly EditableBookmark[],
+  prefix = '',
+): EditableBookmark[] {
+  return nodes.map((node, index) => {
+    const origin = `${prefix}${index}`
+    const title = node.title.trim()
+    return {
+      ...node,
+      origin,
+      originalTitle: title,
+      title,
+      children: rebaseSavedBookmarks(node.children, `${origin}.`),
+    }
+  })
+}
+
+const OUTLINE_CACHE_LIMIT = 32
+const savedOutlineCache = new Map<string, EditableBookmark[]>()
+
+function cloneBookmarks(nodes: readonly EditableBookmark[]): EditableBookmark[] {
+  return nodes.map(node => ({
+    ...node,
+    children: cloneBookmarks(node.children),
+  }))
+}
+
+export function getCachedOutline(docId: string): EditableBookmark[] | undefined {
+  const cached = savedOutlineCache.get(docId)
+  return cached === undefined ? undefined : cloneBookmarks(cached)
+}
+
+export function setCachedOutline(docId: string, nodes: readonly EditableBookmark[]): void {
+  if (docId === '') return
+  if (savedOutlineCache.has(docId)) savedOutlineCache.delete(docId)
+  else if (savedOutlineCache.size >= OUTLINE_CACHE_LIMIT) {
+    const oldest = savedOutlineCache.keys().next().value
+    if (oldest !== undefined) savedOutlineCache.delete(oldest)
+  }
+  savedOutlineCache.set(docId, cloneBookmarks(nodes))
+}
+
+export function clearOutlineCache(docId?: string): void {
+  if (docId === undefined) savedOutlineCache.clear()
+  else savedOutlineCache.delete(docId)
+}

@@ -7,6 +7,7 @@ import { blobToDataUrl } from './note-doc-context'
 import { paperDirOfNote, rememberPaperNote, requestNote } from './note-requests'
 import { NotesArtwork, NotesPanel } from './notes-panel'
 import { PaperNotes } from './paper-notes'
+import { buildNoteContextPayload, wikiResolveUrl } from './wiki-api'
 import type {
   AssetUploadResult,
   NoteFile,
@@ -388,6 +389,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 interface AgenteroSource {
   request(url: string, init?: RequestInit): Promise<Response>
   requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
+  getVault?(): Promise<{ path: string, scope: string }>
+  getVaultForSession?(sessionId?: string): Promise<{ path: string, scope: string }>
   registerOpener?(kind: 'paper' | 'note', opener: (id: string) => void): () => void
   open?(kind: 'paper' | 'note', id: string): boolean
 }
@@ -556,7 +559,6 @@ function fileUrl(notePath: string): string {
   return `/agentero/api/notes/file?${new URLSearchParams({ path: notePath }).toString()}`
 }
 
-const CHAT_LIMIT = 40_000
 const ASSET_CACHE_LIMIT = 64
 
 /** Browser plugin name. */
@@ -744,11 +746,11 @@ export function apply(ctx: Context): void {
           return []
         }
       },
-      async resolveWikiTarget(target) {
+      async resolveWikiTarget(target, baseNotePath) {
         const trimmed = target.trim()
         if (trimmed === '') return { kind: 'missing' }
         try {
-          const url = `/agentero/api/wiki/resolve?${new URLSearchParams({ target: trimmed }).toString()}`
+          const url = wikiResolveUrl(trimmed, baseNotePath)
           return wikiResolveFrom(await call(url))
         } catch {
           return { kind: 'missing' }
@@ -807,11 +809,28 @@ export function apply(ctx: Context): void {
         return agentero()?.open?.('paper', id) ?? false
       },
       async sendToChat(text) {
-        const body = text.length > CHAT_LIMIT ? `${text.slice(0, CHAT_LIMIT)}\n…` : text
+        if (sessionId === undefined || sessionId === '') {
+          throw new Error(t('sendFailed'))
+        }
+        const client = agentero()
+        let scope: string | undefined
+        try {
+          const info = typeof client?.getVaultForSession === 'function'
+            ? await client.getVaultForSession(sessionId)
+            : typeof client?.getVault === 'function'
+              ? await client.getVault()
+              : undefined
+          if (typeof info?.scope === 'string' && info.scope.trim() !== '') {
+            scope = info.scope
+          }
+        } catch {
+          // Proceed when vault summary helper is unavailable; host request layer still enforces scope header.
+        }
+        const payload = buildNoteContextPayload(sessionId, text, scope)
         await call('/agentero/api/context', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: sessionKey, text: body }),
+          body: JSON.stringify(payload),
         })
       },
     }

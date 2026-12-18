@@ -8,7 +8,7 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { locateVaultPath, within } from './notes-files.js'
 import { pickMainPdfFilename } from './pdf-file.js'
@@ -318,8 +318,9 @@ function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
   const record = recordOf(value)
   if (record === undefined) return undefined
   const anchor = recordOf(record.anchor)
-  const kind = textOr(record.kind)
-  if (kind === '') return undefined
+  const rawKind = textOr(record.kind)
+  if (rawKind === '') return undefined
+  const kind = rawKind === 'region' ? 'visual' : rawKind
   const page = numberOr(record.page) ?? numberOr(anchor?.page)
   if (page === undefined || page < 1) return undefined
   let raw: unknown[] = []
@@ -332,7 +333,9 @@ function fromMarkFile(name: string, value: unknown): MarkItem | undefined {
   }
   const sourceKey = normalizeSourcePdfKey(textOr(record.sourcePdfKey))
   const quote = textOr(record.quote) || textOr(anchor?.quote)
-  const note = textOr(record.comment) || textOr(record.result) || textOr(record.question) || firstMessageText(record.messages)
+  const note = typeof record.comment === 'string'
+    ? record.comment.trim()
+    : (textOr(record.result) || textOr(record.question) || firstMessageText(record.messages))
   const color = textOr(record.color)
   const createdAt = textOr(record.createdAt)
   return {
@@ -516,6 +519,23 @@ async function writeAnnotations(dir: string, items: unknown[]): Promise<void> {
   await rename(tmp, target)
 }
 
+async function removeDirIfEmpty(dirPath: string): Promise<void> {
+  try {
+    await rmdir(dirPath)
+  } catch (error) {
+    const code = ioCode(error)
+    if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST' || code === 'ENOTDIR') {
+      return
+    }
+    throw error
+  }
+}
+
+async function cleanupEmptyMarksDirs(marksDir: string): Promise<void> {
+  await removeDirIfEmpty(path.join(marksDir, 'assets'))
+  await removeDirIfEmpty(marksDir)
+}
+
 function decodePngBase64(raw: string): Buffer | null {
   const stripped = raw.trim().replace(/^data:image\/[A-Za-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '')
   if (stripped === '' || stripped.length > MAX_PNG_BASE64_CHARS) return null
@@ -552,7 +572,12 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
       const id = textOr(match.annotation.id)
       if (comment === '' && current === color) {
         existing.splice(match.index, 1)
-        await writeAnnotations(dir, existing)
+        if (existing.length === 0) {
+          await rm(path.join(dir, ANNOTATIONS_FILE), { force: true })
+          await cleanupEmptyMarksDirs(dir)
+        } else {
+          await writeAnnotations(dir, existing)
+        }
         return { ok: true, ids: id === '' ? [] : [id], path: storedPath }
       }
       match.annotation.strokeColor = PALETTE[color]
@@ -649,7 +674,7 @@ export async function writeMark(vault: string, body: MarkWrite): Promise<MarksWr
     const color = body.color !== undefined && body.color.trim() !== '' ? body.color.trim() : undefined
     const mark = {
       version: 2,
-      kind: body.kind,
+      kind: 'visual',
       id,
       paperPath: paper.dir.relative,
       ...sourceField,
@@ -762,13 +787,11 @@ export async function updateMark(vault: string, patch: MarkPatchInput): Promise<
   if (parsed === undefined) return { ok: false, status: 400, error: 'invalid mark record' }
 
   parsed.updatedAt = nowIso()
+  if (parsed.kind === 'region') {
+    parsed.kind = 'visual'
+  }
   if (patch.comment !== undefined) {
-    const trimmed = patch.comment.trim()
-    if (trimmed === '') delete parsed.comment
-    else parsed.comment = trimmed
-    if (parsed.kind === 'translate' && trimmed !== '') {
-      parsed.comment = trimmed
-    }
+    parsed.comment = patch.comment.trim()
   }
   if (patch.color !== undefined) {
     const trimmed = patch.color.trim()
@@ -791,7 +814,13 @@ export async function deleteMark(vault: string, ref: string, id: string): Promis
   const existing = await readAnnotations(dir)
   const next = existing.filter(item => textOr(annotationRecord(item)?.id) !== id)
   let removed = next.length !== existing.length
-  if (removed) await writeAnnotations(dir, next)
+  if (removed) {
+    if (next.length === 0) {
+      await rm(path.join(dir, ANNOTATIONS_FILE), { force: true })
+    } else {
+      await writeAnnotations(dir, next)
+    }
+  }
   try {
     await rm(path.join(dir, `${id}.json`))
     removed = true
@@ -802,5 +831,6 @@ export async function deleteMark(vault: string, ref: string, id: string): Promis
   await rm(path.join(dir, `${id}.png`), { force: true }).catch(() => undefined)
   await rm(path.join(dir, 'assets', `${id}.png`), { force: true }).catch(() => undefined)
   if (!removed) return { ok: false, status: 404, error: 'not found' }
+  await cleanupEmptyMarksDirs(dir)
   return { ok: true, ids: [id], path: `${paper.dir.relative}/marks/${ANNOTATIONS_FILE}` }
 }

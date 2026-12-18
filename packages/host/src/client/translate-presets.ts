@@ -100,3 +100,24 @@ export function findUnknownPlaceholders(template: string): string[] {
 export function hasTextPlaceholder(template: string): boolean {
   return /\{\{\s*text\s*\}\}/.test(template)
 }
+
+export type ExtraBodyValidationStatus = 'ok' | 'invalid_json' | 'reserved_key'
+
+export function validateExtraBodyJson(raw: string): ExtraBodyValidationStatus {
+  const trimmed = raw.trim()
+  if (trimmed === '') return 'ok'
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return 'invalid_json'
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'invalid_json'
+  }
+  const record = parsed as Record<string, unknown>
+  if ('model' in record || 'messages' in record || 'stream' in record) {
+    return 'reserved_key'
+  }
+  return 'ok'
+}

@@ -62,7 +62,7 @@ export interface NotesWorkspaceBinding {
 
 export interface NotesWikiFace {
   searchWikiTargets?(query?: string): Promise<WikiTargetItem[]>
-  resolveWikiTarget?(target: string): Promise<WikiResolveResult>
+  resolveWikiTarget?(target: string, baseNotePath?: string): Promise<WikiResolveResult>
   uploadNoteAsset?(params: { baseNotePath?: string, name: string, dataBase64: string }): Promise<AssetUploadResult>
   fetchAssetDataUrl?(urlOrVaultPath: string): Promise<string | null>
   fetchCjkFont?(): Promise<Uint8Array | null>

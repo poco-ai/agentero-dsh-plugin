@@ -23,6 +23,7 @@ import { deserializeNoteMarkdown } from './markdown-kit'
 import { noteStem } from './messages'
 import { NoteDocContext, useNoteDoc } from './note-doc-context'
 import { notePlugins } from './plate-kit'
+import { waitForExportSurfaceReady } from './wiki-api'
 
 export type NoteExportFormat = 'pdf' | 'png' | 'md'
 
@@ -305,20 +306,6 @@ async function buildSearchableNotePdf({
   }
 
   return pdfDoc.save()
-}
-
-async function waitForExportSurfaceReady(surface: HTMLElement): Promise<void> {
-  const deadline = Date.now() + 3500
-  while (Date.now() < deadline) {
-    const pendingMermaid = surface.querySelector('[data-mermaid-status="loading"]') !== null
-    const images = [...surface.querySelectorAll('img')]
-    const pendingImg = images.some(img => !img.complete)
-    if (!pendingMermaid && !pendingImg) break
-    await new Promise(resolve => window.setTimeout(resolve, 70))
-  }
-  await new Promise<void>(resolve => window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(() => { resolve() })
-  }))
 }
 
 function triggerDownload(blob: Blob, filename: string): void {

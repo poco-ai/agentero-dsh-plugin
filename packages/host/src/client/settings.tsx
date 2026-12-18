@@ -14,6 +14,7 @@ import {
   hasTextPlaceholder,
   matchClientOpenAiPreset,
   TARGET_LANG_CHOICES,
+  validateExtraBodyJson,
   type ClientTranslatePreset,
 } from './translate-presets'
 import { Button, buttonVariants } from '@/ui/button'
@@ -77,6 +78,7 @@ export type SettingsLocaleKey =
   | 'createVault' | 'creating' | 'createFailed'
   | 'cliTitle' | 'cliPlaceholder' | 'save' | 'saving' | 'saved' | 'saveFailed' | 'reset'
   | 'cliChecking' | 'cliReady' | 'cliMissing' | 'cliOutdated' | 'cliOutdatedHint' | 'cliUpdate' | 'cliStatusFailed'
+  | 'cliExportModeCli' | 'cliExportModeLocal'
   | 'install' | 'installing' | 'installFailed'
   | 'translateTitle' | 'translateDescription' | 'engineLabel' | 'targetLangLabel'
   | 'engineGroupSmart' | 'engineAuto' | 'engineHarness' | 'engineDesktop'
@@ -89,6 +91,8 @@ export type SettingsLocaleKey =
   | 'desktopPathLabel' | 'desktopPathPlaceholder' | 'desktopHint'
   | 'freeEngineHint'
   | 'promptsToggle' | 'systemPromptLabel' | 'systemPromptPlaceholder' | 'userPromptLabel' | 'userPromptPlaceholder'
+  | 'glossaryLabel' | 'glossaryPlaceholder'
+  | 'extraBodyLabel' | 'extraBodyPlaceholder' | 'extraBodyInvalidJson' | 'extraBodyReservedKeys'
   | 'promptUnknownVars' | 'promptMissingText'
   | 'promoTitle' | 'promoDescription' | 'promoGithub'
   | 'loadFailed' | 'unavailable'
@@ -123,6 +127,8 @@ export const en: Record<SettingsLocaleKey, string> = {
   cliOutdatedHint: 'This plugin needs Agentero CLI {version} or newer. Update it to list, import, and organize papers.',
   cliUpdate: 'Update',
   cliStatusFailed: 'Could not read the CLI status.',
+  cliExportModeCli: 'CLI export',
+  cliExportModeLocal: 'Local export',
   install: 'Install',
   installing: 'Installing…',
   installFailed: 'Could not install the CLI.',
@@ -165,11 +171,17 @@ export const en: Record<SettingsLocaleKey, string> = {
   desktopPathPlaceholder: '~/.config/agentero/settings.json',
   desktopHint: 'Reads provider, presets, API keys, and prompts from your Agentero Desktop configuration.',
   freeEngineHint: 'Works out of the box with zero API key required.',
-  promptsToggle: 'Custom translation prompts',
+  promptsToggle: 'Custom prompts, glossary & advanced parameters',
   systemPromptLabel: 'System prompt / style preference',
   systemPromptPlaceholder: 'Optional preference (e.g. "Keep terminology concise") or custom {{targetLang}} academic template',
   userPromptLabel: 'User template (must contain {{text}} when set)',
   userPromptPlaceholder: '{{text}}',
+  glossaryLabel: 'Custom terminology glossary (optional)',
+  glossaryPlaceholder: 'One entry per line (e.g. KV cache -> 键值缓存) or JSON object {"term": "translation"}',
+  extraBodyLabel: 'Extra request parameters (JSON object, OpenAI-Compatible)',
+  extraBodyPlaceholder: '{"temperature": 0.1, "top_p": 0.9}',
+  extraBodyInvalidJson: 'Extra request parameters must be a valid JSON object.',
+  extraBodyReservedKeys: 'Extra request parameters cannot override model, messages, or stream.',
   promptUnknownVars: 'Unknown placeholder(s): {names}. Supported: {{targetLang}}, {{sourceLang}}, {{text}}.',
   promptMissingText: 'Custom user template must include {{text}}.',
   promoTitle: 'Agentero for desktop',
@@ -209,6 +221,8 @@ export const zh: Record<SettingsLocaleKey, string> = {
   cliOutdatedHint: '本插件需要 Agentero CLI {version} 或更高版本，请更新后再使用知识库功能。',
   cliUpdate: '更新',
   cliStatusFailed: '无法读取 CLI 状态。',
+  cliExportModeCli: 'CLI 导出',
+  cliExportModeLocal: '本地导出',
   install: '安装',
   installing: '安装中…',
   installFailed: '无法安装 CLI。',
@@ -251,11 +265,17 @@ export const zh: Record<SettingsLocaleKey, string> = {
   desktopPathPlaceholder: '~/.config/agentero/settings.json',
   desktopHint: '直接读取 Agentero 桌面版中配置的翻译服务、模型预设、密钥与提示词。',
   freeEngineHint: '无需配置任何 API Key，开箱即用。',
-  promptsToggle: '自定义翻译提示词',
+  promptsToggle: '自定义提示词、术语表与高级参数',
   systemPromptLabel: '系统提示词 / 风格偏好',
   systemPromptPlaceholder: '例如“译文简洁学术，保留专业术语英文缩写”或自定义 {{targetLang}} 模板',
   userPromptLabel: '用户消息模板（非空时须包含 {{text}}）',
   userPromptPlaceholder: '{{text}}',
+  glossaryLabel: '自定义术语表（可选）',
+  glossaryPlaceholder: '每行一条（如 KV cache -> 键值缓存）或 JSON 对象 {"term": "译文"}',
+  extraBodyLabel: '额外请求参数（JSON 对象，仅 OpenAI 兼容接口）',
+  extraBodyPlaceholder: '{"temperature": 0.1, "top_p": 0.9}',
+  extraBodyInvalidJson: '额外请求参数必须是合法的 JSON 对象。',
+  extraBodyReservedKeys: '额外请求参数不能覆盖 model、messages 或 stream 字段。',
   promptUnknownVars: '包含未知占位符：{names}。仅支持 {{targetLang}}、{{sourceLang}}、{{text}}。',
   promptMissingText: '自定义用户模板必须包含 {{text}} 占位符。',
   promoTitle: 'Agentero 桌面版',
@@ -307,7 +327,7 @@ function CliStatusBadge({ status, loading, t }: {
     </span>
   }
   return <span className="flex items-center gap-1 text-xs text-muted-foreground" title={status.bin ?? undefined}>
-    <Check className="size-3" aria-hidden />{t('cliReady')}{version} · {status.extendedExport ? 'CLI' : 'Local'} export
+    <Check className="size-3" aria-hidden />{t('cliReady')}{version} · {t(status.extendedExport ? 'cliExportModeCli' : 'cliExportModeLocal')}
   </span>
 }
 
@@ -450,7 +470,8 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   const userTrimmed = state.translationUserPrompt.text.trim()
   const userUnknown = findUnknownPlaceholders(userTrimmed)
   const userMissingText = userTrimmed !== '' && !hasTextPlaceholder(userTrimmed)
-  const promptInvalid = systemUnknown.length > 0 || userUnknown.length > 0 || userMissingText
+  const extraBodyStatus = validateExtraBodyJson(state.translationExtraBody.text)
+  const promptInvalid = systemUnknown.length > 0 || userUnknown.length > 0 || userMissingText || extraBodyStatus !== 'ok'
 
   const selectPreset = (preset: ClientTranslatePreset): void => {
     const patch = applyClientOpenAiPreset(preset, openaiModelText)
@@ -803,17 +824,27 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
           <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="agentero-deepl-key" className="text-xs text-muted-foreground">{t('apiKeyLabel')}</label>
-              <Input
-                id="agentero-deepl-key"
-                type={showApiKey ? 'text' : 'password'}
-                value={state.translationApiKey.text}
-                placeholder={t('apiKeyPlaceholder')}
-                spellCheck={false}
-                autoComplete="off"
-                disabled={disabled}
-                className="font-mono text-xs"
-                onChange={(event) => { editField('translationApiKey', event.target.value) }}
-              />
+              <div className="relative flex items-center">
+                <Input
+                  id="agentero-deepl-key"
+                  type={showApiKey ? 'text' : 'password'}
+                  value={state.translationApiKey.text}
+                  placeholder={t('apiKeyPlaceholder')}
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={disabled}
+                  className="pr-8 font-mono text-xs"
+                  onChange={(event) => { editField('translationApiKey', event.target.value) }}
+                />
+                <button
+                  type="button"
+                  aria-label={showApiKey ? t('hideKey') : t('showKey')}
+                  onClick={() => { setShowApiKey((prev) => !prev) }}
+                  className="absolute right-2 text-muted-foreground hover:text-foreground"
+                >
+                  {showApiKey ? <EyeOff className="size-3.5" aria-hidden /> : <Eye className="size-3.5" aria-hidden />}
+                </button>
+              </div>
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="agentero-deepl-baseurl" className="text-xs text-muted-foreground">{t('baseUrlLabel')}</label>
@@ -923,6 +954,37 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
                   </p>
                 ) : userMissingText ? (
                   <p role="status" className="m-0 text-xs text-destructive">{t('promptMissingText')}</p>
+                ) : null}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="agentero-translate-glossary" className="text-xs text-muted-foreground">{t('glossaryLabel')}</label>
+                <textarea
+                  id="agentero-translate-glossary"
+                  rows={2}
+                  value={state.translationGlossary.text}
+                  placeholder={t('glossaryPlaceholder')}
+                  spellCheck={false}
+                  disabled={disabled}
+                  className={cn(TEXTAREA_CLASS, 'font-mono')}
+                  onChange={(event) => { editField('translationGlossary', event.target.value) }}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="agentero-translate-extra-body" className="text-xs text-muted-foreground">{t('extraBodyLabel')}</label>
+                <textarea
+                  id="agentero-translate-extra-body"
+                  rows={2}
+                  value={state.translationExtraBody.text}
+                  placeholder={t('extraBodyPlaceholder')}
+                  spellCheck={false}
+                  disabled={disabled}
+                  className={cn(TEXTAREA_CLASS, 'font-mono')}
+                  onChange={(event) => { editField('translationExtraBody', event.target.value) }}
+                />
+                {extraBodyStatus === 'invalid_json' ? (
+                  <p role="status" className="m-0 text-xs text-destructive">{t('extraBodyInvalidJson')}</p>
+                ) : extraBodyStatus === 'reserved_key' ? (
+                  <p role="status" className="m-0 text-xs text-destructive">{t('extraBodyReservedKeys')}</p>
                 ) : null}
               </div>
             </div>

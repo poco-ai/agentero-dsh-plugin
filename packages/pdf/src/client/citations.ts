@@ -544,3 +544,26 @@ export function referenceFallbackBibtex(ref: PdfReferenceItem): string {
   lines.push('}')
   return lines.join('\n')
 }
+
+/** Extract the imported paper's vault path from `/agentero/api/import` or `/agentero/api/import/bib`. */
+export function parseImportedVaultPath(body: unknown): string | undefined {
+  const root = recordOf(body)
+  const data = recordOf(root?.data) ?? root
+  if (data === undefined || data.outcome === 'failed') return undefined
+  const direct = stringOf(data.vaultPath ?? data.paperPath ?? data.path)
+  if (direct !== undefined) return direct
+  const paper = recordOf(data.paper)
+  if (paper !== undefined && paper.outcome !== 'failed') {
+    const fromPaper = stringOf(paper.vaultPath ?? paper.paperPath ?? paper.path)
+    if (fromPaper !== undefined) return fromPaper
+  }
+  if (Array.isArray(data.items)) {
+    for (const entry of data.items) {
+      const rec = recordOf(entry)
+      if (rec?.outcome === 'failed') continue
+      const itemPath = stringOf(rec?.vaultPath ?? rec?.paperPath ?? rec?.path)
+      if (itemPath !== undefined) return itemPath
+    }
+  }
+  return undefined
+}

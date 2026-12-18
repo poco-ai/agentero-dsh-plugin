@@ -18,7 +18,7 @@ export interface NoteDocContextValue {
   /** Whether embeds should expand without max-height clipping during export. */
   expandEmbeds: boolean
   searchWikiTargets(query?: string): Promise<WikiTargetItem[]>
-  resolveWikiTarget(target: string): Promise<WikiResolveResult>
+  resolveWikiTarget(target: string, baseNotePath?: string): Promise<WikiResolveResult>
   uploadImageBlob(blob: Blob, preferredName?: string): Promise<AssetUploadResult>
   loadAssetDataUrl(urlOrVaultPath: string): Promise<string | null>
   loadCjkFont(): Promise<Uint8Array | null>

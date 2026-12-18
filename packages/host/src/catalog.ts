@@ -72,21 +72,25 @@ async function catalogJson(
 }
 
 /** `paper import id`. `text` is an arXiv id, DOI, or URL. */
-export function importId(
+export async function importId(
   settings: CatalogSettings,
   text: string,
   children: Set<ChildProcess>,
 ): Promise<CatalogResult> {
-  return catalogJson(settings, ['paper', 'import', 'id', '--', text], NETWORK_MS, 'agentero paper import id', children)
+  const result = await catalogJson(settings, ['paper', 'import', 'id', '--', text], NETWORK_MS, 'agentero paper import id', children)
+  if (result.status === 200) invalidatePaperDetailCache()
+  return result
 }
 
 /** `paper import bib -`, with the bibliography document on stdin. */
-export function importBib(
+export async function importBib(
   settings: CatalogSettings,
   text: string,
   children: Set<ChildProcess>,
 ): Promise<CatalogResult> {
-  return catalogJson(settings, ['paper', 'import', 'bib', '-'], NETWORK_MS, 'agentero paper import bib', children, text)
+  const result = await catalogJson(settings, ['paper', 'import', 'bib', '-'], NETWORK_MS, 'agentero paper import bib', children, text)
+  if (result.status === 200) invalidatePaperDetailCache()
+  return result
 }
 
 export interface PdfImportInputFile {

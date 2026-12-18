@@ -502,12 +502,13 @@ export function registerTools(
       if (ref === '') throw new Error('ref is required')
       const pageFilter = numberArg(args, 'page')
       const kindFilter = stringArg(args, 'kind').toLowerCase()
+      const normalizedKind = kindFilter === 'region' ? 'visual' : kindFilter
 
       const marksRes = await readMarks(active.vault, ref, '*')
       if (marksRes.ok) {
         const filtered = marksRes.marks.filter((m) => {
           if (pageFilter !== undefined && m.page !== Math.trunc(pageFilter)) return false
-          if (kindFilter !== '' && m.kind.toLowerCase() !== kindFilter) return false
+          if (normalizedKind !== '' && m.kind.toLowerCase() !== normalizedKind) return false
           return true
         })
         return {
@@ -525,7 +526,7 @@ export function registerTools(
       const cliRes = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero annotation list')
       if (!cliRes.ok) throw new Error(cliRes.failure.message)
       const page = cliRes.data as {items: {kind:string}[], next_cursor?:string}
-      const annotations = page.items.filter(m => !kindFilter || m.kind === (kindFilter === 'region' ? 'visual' : kindFilter))
+      const annotations = page.items.filter(m => !normalizedKind || m.kind.toLowerCase() === normalizedKind)
       return { paperPath: ref, annotations, count: annotations.length, next_cursor: page.next_cursor }
     },
   }))
