@@ -12,6 +12,7 @@ import {
 import { DiscoverResults } from './discover-results'
 import { EditPaperMetaDialog } from './edit-paper-meta-dialog'
 import { ExportDialog, type ExportDialogState } from './export-dialog'
+import { LibraryGraphView } from './graph/library-graph-view'
 import { Input } from './input'
 import { LibraryActions } from './library-actions'
 import { LibraryCardView } from './library-card-view'
@@ -147,6 +148,8 @@ export function LibraryPanel({
   notifyError,
   loadVault,
   loadThumbnail,
+  loadGraph,
+  translateText,
   getWorkspace,
   subscribeWorkspace,
   surface = 'sidebar',
@@ -782,122 +785,168 @@ export function LibraryPanel({
       ) : null}
 
       <div className='relative flex min-h-0 min-w-0 flex-1 flex-col'>
-        <div data-library-scroll className='relative min-h-0 min-w-0 flex-1 overflow-auto' aria-busy={loading || busy}>
-          {viewMode === 'table' ? (
-            <table className='w-full min-w-[44rem] table-fixed border-collapse text-left text-sm' aria-multiselectable>
-              <colgroup>
-                <col style={{ width: '2rem' }} />
-                {COLUMN_ORDER.map((key) => {
-                  const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                  return <col key={key} style={width !== undefined ? { width: `${width}rem` } : undefined} />
-                })}
-                {customProperties.map((prop) => {
-                  const key = customColumnKey(prop.id)
-                  const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                  return <col key={key} style={{ width: `${width ?? 8}rem` }} />
-                })}
-                <col style={{ width: '5rem' }} />
-              </colgroup>
-              <LibraryTableHeader
-                t={t}
-                sortKey={sortKey}
-                sortDir={sortDir}
-                onSort={onSort}
-                customProperties={customProperties}
-                onResizeColumn={handleResizeColumn}
-                onResetColumn={handleResetColumn}
-                inputValue={filter.query}
-                onInputChange={(query) => { setFilter(current => ({ ...current, query })) }}
-                selection={selectAllState}
-                canSelect={visibleSelectable.length !== 0}
-                onSelectAll={toggleSelectAll}
-                columnSettings={columnSettings}
-                actions={actions}
-              />
-              <tbody>
-                {filtered.map(paper => (
-                  <LibraryPaperRow
-                    key={paper.key}
-                    paper={paper}
-                    ctx={ctx}
-                    busy={busy || loading}
-                    selected={selected.has(paper.openId)}
-                    folders={folders}
-                    customProperties={customProperties}
-                    copyFormats={copyFormats}
-                    actions={rowActions}
-                  />
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <LibraryCardView
-              t={t}
-              papers={cardPapers}
-              allPapers={papers}
-              folders={folders}
-              childFolders={cardChildFolders}
-              selected={selected}
-              busy={busy || loading}
-              copyFormats={copyFormats}
-              workspaceKey={vault?.path || workspaceCwd}
-              loadThumbnail={loadThumbnail}
-              actions={rowActions}
-              onNavigateFolder={(folderPath) => { setFilter(prev => ({ ...prev, folder: folderPath })) }}
-              onRenameFolder={(folder) => { setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name }) }}
-              onDeleteFolder={(folder) => { handleDeleteFolder(folder.path, folder.name) }}
-            />
-          )}
-
-          {!isEmptyView ? null : (
-            <div className='sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
-              {!loaded ? (
-                <span>{t('loading')}</span>
-              ) : vault !== null && vault.path === '' ? (
-                vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
-                  <>
-                    <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
-                    <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
-                    <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
-                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                  </>
-                ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
-                  <>
-                    <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
-                    <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
-                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                  </>
-                ) : (
-                  <>
-                    <span>{t('vaultMissing')}</span>
-                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                  </>
-                )
+        {viewMode === 'graph' ? (
+          vault !== null && vault.path === '' ? (
+            <div className='flex flex-1 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
+              {vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
+                <>
+                  <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
+                  <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
+                  <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
+                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                </>
+              ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
+                <>
+                  <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
+                  <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
+                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                </>
               ) : (
                 <>
-                  <span>{loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
-                  {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                    : active && papers.length !== 0 ? <Button variant='ghost' size='sm' onClick={() => { setFilter(EMPTY_FILTER) }}>{t('clearFilters')}</Button> : null}
+                  <span>{t('vaultMissing')}</span>
+                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
                 </>
               )}
             </div>
-          )}
+          ) : (
+            <LibraryGraphView
+              t={t}
+              hasVault={vault === null ? true : vault.path !== ''}
+              vaultPath={vault?.path ?? ''}
+              papers={papers}
+              filtered={filtered}
+              filterActive={active}
+              compact={surface !== 'main'}
+              loadGraph={loadGraph}
+              loadThumbnail={loadThumbnail}
+              translateText={translateText}
+              openPaper={openPaper}
+              openNote={openNote}
+              importId={importId}
+              notify={notify}
+              notifyError={notifyError}
+              reloadTrigger={revision}
+              onPapersChanged={reload}
+            />
+          )
+        ) : (
+          <div data-library-scroll className='relative min-h-0 min-w-0 flex-1 overflow-auto' aria-busy={loading || busy}>
+            {viewMode === 'table' ? (
+              <table className='w-full min-w-[44rem] table-fixed border-collapse text-left text-sm' aria-multiselectable>
+                <colgroup>
+                  <col style={{ width: '2rem' }} />
+                  {COLUMN_ORDER.map((key) => {
+                    const width = columnWidths[key] ?? defaultColumnWidthRem(key)
+                    return <col key={key} style={width !== undefined ? { width: `${width}rem` } : undefined} />
+                  })}
+                  {customProperties.map((prop) => {
+                    const key = customColumnKey(prop.id)
+                    const width = columnWidths[key] ?? defaultColumnWidthRem(key)
+                    return <col key={key} style={{ width: `${width ?? 8}rem` }} />
+                  })}
+                  <col style={{ width: '5rem' }} />
+                </colgroup>
+                <LibraryTableHeader
+                  t={t}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSort={onSort}
+                  customProperties={customProperties}
+                  onResizeColumn={handleResizeColumn}
+                  onResetColumn={handleResetColumn}
+                  inputValue={filter.query}
+                  onInputChange={(query) => { setFilter(current => ({ ...current, query })) }}
+                  selection={selectAllState}
+                  canSelect={visibleSelectable.length !== 0}
+                  onSelectAll={toggleSelectAll}
+                  columnSettings={columnSettings}
+                  actions={actions}
+                />
+                <tbody>
+                  {filtered.map(paper => (
+                    <LibraryPaperRow
+                      key={paper.key}
+                      paper={paper}
+                      ctx={ctx}
+                      busy={busy || loading}
+                      selected={selected.has(paper.openId)}
+                      folders={folders}
+                      customProperties={customProperties}
+                      copyFormats={copyFormats}
+                      actions={rowActions}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <LibraryCardView
+                t={t}
+                papers={cardPapers}
+                allPapers={papers}
+                folders={folders}
+                childFolders={cardChildFolders}
+                selected={selected}
+                busy={busy || loading}
+                copyFormats={copyFormats}
+                workspaceKey={vault?.path || workspaceCwd}
+                loadThumbnail={loadThumbnail}
+                actions={rowActions}
+                onNavigateFolder={(folderPath) => { setFilter(prev => ({ ...prev, folder: folderPath })) }}
+                onRenameFolder={(folder) => { setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name }) }}
+                onDeleteFolder={(folder) => { handleDeleteFolder(folder.path, folder.name) }}
+              />
+            )}
 
-          {selected.size === 0 && undoEntry === null ? null : <div className='h-16' aria-hidden />}
-        </div>
+            {!isEmptyView ? null : (
+              <div className='sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
+                {!loaded ? (
+                  <span>{t('loading')}</span>
+                ) : vault !== null && vault.path === '' ? (
+                  vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
+                    <>
+                      <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
+                      <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
+                      <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
+                      <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                    </>
+                  ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
+                    <>
+                      <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
+                      <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
+                      <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                    </>
+                  ) : (
+                    <>
+                      <span>{t('vaultMissing')}</span>
+                      <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                    </>
+                  )
+                ) : (
+                  <>
+                    <span>{loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
+                    {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                      : active && papers.length !== 0 ? <Button variant='ghost' size='sm' onClick={() => { setFilter(EMPTY_FILTER) }}>{t('clearFilters')}</Button> : null}
+                  </>
+                )}
+              </div>
+            )}
+
+            {selected.size === 0 && undoEntry === null ? null : <div className='h-16' aria-hidden />}
+          </div>
+        )}
 
         <LibraryUndoBar
           t={t}
           entry={undoEntry}
           busy={busy}
-          raised={selectedRows.length > 0}
+          raised={viewMode !== 'graph' && selectedRows.length > 0}
           onUndo={handleUndoTrash}
           onDismiss={() => { setUndoEntry(null) }}
         />
 
         <LibrarySelectionBar
           t={t}
-          count={selectedRows.length}
+          count={viewMode === 'graph' ? 0 : selectedRows.length}
           busy={busy}
           copyLabel={`${t('copyCitation')} · ${formatLabel(quickCopy)}`}
           vaultTags={tags}

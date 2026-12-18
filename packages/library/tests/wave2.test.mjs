@@ -197,6 +197,8 @@ test('view mode, column widths, and venue metric preferences round-trip safely',
   assert.equal(loadViewMode(storage), 'table')
   saveViewMode('card', storage)
   assert.equal(loadViewMode(storage), 'card')
+  saveViewMode('graph', storage)
+  assert.equal(loadViewMode(storage), 'graph')
 
   assert.equal(clampColumnWidth(2), 4.5)
   assert.equal(clampColumnWidth(999), 60)

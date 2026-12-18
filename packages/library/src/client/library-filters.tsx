@@ -9,6 +9,7 @@ import {
   HardDrive,
   LayoutGrid,
   Pencil,
+  Share2,
   Table2,
   Tags,
   Trash2,
@@ -137,6 +138,61 @@ export function LibraryFilters({
 
   return (
     <div className='flex shrink-0 flex-wrap items-center gap-1 border-b border-border/40 px-2 py-1.5' role='toolbar' aria-label={t('folderLabel')}>
+      <div
+        data-library-view-toggle
+        className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5'
+        role='radiogroup'
+        aria-label={t('viewModeLabel')}
+      >
+        <button
+          type='button'
+          role='radio'
+          aria-checked={viewMode === 'table'}
+          aria-label={t('viewTable')}
+          title={t('viewTable')}
+          onClick={() => { onChangeViewMode('table') }}
+          className={cn(
+            controlReset,
+            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            viewMode === 'table' && 'bg-background text-foreground shadow-sm',
+          )}
+        >
+          <Table2 className='size-3.5' aria-hidden />
+        </button>
+        <button
+          type='button'
+          role='radio'
+          aria-checked={viewMode === 'card'}
+          aria-label={t('viewCard')}
+          title={t('viewCard')}
+          onClick={() => { onChangeViewMode('card') }}
+          className={cn(
+            controlReset,
+            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            viewMode === 'card' && 'bg-background text-foreground shadow-sm',
+          )}
+        >
+          <LayoutGrid className='size-3.5' aria-hidden />
+        </button>
+        <button
+          type='button'
+          role='radio'
+          aria-checked={viewMode === 'graph'}
+          aria-label={t('viewGraph')}
+          title={t('viewGraph')}
+          onClick={() => { onChangeViewMode('graph') }}
+          className={cn(
+            controlReset,
+            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            viewMode === 'graph' && 'bg-background text-foreground shadow-sm',
+          )}
+        >
+          <Share2 className='size-3.5' aria-hidden />
+        </button>
+      </div>
+
+      <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
+
       {vault !== null && vault.path !== '' && vaultName !== '' ? (
         <>
           <span
@@ -313,44 +369,6 @@ export function LibraryFilters({
         ) : null}
 
         <ReadingHeatmapPopover t={t} papers={allPapers} />
-
-        <div
-          data-library-view-toggle
-          className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5'
-          role='radiogroup'
-          aria-label={t('viewTable')}
-        >
-          <button
-            type='button'
-            role='radio'
-            aria-checked={viewMode === 'table'}
-            aria-label={t('viewTable')}
-            title={t('viewTable')}
-            onClick={() => { onChangeViewMode('table') }}
-            className={cn(
-              controlReset,
-              'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground',
-              viewMode === 'table' && 'bg-background text-foreground shadow-sm',
-            )}
-          >
-            <Table2 className='size-3.5' aria-hidden />
-          </button>
-          <button
-            type='button'
-            role='radio'
-            aria-checked={viewMode === 'card'}
-            aria-label={t('viewCard')}
-            title={t('viewCard')}
-            onClick={() => { onChangeViewMode('card') }}
-            className={cn(
-              controlReset,
-              'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground',
-              viewMode === 'card' && 'bg-background text-foreground shadow-sm',
-            )}
-          >
-            <LayoutGrid className='size-3.5' aria-hidden />
-          </button>
-        </div>
       </div>
     </div>
   )

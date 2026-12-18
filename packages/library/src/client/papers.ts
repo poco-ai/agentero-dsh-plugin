@@ -1,4 +1,5 @@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { VaultGraphSnapshot } from './graph/types'
 
 export type LibraryT = PropsLocale<'agentero.library'>['t']
 
@@ -154,6 +155,10 @@ export interface LibraryFace {
   copyText(text: string): Promise<void>
   /** Fetch a rendered PNG cover thumbnail for a paper's main PDF, or null if unavailable. */
   loadThumbnail?(ref: string, signal?: AbortSignal): Promise<Blob | null>
+  /** Knowledge & citation graph snapshot (`GET /agentero/api/graph`). */
+  loadGraph?(): Promise<VaultGraphSnapshot>
+  /** Translate plain or Markdown text (`POST /agentero/api/translate`). */
+  translateText?(text: string, signal?: AbortSignal): Promise<string>
   /** Current session's workspace directory (`cwd`), if available. */
   getWorkspace?(): string
   /** Subscribe to changes in the owning session's workspace directory (`cwd`). */
@@ -1425,7 +1430,7 @@ const VIEW_PREFS_KEY = 'agentero-dsh-library.view-prefs.v1'
 const COL_WIDTHS_KEY = 'agentero-dsh-library.column-widths.v1'
 const VENUE_PREFS_KEY = 'agentero-dsh-library.venue-metrics.v1'
 
-export type LibraryViewMode = 'table' | 'card'
+export type LibraryViewMode = 'table' | 'card' | 'graph'
 
 export interface StorageLike {
   getItem(key: string): string | null
@@ -1476,7 +1481,7 @@ export function quickCopyOrder(prefs: ExportPrefs): QuickCopyFormat[] {
 export function loadViewMode(storage: StorageLike | undefined = defaultStorage()): LibraryViewMode {
   try {
     const raw = recordOf(JSON.parse(storage?.getItem(VIEW_PREFS_KEY) ?? '{}'))
-    return oneOf(raw?.viewMode, ['table', 'card'] as const, 'table')
+    return oneOf(raw?.viewMode, ['table', 'card', 'graph'] as const, 'table')
   } catch {
     return 'table'
   }

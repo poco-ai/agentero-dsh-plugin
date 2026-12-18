@@ -1,0 +1,322 @@
+// Ported from motif (Copyright (c) 2026 poco-ai, MIT).
+
+import { type CSSProperties, type ReactNode, useId } from 'react'
+import type { LibraryT } from '../papers'
+import { cn, controlReset } from '../utils'
+import type { GraphNodeStyle } from './types'
+
+export interface GraphNodeStylePickerProps {
+  t: LibraryT
+  value: GraphNodeStyle
+  onChange: (next: GraphNodeStyle) => void
+}
+
+const MINI_DOT_GRID_STYLE: CSSProperties = {
+  backgroundImage:
+    'radial-gradient(color-mix(in oklch, var(--foreground) 11%, transparent) 0.9px, transparent 0.9px)',
+  backgroundSize: '8px 8px',
+}
+
+const STYLE_OPTIONS: ReadonlyArray<{
+  value: GraphNodeStyle
+  labelKey: 'graphStyleYearBubble' | 'graphStyleCompactPill'
+}> = [
+  { value: 'year-bubble', labelKey: 'graphStyleYearBubble' },
+  { value: 'compact-pill', labelKey: 'graphStyleCompactPill' },
+]
+
+function CompactPillPreviewSvg(): ReactNode {
+  return (
+    <svg
+      viewBox='0 0 108 44'
+      className='block h-full w-full'
+      aria-hidden='true'
+    >
+      <path
+        d='M 46 14 Q 58 16 61 23'
+        fill='none'
+        stroke='currentColor'
+        className='text-[#d97706] dark:text-[#f59e0b]'
+        strokeWidth='1.15'
+        strokeOpacity='0.52'
+      />
+      <rect
+        x='9'
+        y='7'
+        width='42'
+        height='13.5'
+        rx='6.75'
+        fill='var(--card)'
+        stroke='var(--border)'
+        strokeWidth='1'
+      />
+      <circle
+        cx='16.2'
+        cy='13.75'
+        r='2.2'
+        fill='currentColor'
+        className='text-[#6d5ce7] dark:text-[#a78bfa]'
+      />
+      <rect
+        x='21.5'
+        y='12.6'
+        width='22.5'
+        height='2.3'
+        rx='1.15'
+        fill='var(--foreground)'
+        fillOpacity='0.62'
+      />
+      <rect
+        x='35'
+        y='22'
+        width='64'
+        height='15'
+        rx='4.8'
+        fill='currentColor'
+        className='text-[#2563eb] dark:text-[#60a5fa]'
+      />
+      <rect
+        x='40.5'
+        y='26.2'
+        width='5.4'
+        height='6.6'
+        rx='1.1'
+        fill='none'
+        stroke='#ffffff'
+        strokeWidth='0.95'
+      />
+      <line
+        x1='41.9'
+        y1='28.6'
+        x2='44.5'
+        y2='28.6'
+        stroke='#ffffff'
+        strokeWidth='0.85'
+        strokeLinecap='round'
+      />
+      <line
+        x1='41.9'
+        y1='30.4'
+        x2='43.9'
+        y2='30.4'
+        stroke='#ffffff'
+        strokeWidth='0.85'
+        strokeLinecap='round'
+      />
+      <rect
+        x='49.2'
+        y='28.3'
+        width='30'
+        height='2.3'
+        rx='1.15'
+        fill='#ffffff'
+        fillOpacity='0.95'
+      />
+      <rect
+        x='82.5'
+        y='28.5'
+        width='10.5'
+        height='2'
+        rx='1'
+        fill='#ffffff'
+        fillOpacity='0.62'
+      />
+      <circle
+        cx='98'
+        cy='23'
+        r='2.1'
+        fill='currentColor'
+        className='text-[#d97706] dark:text-[#f59e0b]'
+        stroke='var(--sidebar)'
+        strokeWidth='0.95'
+      />
+    </svg>
+  )
+}
+
+function YearBubblePreviewSvg(): ReactNode {
+  const shineId = useId()
+  return (
+    <svg
+      viewBox='0 0 108 44'
+      className='block h-full w-full'
+      aria-hidden='true'
+    >
+      <defs>
+        <radialGradient id={shineId} cx='32%' cy='30%' r='70%'>
+          <stop offset='0%' stopColor='#ffffff' stopOpacity='0.42' />
+          <stop offset='100%' stopColor='#000000' stopOpacity='0' />
+        </radialGradient>
+      </defs>
+      <path
+        d='M 22 28 Q 39 27 59 23'
+        fill='none'
+        stroke='currentColor'
+        className='text-[#d97706] dark:text-[#f59e0b]'
+        strokeWidth='1.1'
+        strokeOpacity='0.48'
+      />
+      <path
+        d='M 39 14 Q 50 15 59 23'
+        fill='none'
+        stroke='currentColor'
+        className='text-[#2563eb] dark:text-[#60a5fa]'
+        strokeWidth='1.1'
+        strokeOpacity='0.45'
+      />
+      <path
+        d='M 59 23 Q 74 22 87 26'
+        fill='none'
+        stroke='currentColor'
+        className='text-[#2563eb] dark:text-[#60a5fa]'
+        strokeWidth='1.05'
+        strokeOpacity='0.4'
+        strokeDasharray='2.4 2'
+      />
+      <path
+        d='M 22 22.8 Q 22.9 23.7 27.2 28 Q 26.3 28.9 22 33.2 Q 21.1 32.3 16.8 28 Q 17.7 27.1 22 22.8 Z'
+        fill='currentColor'
+        className='text-[#ea580c] dark:text-[#f59e0b]'
+        stroke='var(--card)'
+        strokeWidth='1.05'
+      />
+      <circle
+        cx='39'
+        cy='14'
+        r='7.1'
+        fill='none'
+        stroke='currentColor'
+        className='text-[#5db4d9] dark:text-[#7ac7e0]'
+        strokeWidth='0.9'
+        strokeOpacity='0.45'
+      />
+      <circle
+        cx='39'
+        cy='14'
+        r='5.1'
+        fill='currentColor'
+        className='text-[#5db4d9] dark:text-[#7ac7e0]'
+      />
+      <circle cx='39' cy='14' r='5.1' fill={`url(#${shineId})`} />
+      <circle
+        cx='39'
+        cy='14'
+        r='5.1'
+        fill='none'
+        stroke='var(--card)'
+        strokeWidth='1.05'
+      />
+      <circle
+        cx='59'
+        cy='23'
+        r='10.2'
+        fill='currentColor'
+        className='text-[#2563eb] dark:text-[#60a5fa]'
+        fillOpacity='0.1'
+        stroke='currentColor'
+        strokeWidth='1.15'
+        strokeOpacity='0.58'
+      />
+      <circle
+        cx='59'
+        cy='23'
+        r='7'
+        fill='currentColor'
+        className='text-[#2054c8] dark:text-[#3b7ef6]'
+      />
+      <circle cx='59' cy='23' r='7' fill={`url(#${shineId})`} />
+      <circle
+        cx='59'
+        cy='23'
+        r='7'
+        fill='none'
+        stroke='var(--card)'
+        strokeWidth='1.3'
+      />
+      <circle
+        cx='64.8'
+        cy='17.2'
+        r='1.8'
+        fill='currentColor'
+        className='text-[#d97706] dark:text-[#f59e0b]'
+        stroke='var(--sidebar)'
+        strokeWidth='0.85'
+      />
+      <circle
+        cx='87'
+        cy='26'
+        r='5'
+        fill='var(--muted-foreground)'
+        fillOpacity='0.14'
+        stroke='var(--muted-foreground)'
+        strokeWidth='1.05'
+        strokeOpacity='0.72'
+        strokeDasharray='2.2 1.8'
+      />
+    </svg>
+  )
+}
+
+function NodeStylePreviewBox({ style }: { style: GraphNodeStyle }): ReactNode {
+  return (
+    <div
+      className='relative h-[44px] w-full overflow-hidden rounded-[6px] border border-border/60 bg-sidebar'
+      style={MINI_DOT_GRID_STYLE}
+    >
+      {style === 'compact-pill' ? (
+        <CompactPillPreviewSvg />
+      ) : (
+        <YearBubblePreviewSvg />
+      )}
+    </div>
+  )
+}
+
+export function GraphNodeStylePicker({
+  t,
+  value,
+  onChange,
+}: GraphNodeStylePickerProps): ReactNode {
+  return (
+    <div className='space-y-1.5'>
+      <div className='text-[11px] font-semibold tracking-wide text-muted-foreground'>
+        {t('graphNodeStyle')}
+      </div>
+      <div
+        role='radiogroup'
+        aria-label={t('graphNodeStyle')}
+        className='grid grid-cols-2 gap-1.5'
+      >
+        {STYLE_OPTIONS.map((option) => {
+          const selected = option.value === value
+          return (
+            <button
+              key={option.value}
+              type='button'
+              role='radio'
+              aria-checked={selected}
+              onClick={() => onChange(option.value)}
+              className={cn(
+                controlReset,
+                'flex cursor-pointer flex-col gap-1 rounded-lg border p-1.5 text-left transition-[border-color,background-color,box-shadow,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                selected
+                  ? 'border-brand/70 bg-brand/[0.07] text-foreground ring-1 ring-brand/25'
+                  : 'border-border/70 bg-muted/35 text-muted-foreground hover:border-border hover:bg-muted/60 hover:text-foreground',
+              )}
+            >
+              <NodeStylePreviewBox style={option.value} />
+              <span
+                className={cn(
+                  'w-full truncate px-0.5 text-center text-[11px] font-medium leading-tight',
+                  selected ? 'text-brand' : 'text-foreground/85',
+                )}
+              >
+                {t(option.labelKey)}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

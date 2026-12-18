@@ -7,6 +7,7 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createElement, type ReactNode } from 'react'
+import type { VaultGraphSnapshot } from './graph/types'
 import { LibraryMainPanel, LibraryPanel } from './papers-library'
 import { LibraryFeedback, type LibraryNotice } from './library-feedback'
 import { en, zh } from './locale'
@@ -377,6 +378,42 @@ export function apply(ctx: Context): void {
         const response = await request(`/agentero/api/pdf/thumbnail?${params.toString()}`, { signal })
         if (!response.ok) return null
         return response.blob()
+      },
+      async loadGraph() {
+        const body = await getJson('/agentero/api/graph', request)
+        const unwrapped = body !== null && typeof body === 'object' && 'data' in body && (body as { data?: unknown }).data !== undefined
+          ? (body as { data: unknown }).data
+          : body
+        if (
+          unwrapped === null ||
+          typeof unwrapped !== 'object' ||
+          !Array.isArray((unwrapped as { nodes?: unknown }).nodes) ||
+          !Array.isArray((unwrapped as { edges?: unknown }).edges)
+        ) {
+          throw new Error('invalid graph response')
+        }
+        return unwrapped as VaultGraphSnapshot
+      },
+      async translateText(text, signal) {
+        const response = await request('/agentero/api/translate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ text }),
+          cache: 'no-store',
+          signal,
+        })
+        const parsed = await readJson(response)
+        if (!response.ok) throw new Error(errorText(parsed) ?? '')
+        if (parsed !== null && typeof parsed === 'object') {
+          const rec = parsed as Record<string, unknown>
+          if (rec.ok === false) throw new Error(errorText(parsed) ?? '')
+          if (typeof rec.text === 'string') return rec.text
+          const data = rec.data
+          if (data !== null && typeof data === 'object' && typeof (data as Record<string, unknown>).text === 'string') {
+            return (data as Record<string, unknown>).text as string
+          }
+        }
+        throw new Error('invalid translate response')
       },
       openPaper(id) { return opener()?.open('paper', id) ?? false },
       openNote(path) { return opener()?.open('note', path) ?? false },
