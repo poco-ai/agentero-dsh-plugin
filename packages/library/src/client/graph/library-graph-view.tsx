@@ -78,6 +78,8 @@ export interface LibraryGraphViewProps {
   notifyError: (message: string) => void
   reloadTrigger?: number
   onPapersChanged?: () => void
+  externalSearchQuery?: string
+  onExternalSearchQueryChange?: (query: string) => void
   className?: string
 }
 
@@ -120,6 +122,8 @@ export function LibraryGraphView({
   notifyError,
   reloadTrigger = 0,
   onPapersChanged,
+  externalSearchQuery,
+  onExternalSearchQueryChange,
   className,
 }: LibraryGraphViewProps): ReactNode {
   const [snapshot, setSnapshot] = useState<VaultGraphSnapshot | null>(null)
@@ -137,7 +141,12 @@ export function LibraryGraphView({
   const [sizeBy, setSizeBy] = useState<GraphSizeBy>('degree')
   const nodeStyle = useGraphNodeStyle()
   const [filters, setFilters] = useState<GraphFilters>(DEFAULT_GRAPH_FILTERS)
-  const [searchQuery, setSearchQuery] = useState('')
+  const [internalSearchQuery, setInternalSearchQuery] = useState('')
+  const searchQuery = externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery
+  const setSearchQuery = useCallback((next: string) => {
+    setInternalSearchQuery(next)
+    onExternalSearchQueryChange?.(next)
+  }, [onExternalSearchQueryChange])
   const [filterOpen, setFilterOpen] = useState(false)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [hoverState, setHoverState] = useState<GraphHoverState>(null)
@@ -706,68 +715,72 @@ export function LibraryGraphView({
           </div>
 
           <div className='pointer-events-auto flex shrink-0 items-center gap-1'>
-            {focusNode ? (
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon-xs'
-                    aria-pressed={followActive}
-                    aria-label={
-                      followActive
-                        ? t('graphFollowActive')
-                        : t('graphPinFocus')
-                    }
-                    title={
-                      followActive
-                        ? t('graphFollowActive')
-                        : t('graphPinFocus')
-                    }
-                    onClick={handleToggleFollow}
-                    className={cn(
-                      'size-7 rounded-lg border border-border/70 bg-popover/85 shadow-sm backdrop-blur-md',
-                      followActive
-                        ? 'text-brand hover:text-brand'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {followActive ? (
-                      <Crosshair className='size-3.5' aria-hidden />
-                    ) : (
-                      <Pin className='size-3.5' aria-hidden />
-                    )}
-                  </Button>
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side='bottom'
-                    sideOffset={4}
-                    className='agentero-library agentero-surface z-50 rounded-md bg-foreground px-2 py-1 text-[11px] font-medium text-background shadow-md select-none'
-                  >
-                    {followActive
-                      ? t('graphFollowActive')
-                      : t('graphPinFocus')}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            ) : null}
+            {!compact ? null : (
+              <>
+                {focusNode ? (
+                  <Tooltip.Root>
+                    <Tooltip.Trigger asChild>
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        size='icon-xs'
+                        aria-pressed={followActive}
+                        aria-label={
+                          followActive
+                            ? t('graphFollowActive')
+                            : t('graphPinFocus')
+                        }
+                        title={
+                          followActive
+                            ? t('graphFollowActive')
+                            : t('graphPinFocus')
+                        }
+                        onClick={handleToggleFollow}
+                        className={cn(
+                          'size-7 rounded-lg border border-border/70 bg-popover/85 shadow-sm backdrop-blur-md',
+                          followActive
+                            ? 'text-brand hover:text-brand'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {followActive ? (
+                          <Crosshair className='size-3.5' aria-hidden />
+                        ) : (
+                          <Pin className='size-3.5' aria-hidden />
+                        )}
+                      </Button>
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                      <Tooltip.Content
+                        side='bottom'
+                        sideOffset={4}
+                        className='agentero-library agentero-surface z-50 rounded-md bg-foreground px-2 py-1 text-[11px] font-medium text-background shadow-md select-none'
+                      >
+                        {followActive
+                          ? t('graphFollowActive')
+                          : t('graphPinFocus')}
+                      </Tooltip.Content>
+                    </Tooltip.Portal>
+                  </Tooltip.Root>
+                ) : null}
 
-            <Button
-              type='button'
-              variant='ghost'
-              size='icon-xs'
-              aria-label={t('refresh')}
-              title={t('refresh')}
-              disabled={loading}
-              onClick={() => void fetchSnapshot({ notifyOnError: true })}
-              className='size-7 rounded-lg border border-border/70 bg-popover/85 text-muted-foreground shadow-sm backdrop-blur-md hover:text-foreground'
-            >
-              <RefreshCw
-                className={cn('size-3.5', loading && 'animate-spin')}
-                aria-hidden
-              />
-            </Button>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon-xs'
+                  aria-label={t('refresh')}
+                  title={t('refresh')}
+                  disabled={loading}
+                  onClick={() => void fetchSnapshot({ notifyOnError: true })}
+                  className='size-7 rounded-lg border border-border/70 bg-popover/85 text-muted-foreground shadow-sm backdrop-blur-md hover:text-foreground'
+                >
+                  <RefreshCw
+                    className={cn('size-3.5', loading && 'animate-spin')}
+                    aria-hidden
+                  />
+                </Button>
+              </>
+            )}
 
             <GraphFilterPopover
               t={t}

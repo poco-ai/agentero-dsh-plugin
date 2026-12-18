@@ -141,6 +141,7 @@ export const zh = {
   workspaceBadgeLabel: '当前知识库：{name}',
   workspaceInitTitle: '工作区文献库未就绪',
   workspaceInitHint: '请在「设置 → Agentero」中安装 Agentero CLI，安装后将自动初始化当前工作区的文献库。',
+  workspaceInitGenericHint: '初始化当前工作区文献库时出错，请检查设置或重试。',
   workspaceSelectTitle: '尚未关联工作区文献库',
   workspaceSelectHint: '请打开或选择一个包含工作区目录的会话以自动加载论文库（也可在「设置」中配置备用知识库）。',
   // View modes & column resize
@@ -468,6 +469,7 @@ export const en: Record<keyof typeof zh, string> = {
   workspaceBadgeLabel: 'Current vault: {name}',
   workspaceInitTitle: 'Workspace paper library is not ready',
   workspaceInitHint: 'Install the Agentero CLI in Settings → Agentero so the workspace vault initializes automatically.',
+  workspaceInitGenericHint: 'Could not initialize this workspace as a paper vault. Check Agentero settings or retry.',
   workspaceSelectTitle: 'No workspace paper library active',
   workspaceSelectHint: 'Open or select a session with a workspace directory to load its paper library automatically, or configure a fallback vault in Settings.',
   // View modes & column resize

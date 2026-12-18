@@ -1,5 +1,5 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Search } from 'lucide-react'
+import { FolderGit2, HardDrive, LibraryBig, Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from './button'
@@ -63,6 +63,7 @@ import {
   saveVenueMetricPrefs,
   saveViewMode,
   shown,
+  vaultDisplayName,
   vaultTags as collectTags,
   type CustomPropertyDef,
   type DiscoverItem,
@@ -77,6 +78,7 @@ import {
   type VaultInfo,
   type VenueMetricPrefs,
 } from './papers'
+import { ReadingHeatmapPopover } from './reading-heatmap'
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
 
@@ -113,6 +115,10 @@ function defaultSortDir(key: ColumnKey): SortDir {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : ''
+}
+
+function isCliMissingError(error: string): boolean {
+  return /enoent|not found|command not found|agentero|cli|spawn/i.test(error)
 }
 
 export function LibraryPanel({
@@ -164,6 +170,7 @@ export function LibraryPanel({
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [filter, setFilter] = useState<LibraryFilter>(EMPTY_FILTER)
+  const [graphSearchQuery, setGraphSearchQuery] = useState('')
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[] } | null>(null)
@@ -663,6 +670,12 @@ export function LibraryPanel({
   const isEmptyView = viewMode === 'card'
     ? (cardPapers.length === 0 && cardChildFolders.length === 0)
     : filtered.length === 0
+  const vaultName = vaultDisplayName(vault, workspaceCwd)
+  const isFollowingWorkspace = vault?.source === 'workspace'
+    || (vault?.source !== 'configured' && vault?.followWorkspace !== false && workspaceCwd !== '')
+  const vaultTooltip = vault !== null && vault.path !== ''
+    ? t(isFollowingWorkspace ? 'workspaceFollowing' : 'workspaceConfigured', { path: vault.path })
+    : ''
 
   const toggleSelectAll = (value: boolean): void => {
     setSelected((current) => {
@@ -707,11 +720,49 @@ export function LibraryPanel({
 
       <div
         data-library-header
-        className={surface === 'main' ? 'shrink-0 border-b border-border/40 [&>*]:border-b-0' : 'contents'}
-        style={surface === 'main' ? { paddingLeft: 'var(--dsh-frame-leading-clearance, 0px)' } : undefined}
+        className={surface === 'main' ? 'shrink-0 [&>*]:border-b-0' : 'contents'}
       >
+        {surface === 'main' ? (
+          <div
+            data-library-page-header
+            className='flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3'
+            style={{ paddingLeft: 'max(0.75rem, var(--dsh-frame-leading-clearance, 0px))' }}
+          >
+            <div className='flex min-w-0 items-center gap-2'>
+              <LibraryBig className='size-4 shrink-0 text-primary' aria-hidden />
+              <span className='truncate text-sm font-semibold text-foreground'>{t('title')}</span>
+              {vault !== null && vault.path !== '' && vaultName !== '' ? (
+                <span
+                  data-library-workspace-badge
+                  data-workspace-source={isFollowingWorkspace ? 'workspace' : 'configured'}
+                  title={vaultTooltip}
+                  aria-label={t('workspaceBadgeLabel', { name: vaultName })}
+                  className={cn(
+                    'inline-flex h-6 max-w-[14rem] shrink-0 items-center gap-1 rounded-md border px-2 text-xs',
+                    isFollowingWorkspace
+                      ? 'border-primary/25 bg-primary/8 text-foreground'
+                      : 'border-border/60 bg-muted/40 text-muted-foreground',
+                  )}
+                >
+                  {isFollowingWorkspace
+                    ? <FolderGit2 className='size-3.5 shrink-0 text-primary' aria-hidden />
+                    : <HardDrive className='size-3.5 shrink-0 text-muted-foreground' aria-hidden />}
+                  <span className='truncate font-medium'>{vaultName}</span>
+                </span>
+              ) : null}
+              <span className='hidden text-xs tabular-nums text-muted-foreground sm:inline'>
+                {t(active ? 'filteredCount' : 'paperCount', { count: filtered.length, total: papers.length })}
+              </span>
+            </div>
+            <div className='flex shrink-0 items-center gap-1'>
+              <ReadingHeatmapPopover t={t} papers={papers} />
+              {actions}
+            </div>
+          </div>
+        ) : null}
         <LibraryFilters
           t={t}
+          surface={surface}
           vault={vault}
           workspaceCwd={workspaceCwd}
           filter={filter}
@@ -722,6 +773,11 @@ export function LibraryPanel({
           active={active}
           busy={busy || loading}
           viewMode={viewMode}
+          searchQuery={viewMode === 'graph' ? graphSearchQuery : filter.query}
+          onSearchChange={(next) => {
+            if (viewMode === 'graph') setGraphSearchQuery(next)
+            else setFilter(current => ({ ...current, query: next }))
+          }}
           onChangeViewMode={(next) => { setViewMode(saveViewMode(next)) }}
           onChange={(patch) => { setFilter(current => ({ ...current, ...patch })) }}
           onClear={() => { setFilter(EMPTY_FILTER) }}
@@ -737,7 +793,7 @@ export function LibraryPanel({
         />
       </div>
 
-      {/* Card view header bar: keeps search, select-all, sort, column/badge settings, and actions accessible! */}
+      {/* Card view header bar: keeps select-all and sort controls; search/actions live in the header & toolbar when on main. */}
       {viewMode === 'card' ? (
         <div className='flex shrink-0 items-center gap-2 border-b border-border/40 bg-background/75 px-3 py-1.5 text-xs'>
           <SelectBox
@@ -747,17 +803,21 @@ export function LibraryPanel({
             disabled={visibleSelectable.length === 0}
             onChange={(checked) => { toggleSelectAll(checked) }}
           />
-          <div className='relative min-w-0 flex-1'>
-            <Search className='pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground' aria-hidden />
-            <Input
-              type='search'
-              value={filter.query}
-              onChange={(event) => { setFilter(current => ({ ...current, query: event.target.value })) }}
-              aria-label={t('filter')}
-              placeholder={t('filter')}
-              className='h-6 border-transparent bg-muted/70 pr-2 pl-6 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:border-border/60 focus-visible:bg-card'
-            />
-          </div>
+          {surface !== 'main' ? (
+            <div className='relative min-w-0 flex-1'>
+              <Search className='pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground' aria-hidden />
+              <Input
+                type='search'
+                value={filter.query}
+                onChange={(event) => { setFilter(current => ({ ...current, query: event.target.value })) }}
+                aria-label={t('filter')}
+                placeholder={t('filter')}
+                className='h-6 border-transparent bg-muted/70 pr-2 pl-6 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:border-border/60 focus-visible:bg-card'
+              />
+            </div>
+          ) : (
+            <div className='flex-1' />
+          )}
           <div className='flex items-center gap-1'>
             {(['title', 'year', 'venue'] as BuiltinColumnKey[]).map((key) => {
               const activeSort = sortKey === key
@@ -778,9 +838,11 @@ export function LibraryPanel({
               )
             })}
           </div>
-          <div className='flex items-center gap-0.5'>
-            {actions}
-          </div>
+          {surface !== 'main' ? (
+            <div className='flex items-center gap-0.5'>
+              {actions}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -791,7 +853,9 @@ export function LibraryPanel({
               {vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
                 <>
                   <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
-                  <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
+                  <span className='max-w-md text-xs text-muted-foreground'>
+                    {t(isCliMissingError(vault.workspaceInitError) ? 'workspaceInitHint' : 'workspaceInitGenericHint')}
+                  </span>
                   <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
                   <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
                 </>
@@ -827,6 +891,8 @@ export function LibraryPanel({
               notifyError={notifyError}
               reloadTrigger={revision}
               onPapersChanged={reload}
+              externalSearchQuery={graphSearchQuery}
+              onExternalSearchQueryChange={setGraphSearchQuery}
             />
           )
         ) : (
@@ -905,7 +971,9 @@ export function LibraryPanel({
                   vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
                     <>
                       <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
-                      <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
+                      <span className='max-w-md text-xs text-muted-foreground'>
+                        {t(isCliMissingError(vault.workspaceInitError) ? 'workspaceInitHint' : 'workspaceInitGenericHint')}
+                      </span>
                       <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
                       <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
                     </>

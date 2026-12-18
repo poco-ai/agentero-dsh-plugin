@@ -9,6 +9,7 @@ import {
   HardDrive,
   LayoutGrid,
   Pencil,
+  Search,
   Share2,
   Table2,
   Tags,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { useState, type DragEvent, type ReactNode } from 'react'
+import { Input } from './input'
 import { LibraryMenuContent } from './library-controls'
 import { readDraggedPaperRefs } from './library-paper-row'
 import { PaperTagChip } from './paper-tag-chip'
@@ -38,6 +40,7 @@ import { cn, controlReset } from './utils'
 
 type LibraryFiltersProps = {
   t: LibraryT
+  surface?: 'sidebar' | 'main'
   vault: VaultInfo | null
   workspaceCwd: string
   filter: LibraryFilter
@@ -49,6 +52,8 @@ type LibraryFiltersProps = {
   active: boolean
   busy: boolean
   viewMode: LibraryViewMode
+  searchQuery?: string
+  onSearchChange?: (query: string) => void
   onChangeViewMode: (mode: LibraryViewMode) => void
   onChange: (patch: Partial<LibraryFilter>) => void
   onClear: () => void
@@ -76,6 +81,7 @@ const READ_OPTIONS: { value: ReadFilter, label: 'allPapers' | 'unreadOnly' | 're
 /** Folder scope, workspace badge, reading status, tag filters, heatmap, and view mode toggle. */
 export function LibraryFilters({
   t,
+  surface = 'sidebar',
   vault,
   workspaceCwd,
   filter,
@@ -86,6 +92,8 @@ export function LibraryFilters({
   active,
   busy,
   viewMode,
+  searchQuery,
+  onSearchChange,
   onChangeViewMode,
   onChange,
   onClear,
@@ -136,11 +144,25 @@ export function LibraryFilters({
     },
   })
 
+  const isMain = surface === 'main'
+  const isGraph = viewMode === 'graph'
+
   return (
-    <div className='flex shrink-0 flex-wrap items-center gap-1 border-b border-border/40 px-2 py-1.5' role='toolbar' aria-label={t('folderLabel')}>
+    <div
+      data-library-toolbar
+      className={cn(
+        'flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/40 py-1.5',
+        isMain ? 'min-h-10 px-3' : 'px-2',
+      )}
+      role='toolbar'
+      aria-label={t('folderLabel')}
+    >
       <div
         data-library-view-toggle
-        className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5'
+        className={cn(
+          'inline-flex shrink-0 items-center rounded-lg border border-border/60 bg-muted/50 p-0.5',
+          isMain ? 'h-7' : 'h-6',
+        )}
         role='radiogroup'
         aria-label={t('viewModeLabel')}
       >
@@ -153,11 +175,13 @@ export function LibraryFilters({
           onClick={() => { onChangeViewMode('table') }}
           className={cn(
             controlReset,
-            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
             viewMode === 'table' && 'bg-background text-foreground shadow-sm',
           )}
         >
-          <Table2 className='size-3.5' aria-hidden />
+          <Table2 className='size-3.5 shrink-0' aria-hidden />
+          {isMain ? <span>{t('viewTable')}</span> : null}
         </button>
         <button
           type='button'
@@ -168,11 +192,13 @@ export function LibraryFilters({
           onClick={() => { onChangeViewMode('card') }}
           className={cn(
             controlReset,
-            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
             viewMode === 'card' && 'bg-background text-foreground shadow-sm',
           )}
         >
-          <LayoutGrid className='size-3.5' aria-hidden />
+          <LayoutGrid className='size-3.5 shrink-0' aria-hidden />
+          {isMain ? <span>{t('viewCard')}</span> : null}
         </button>
         <button
           type='button'
@@ -183,18 +209,19 @@ export function LibraryFilters({
           onClick={() => { onChangeViewMode('graph') }}
           className={cn(
             controlReset,
-            'flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
             viewMode === 'graph' && 'bg-background text-foreground shadow-sm',
           )}
         >
-          <Share2 className='size-3.5' aria-hidden />
+          <Share2 className='size-3.5 shrink-0' aria-hidden />
+          {isMain ? <span>{t('viewGraph')}</span> : null}
         </button>
       </div>
 
-      <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-
-      {vault !== null && vault.path !== '' && vaultName !== '' ? (
+      {!isMain && vault !== null && vault.path !== '' && vaultName !== '' ? (
         <>
+          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
           <span
             data-library-workspace-badge
             data-workspace-source={isFollowingWorkspace ? 'workspace' : 'configured'}
@@ -212,11 +239,14 @@ export function LibraryFilters({
               : <HardDrive className='size-3.5 shrink-0 text-muted-foreground' aria-hidden />}
             <span className='truncate font-medium'>{vaultName}</span>
           </span>
-          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
         </>
       ) : null}
 
-      <DropdownMenu.Root>
+      {isGraph ? null : (
+        <>
+          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
+
+          <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
           <button type='button' className={cn(pill, filter.folder !== null && 'text-foreground')} aria-label={t('folderLabel')} title={t('folderLabel')}>
             {filter.folder === null ? <Folder className='size-3.5' aria-hidden /> : <FolderOpen className='size-3.5' aria-hidden />}
@@ -307,68 +337,120 @@ export function LibraryFilters({
           {filter.recursive ? null : <span className='ml-1 text-caption text-muted-foreground'>· {t('flatScope')}</span>}
         </nav>
       )}
+        </>
+      )}
 
-      <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-
-      <div className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5' role='radiogroup' aria-label={t('readFilter')}>
-        {READ_OPTIONS.map(option => (
-          <button
-            key={option.value}
-            type='button'
-            role='radio'
-            aria-checked={filter.read === option.value}
-            className={cn(controlReset, 'h-5 cursor-pointer rounded px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', filter.read === option.value && 'bg-background text-foreground shadow-sm')}
-            onClick={() => { onChange({ read: option.value }) }}
-          >
-            {t(option.label)}
-          </button>
-        ))}
-      </div>
-
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <button type='button' className={cn(pill, selectedTags.length !== 0 && 'text-foreground')} aria-label={t('tagFilter')} title={t('tagFilter')} disabled={tags.length === 0}>
-            <Tags className='size-3.5' aria-hidden />
-            {selectedTags.length === 0 ? null : <span className='tabular-nums'>{selectedTags.length}</span>}
-            <ChevronDown className='size-3 opacity-60' aria-hidden />
-          </button>
-        </DropdownMenu.Trigger>
-        <LibraryMenuContent align='start' className='max-h-80 w-56 overflow-y-auto'>
-          {tags.map(tag => {
-            const checked = selectedTags.some(name => name.toLowerCase() === tag.name.toLowerCase())
-            return (
-              <DropdownMenu.CheckboxItem key={tag.name} className={item} checked={checked} onCheckedChange={() => { toggleTag(tag.name) }} onSelect={(event) => { event.preventDefault() }}>
-                {checked ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
-                <TagSwatch color={tag.color} />
-                <span className='min-w-0 flex-1 truncate'>{tag.name}</span>
-                {tag.count === undefined ? null : <span className='tabular-nums text-muted-foreground'>{tag.count}</span>}
-              </DropdownMenu.CheckboxItem>
-            )
-          })}
-        </LibraryMenuContent>
-      </DropdownMenu.Root>
-
-      {selectedTags.map(name => (
-        <PaperTagChip
-          key={name}
-          tag={tagByName.get(name.toLowerCase()) ?? { name }}
-          className='max-w-[8rem]'
-          trailing={(
-            <button type='button' className={cn(controlReset, 'cursor-pointer rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring')} aria-label={`${t('removeTag')} ${name}`} onClick={() => { toggleTag(name) }}>
-              <X className='size-2.5' aria-hidden />
+      {isGraph ? (
+        crumbs.length === 0 ? null : (
+          <nav className='flex min-w-0 items-center gap-0.5 text-xs' aria-label={t('folderLabel')}>
+            <button
+              type='button'
+              className={cn(
+                controlReset,
+                'cursor-pointer rounded px-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              )}
+              onClick={() => { onChange({ folder: null }) }}
+            >
+              {t('libraryRoot')}
             </button>
-          )}
-        />
-      ))}
+            {crumbs.map((crumb, index) => (
+              <span key={crumb.path} className='flex min-w-0 items-center gap-0.5'>
+                <ChevronRight className='size-3 shrink-0 text-muted-foreground/60' aria-hidden />
+                <button
+                  type='button'
+                  className={cn(
+                    controlReset,
+                    'min-w-0 max-w-[10rem] cursor-pointer truncate rounded px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                    index === crumbs.length - 1 ? 'font-medium text-foreground' : 'text-muted-foreground',
+                  )}
+                  title={crumb.path}
+                  onClick={() => { onChange({ folder: crumb.path }) }}
+                >
+                  {crumb.name}
+                </button>
+              </span>
+            ))}
+          </nav>
+        )
+      ) : (
+        <>
+          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
 
-      <div className='ml-auto flex items-center gap-1'>
+          <div className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5' role='radiogroup' aria-label={t('readFilter')}>
+            {READ_OPTIONS.map(option => (
+              <button
+                key={option.value}
+                type='button'
+                role='radio'
+                aria-checked={filter.read === option.value}
+                className={cn(controlReset, 'h-5 cursor-pointer rounded px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', filter.read === option.value && 'bg-background text-foreground shadow-sm')}
+                onClick={() => { onChange({ read: option.value }) }}
+              >
+                {t(option.label)}
+              </button>
+            ))}
+          </div>
+
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button type='button' className={cn(pill, selectedTags.length !== 0 && 'text-foreground')} aria-label={t('tagFilter')} title={t('tagFilter')} disabled={tags.length === 0}>
+                <Tags className='size-3.5' aria-hidden />
+                {selectedTags.length === 0 ? null : <span className='tabular-nums'>{selectedTags.length}</span>}
+                <ChevronDown className='size-3 opacity-60' aria-hidden />
+              </button>
+            </DropdownMenu.Trigger>
+            <LibraryMenuContent align='start' className='max-h-80 w-56 overflow-y-auto'>
+              {tags.map(tag => {
+                const checked = selectedTags.some(name => name.toLowerCase() === tag.name.toLowerCase())
+                return (
+                  <DropdownMenu.CheckboxItem key={tag.name} className={item} checked={checked} onCheckedChange={() => { toggleTag(tag.name) }} onSelect={(event) => { event.preventDefault() }}>
+                    {checked ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
+                    <TagSwatch color={tag.color} />
+                    <span className='min-w-0 flex-1 truncate'>{tag.name}</span>
+                    {tag.count === undefined ? null : <span className='tabular-nums text-muted-foreground'>{tag.count}</span>}
+                  </DropdownMenu.CheckboxItem>
+                )
+              })}
+            </LibraryMenuContent>
+          </DropdownMenu.Root>
+
+          {selectedTags.map(name => (
+            <PaperTagChip
+              key={name}
+              tag={tagByName.get(name.toLowerCase()) ?? { name }}
+              className='max-w-[8rem]'
+              trailing={(
+                <button type='button' className={cn(controlReset, 'cursor-pointer rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring')} aria-label={`${t('removeTag')} ${name}`} onClick={() => { toggleTag(name) }}>
+                  <X className='size-2.5' aria-hidden />
+                </button>
+              )}
+            />
+          ))}
+        </>
+      )}
+
+      <div className='ml-auto flex min-w-0 items-center gap-1.5'>
         {active ? (
           <button type='button' className={pill} onClick={onClear} title={t('clearFilters')}>
             <X className='size-3' aria-hidden />{t('clearFilters')}
           </button>
         ) : null}
 
-        <ReadingHeatmapPopover t={t} papers={allPapers} />
+        {viewMode !== 'table' && onSearchChange !== undefined ? (
+          <div className={cn('relative min-w-0', isMain ? 'w-56 max-w-[40vw]' : 'w-36')}>
+            <Search className='pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground' aria-hidden />
+            <Input
+              type='search'
+              value={searchQuery ?? ''}
+              onChange={(event) => { onSearchChange(event.target.value) }}
+              aria-label={t('filter')}
+              placeholder={t('filter')}
+              className='h-7 border-border/60 bg-muted/50 pr-2 pl-7 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:bg-background'
+            />
+          </div>
+        ) : null}
+
+        {!isMain ? <ReadingHeatmapPopover t={t} papers={allPapers} /> : null}
       </div>
     </div>
   )
