@@ -28,6 +28,7 @@ export interface SettingsVault {
   followWorkspace?: boolean
   source?: 'workspace' | 'configured' | 'none'
   workspacePath?: string
+  workspaceInitError?: string
 }
 
 /** Local CLI state reported by the Host; mirrors `cliStatus` on the Node side. */
@@ -75,7 +76,7 @@ export type AgenteroSettingsProps =
 export type SettingsLocaleKey =
   | 'pluginSummary'
   | 'nav' | 'vaultTitle' | 'vaultPlaceholder' | 'choose' | 'apply' | 'applying' | 'invalidVault'
-  | 'followWorkspaceLabel' | 'followWorkspaceHint' | 'fallbackVaultLabel' | 'activeWorkspaceVault'
+  | 'followWorkspaceLabel' | 'followWorkspaceHint' | 'fallbackVaultLabel' | 'activeWorkspaceVault' | 'noActiveWorkspace' | 'workspaceInitFailed'
   | 'createVault' | 'creating' | 'createFailed'
   | 'cliTitle' | 'cliPlaceholder' | 'save' | 'saving' | 'saved' | 'saveFailed' | 'reset'
   | 'cliChecking' | 'cliReady' | 'cliMissing' | 'cliOutdated' | 'cliOutdatedHint' | 'cliUpdate' | 'cliStatusFailed'
@@ -102,10 +103,12 @@ export const en: Record<SettingsLocaleKey, string> = {
   nav: 'Agentero',
   pluginSummary: 'Configure the knowledge base, Agentero CLI, and paper translation models.',
   vaultTitle: 'Knowledge base',
-  followWorkspaceLabel: 'Follow active session workspace by default',
-  followWorkspaceHint: 'Automatically opens (or initializes) each DeepSeek Harness session workspace directory as its own Agentero vault.',
-  fallbackVaultLabel: 'Fallback vault directory (used when workspace following is disabled or no workspace is active)',
+  followWorkspaceLabel: 'Automatically use active session workspace as Vault',
+  followWorkspaceHint: 'Enabled by default. Agentero automatically opens (or initializes) each active session workspace directory as its own Vault.',
+  fallbackVaultLabel: 'Optional fallback vault directory (only used when workspace following is disabled or a session has no workspace)',
   activeWorkspaceVault: 'Active workspace vault: {path}',
+  noActiveWorkspace: 'No active session workspace detected yet. Open a session with a workspace folder and its Vault will load automatically.',
+  workspaceInitFailed: 'Could not initialize workspace vault ({path}): {error}',
   vaultPlaceholder: '/path/to/vault',
   choose: 'Choose folder',
   apply: 'Apply',
@@ -196,10 +199,12 @@ export const zh: Record<SettingsLocaleKey, string> = {
   nav: 'Agentero',
   pluginSummary: '配置知识库、Agentero CLI 与论文翻译模型。',
   vaultTitle: '知识库',
-  followWorkspaceLabel: '默认跟随当前会话工作区',
-  followWorkspaceHint: '打开任意会话时自动打开（或初始化）当前工作区对应的 Agentero 文献与笔记库。',
-  fallbackVaultLabel: '备用默认知识库目录（关闭工作区跟随时或无工作区时使用）',
+  followWorkspaceLabel: '自动将当前会话工作区作为知识库',
+  followWorkspaceHint: '默认开启。打开任意会话时，Agentero 会自动打开（或初始化）当前会话的工作区目录作为其专属知识库。',
+  fallbackVaultLabel: '可选备用知识库目录（仅在关闭工作区跟随或会话没有工作区时使用）',
   activeWorkspaceVault: '当前工作区知识库：{path}',
+  noActiveWorkspace: '暂未检测到活动会话工作区。打开任意带有工作区目录的会话后，将自动加载其知识库。',
+  workspaceInitFailed: '工作区知识库初始化失败（{path}）：{error}',
   vaultPlaceholder: '/path/to/vault',
   choose: '选择目录',
   apply: '应用',
@@ -347,6 +352,8 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   const [followWorkspace, setFollowWorkspace] = useState(true)
   const [togglingFollow, setTogglingFollow] = useState(false)
   const [activeWorkspaceVault, setActiveWorkspaceVault] = useState('')
+  const [workspacePath, setWorkspacePath] = useState('')
+  const [workspaceInitError, setWorkspaceInitError] = useState('')
   const [canPick, setCanPick] = useState(false)
   const [picking, setPicking] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -360,19 +367,25 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   const [showApiKey, setShowApiKey] = useState(false)
   const [promptsOpen, setPromptsOpen] = useState(false)
   const saving = useRef(false)
+  const wasInstallingCli = useRef(false)
+
+  const syncVaultInfo = (info: SettingsVault): void => {
+    const configuredPath = state.vault.text.trim() !== ''
+      ? state.vault.text.trim()
+      : (info.source === 'configured' ? info.path : '')
+    setVault(configuredPath)
+    setVaultDraft(configuredPath)
+    setFollowWorkspace(info.followWorkspace !== false)
+    setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
+    setWorkspacePath(info.workspacePath ?? '')
+    setWorkspaceInitError(info.workspaceInitError ?? '')
+    setCanPick(info.canPick)
+  }
 
   useEffect(() => {
     let cancelled = false
     props.loadVault().then((info) => {
-      if (cancelled) return
-      const configuredPath = state.vault.text.trim() !== ''
-        ? state.vault.text.trim()
-        : (info.source === 'configured' ? info.path : '')
-      setVault(configuredPath)
-      setVaultDraft(configuredPath)
-      setFollowWorkspace(info.followWorkspace !== false)
-      setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
-      setCanPick(info.canPick)
+      if (!cancelled) syncVaultInfo(info)
     }).catch((error: unknown) => {
       if (!cancelled) setVaultError(messageOf(error, t('loadFailed')))
     })
@@ -414,17 +427,31 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   }, [saved, props.loadCli])
 
   useEffect(() => {
-    if (cli?.installing !== true) return
-    let cancelled = false
-    const timer = setInterval(() => {
-      props.loadCli().then((status) => {
-        if (!cancelled) setCli(status)
-      }).catch(() => {
-        // Keep the last known state; the next tick retries.
-      })
-    }, 2_000)
-    return () => { cancelled = true; clearInterval(timer) }
-  }, [cli?.installing, props.loadCli])
+    if (cli?.installing === true) {
+      wasInstallingCli.current = true
+      let cancelled = false
+      const timer = setInterval(() => {
+        props.loadCli().then((status) => {
+          if (!cancelled) setCli(status)
+        }).catch(() => {
+          // Keep the last known state; the next tick retries.
+        })
+      }, 2_000)
+      return () => { cancelled = true; clearInterval(timer) }
+    }
+    if (wasInstallingCli.current && cli !== null) {
+      wasInstallingCli.current = false
+      if (cli.available && cli.supported) {
+        let cancelled = false
+        props.loadVault().then((info) => {
+          if (!cancelled) syncVaultInfo(info)
+        }).catch(() => {
+          // Keep the existing vault view; user can refresh if needed.
+        })
+        return () => { cancelled = true }
+      }
+    }
+  }, [cli?.installing, cli?.available, cli?.supported, props.loadCli, props.loadVault])
 
   const busy = picking || applying || creating || togglingFollow
   const installingCli = installing || cli?.installing === true
@@ -448,7 +475,7 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
       if (props.setFollowWorkspace) {
         await props.setFollowWorkspace(next)
         const info = await props.loadVault()
-        setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
+        syncVaultInfo(info)
       } else {
         editField('followWorkspace', next ? 'true' : 'false')
       }
@@ -557,8 +584,16 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
           </label>
           <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">{t('followWorkspaceHint')}</p>
           {followWorkspace && activeWorkspaceVault !== '' ? (
-            <p className="m-0 mt-1 truncate font-mono text-[11px] text-primary">
+            <p className="m-0 mt-1 truncate font-mono text-[11px] text-primary" title={activeWorkspaceVault}>
               {t('activeWorkspaceVault', { path: activeWorkspaceVault })}
+            </p>
+          ) : followWorkspace && workspaceInitError !== '' ? (
+            <p role="status" className="m-0 mt-1 text-[11px] leading-relaxed text-destructive">
+              {t('workspaceInitFailed', { path: workspacePath || t('vaultPlaceholder'), error: workspaceInitError })}
+            </p>
+          ) : followWorkspace && workspacePath === '' ? (
+            <p className="m-0 mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              {t('noActiveWorkspace')}
             </p>
           ) : null}
         </div>

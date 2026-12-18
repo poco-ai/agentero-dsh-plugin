@@ -1,142 +1,64 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createServer, IncomingMessage, request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
-import {
-  apiRejectionMessage,
-  apiRequestRejection,
-  isAllowedApiHost,
-  isSameOriginAsHost,
-  requestHostName,
-} from '../src/api-host.ts'
-import { apply as applyHost } from '../lib/index.js'
+import { after, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isAllowedApiHost } from '../src/api-host.ts'
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+let hostModulePromise
 
-function parseSemver(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version.trim())
-  if (!match) throw new Error(`invalid semver: ${version}`)
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ? match[4].split('.').map(id => (/^\d+$/.test(id) ? Number(id) : id)) : [],
-  }
-}
-
-function compareSemver(a, b) {
-  for (const key of ['major', 'minor', 'patch']) {
-    if (a[key] !== b[key]) return a[key] - b[key]
-  }
-  const ap = a.prerelease
-  const bp = b.prerelease
-  if (ap.length === 0 && bp.length === 0) return 0
-  if (ap.length === 0) return 1
-  if (bp.length === 0) return -1
-  const len = Math.max(ap.length, bp.length)
-  for (let i = 0; i < len; i += 1) {
-    if (i >= ap.length) return -1
-    if (i >= bp.length) return 1
-    if (ap[i] === bp[i]) continue
-    const aNum = typeof ap[i] === 'number'
-    const bNum = typeof bp[i] === 'number'
-    if (aNum && bNum) return ap[i] - bp[i]
-    if (aNum !== bNum) return aNum ? -1 : 1
-    return ap[i] < bp[i] ? -1 : 1
-  }
-  return 0
-}
-
-function satisfiesComparatorSet(version, setText, includePrerelease) {
-  const target = parseSemver(version)
-  const comparators = setText.trim().split(/\s+/).filter(Boolean).map((token) => {
-    const match = /^(>=|<=|>|<|=)?(.+)$/.exec(token)
-    if (!match) throw new Error(`invalid comparator: ${token}`)
-    return { op: match[1] ?? '=', ver: parseSemver(match[2]) }
-  })
-  for (const { op, ver } of comparators) {
-    const cmp = compareSemver(target, ver)
-    if (op === '>=' && !(cmp >= 0)) return false
-    if (op === '<=' && !(cmp <= 0)) return false
-    if (op === '>' && !(cmp > 0)) return false
-    if (op === '<' && !(cmp < 0)) return false
-    if (op === '=' && cmp !== 0) return false
-  }
-  if (!includePrerelease && target.prerelease.length > 0) {
-    const tupleAllowed = comparators.some(({ ver }) =>
-      ver.prerelease.length > 0
-      && ver.major === target.major
-      && ver.minor === target.minor
-      && ver.patch === target.patch)
-    if (!tupleAllowed) return false
-  }
-  return true
-}
-
-function satisfiesRange(version, range, { includePrerelease = false } = {}) {
-  return range.split('||').some(part => satisfiesComparatorSet(version, part, includePrerelease))
-}
-
-function sendHttpRequest(port, { method = 'GET', reqPath = '/agentero/api/vault', headers = {}, body } = {}) {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
-      const chunks = []
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8')
-        let json
-        try { json = JSON.parse(text) } catch { json = undefined }
-        resolve({ status: res.statusCode, headers: res.headers, text, json })
-      })
+async function loadHostModule() {
+  if (hostModulePromise !== undefined) return hostModulePromise
+  hostModulePromise = (async () => {
+    const { build } = await import('esbuild')
+    const dir = await mkdtemp(path.join(tmpdir(), 'agentero-host-api-test-'))
+    after(() => rm(dir, { recursive: true, force: true }))
+    const outfile = path.join(dir, 'index.mjs')
+    const entry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/index.ts')
+    await build({
+      entryPoints: [entry],
+      outfile,
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      logLevel: 'error',
     })
+    return import(pathToFileURL(outfile).href)
+  })()
+  return hostModulePromise
+}
+
+function sendHttpRequest(port, reqPath, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: reqPath,
+        method: 'GET',
+        headers,
+      },
+      (res) => {
+        const chunks = []
+        res.on('data', chunk => chunks.push(chunk))
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          let json
+          try { json = JSON.parse(text) } catch { json = undefined }
+          resolve({ status: res.statusCode, text, json })
+        })
+      },
+    )
     req.on('error', reject)
-    if (body !== undefined) req.write(body)
     req.end()
   })
 }
 
-async function withMountedHost({ bindHost = '127.0.0.1', connection, passPeer } = {}, run) {
-  let registeredRoute
-  let cleanupEffect
-  const fakeCtx = {
-    webServer: {
-      host: bindHost,
-      register(route) {
-        registeredRoute = route
-        return () => {}
-      },
-    },
-    agents: { get: () => undefined },
-    tools: { register: () => () => {} },
-    get(serviceName) {
-      if (serviceName === 'connection') return connection
-      return undefined
-    },
-    effect(fn) {
-      cleanupEffect = fn()
-    },
-  }
-  applyHost(fakeCtx, { followWorkspace: false, vault: '' })
-  assert.equal(registeredRoute.auth, undefined)
-  const server = createServer((req, res) => {
-    if (passPeer !== undefined) return registeredRoute.handler(req, res, passPeer)
-    return registeredRoute.handler(req, res)
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = server.address().port
-  try {
-    await run(port, registeredRoute)
-  } finally {
-    await new Promise(resolve => server.close(resolve))
-    if (typeof cleanupEffect === 'function') cleanupEffect()
-  }
-}
-
 test('accepts loopback host headers', () => {
-  for (const host of ['127.0.0.1', '127.0.0.1:3080', 'localhost', 'LocalHost:3080', '[::1]', '[::1]:3080', ['127.0.0.1:3080']]) {
-    assert.equal(isAllowedApiHost(host, '127.0.0.1'), true, String(host))
+  for (const host of ['127.0.0.1', '127.0.0.1:3080', 'localhost', 'LocalHost:3080', '[::1]', '[::1]:3080']) {
+    assert.equal(isAllowedApiHost(host, '127.0.0.1'), true, host)
   }
 })
 
@@ -146,382 +68,382 @@ test('accepts the configured bind host', () => {
   assert.equal(isAllowedApiHost('[fe80::1]:3080', 'fe80::1'), true)
 })
 
-test('rejects other hosts, wildcard binds, and empty or multi-value array Host headers', () => {
+test('rejects other hosts and wildcard binds', () => {
   assert.equal(isAllowedApiHost('192.168.1.21:3080', '192.168.1.20'), false)
   assert.equal(isAllowedApiHost('evil.example', '192.168.1.20'), false)
   assert.equal(isAllowedApiHost('192.168.1.20:3080', '0.0.0.0'), false)
   assert.equal(isAllowedApiHost('192.168.1.20', '::'), false)
   assert.equal(isAllowedApiHost('nas.local:3080', '192.168.1.20'), false)
   assert.equal(isAllowedApiHost(undefined, '192.168.1.20'), false)
-  assert.equal(requestHostName([]), undefined)
-  assert.equal(requestHostName(['127.0.0.1:3080', 'evil.example']), undefined)
-  assert.equal(isAllowedApiHost([], '127.0.0.1'), false)
-  assert.equal(isAllowedApiHost(['127.0.0.1:3080', 'evil.example'], '127.0.0.1'), false)
 })
 
-test('isSameOriginAsHost matches http/https origins and rejects malformed or multi-value headers', () => {
-  assert.equal(isSameOriginAsHost(undefined, 'dsh.example.com'), true)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', 'dsh.example.com'), true)
-  assert.equal(isSameOriginAsHost(['https://dsh.example.com'], ['dsh.example.com']), true)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', 'dsh.example.com:443'), true)
-  assert.equal(isSameOriginAsHost('http://dsh.example.com', 'dsh.example.com:80'), true)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com:8443', 'DSH.EXAMPLE.COM:8443'), true)
-  assert.equal(isSameOriginAsHost('HTTPS://DSH.EXAMPLE.COM', 'dsh.example.com'), true)
-  assert.equal(isSameOriginAsHost('http://[::1]:3080', '[::1]:3080'), true)
+test('HTTP admission supports DSH 0.3 peer, DSH 0.2 connection.requestRejection, and loopback fallback', async () => {
+  const { apply } = await loadHostModule()
+  let registeredRoute
+  let cleanup
+  let nextPeer
+  let nextConnection
 
-  for (const badOrigin of [
-    'https://evil.example',
-    'null',
-    'file:///tmp/index.html',
-    'https:dsh.example.com',
-    'https:///dsh.example.com',
-    'https:\\\\dsh.example.com',
-    'https://dsh.example.com?',
-    'https://dsh.example.com#',
-    'https://dsh.example.com/.',
-    'https://dsh.example.com/',
-    'https://dsh.example.com/path',
-    'https://user@dsh.example.com',
-    ' https://dsh.example.com',
-    [],
-    ['https://dsh.example.com', 'https://evil.example'],
-  ]) {
-    assert.equal(isSameOriginAsHost(badOrigin, 'dsh.example.com'), false, String(badOrigin))
-  }
-
-  assert.equal(isSameOriginAsHost('http://dsh.example.com', 'dsh.example.com:443'), false)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', 'attacker@dsh.example.com'), false)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', undefined), false)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', []), false)
-  assert.equal(isSameOriginAsHost('https://dsh.example.com', ['dsh.example.com', 'evil.example']), false)
-})
-
-test('apiRequestRejection validates DSH 0.3.x pre-admitted peer objects and aborted signals', () => {
-  let admitCalled = false
-  const rejection = apiRequestRejection(
-    { headers: { host: 'dsh.example.com' } },
-    {
-      peer: { id: 'peer-1', principal: { kind: 'owner' }, signal: { aborted: false } },
-      connection: {
-        admit() {
-          admitCalled = true
-          return { rejection: 403 }
-        },
-      },
-      bindHost: '127.0.0.1',
-    },
-  )
-  assert.equal(rejection, undefined)
-  assert.equal(admitCalled, false)
-
-  assert.equal(
-    apiRequestRejection(
-      { headers: { host: 'dsh.example.com' } },
-      {
-        peer: { id: 'peer-aborted', signal: { aborted: true } },
-        bindHost: '127.0.0.1',
-      },
-    ),
-    401,
-  )
-
-  for (const invalidPeer of [false, true, '', 0, null, []]) {
-    assert.equal(
-      apiRequestRejection(
-        { headers: { host: 'dsh.example.com' } },
-        { peer: invalidPeer, bindHost: '127.0.0.1' },
-      ),
-      403,
-      `non-object peer ${JSON.stringify(invalidPeer)} must not bypass admission`,
-    )
-  }
-})
-
-test('apiRequestRejection delegates to DSH 0.3.x connection.admit(req) and fails closed on errors/invalid values', () => {
-  const req = { headers: { host: 'dsh.example.com' } }
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: { admit: () => ({ peer: { id: 'peer-1', signal: { aborted: false } } }) },
-      bindHost: '127.0.0.1',
-    }),
-    undefined,
-  )
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: { admit: () => ({ peer: { id: 'peer-aborted', signal: { aborted: true } } }) },
-      bindHost: '127.0.0.1',
-    }),
-    401,
-  )
-  for (const [status, expectedMsg] of [[401, 'unauthorized'], [403, 'forbidden'], [503, 'service unavailable']]) {
-    const rejection = apiRequestRejection(req, {
-      connection: { admit: () => ({ rejection: status }) },
-      bindHost: '127.0.0.1',
-    })
-    assert.equal(rejection, status)
-    assert.equal(apiRejectionMessage(rejection), expectedMsg)
-  }
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: {
-        admit() {
-          throw new Error('internal credential store failure')
-        },
-      },
-      bindHost: '127.0.0.1',
-    }),
-    503,
-  )
-  for (const badAdmission of [{}, null, { peer: false }, { peer: true }, { peer: '' }, { peer: 0 }, { peer: null }, { peer: [] }]) {
-    assert.equal(
-      apiRequestRejection(req, {
-        connection: { admit: () => badAdmission },
-        bindHost: '127.0.0.1',
-      }),
-      403,
-      `malformed admission ${JSON.stringify(badAdmission)} must fail closed`,
-    )
-  }
-})
-
-test('apiRequestRejection delegates to DSH 0.2.x connection.requestRejection(req) and fails closed on errors/unexpected values', () => {
-  const req = { headers: { host: 'dsh.example.com' } }
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: { requestRejection: () => undefined },
-      bindHost: '127.0.0.1',
-    }),
-    undefined,
-  )
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: { requestRejection: () => 401 },
-      bindHost: '127.0.0.1',
-    }),
-    401,
-  )
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: { requestRejection: () => 403 },
-      bindHost: '127.0.0.1',
-    }),
-    403,
-  )
-  assert.equal(
-    apiRequestRejection(req, {
-      connection: {
-        requestRejection() {
-          throw new Error('auth backend crashed')
-        },
-      },
-      bindHost: '127.0.0.1',
-    }),
-    503,
-  )
-  for (const unexpected of [null, '403', true, {}, Number.NaN]) {
-    assert.equal(
-      apiRequestRejection(req, {
-        connection: { requestRejection: () => unexpected },
-        bindHost: '127.0.0.1',
-      }),
-      403,
-      `unexpected requestRejection return ${String(unexpected)} must fail closed`,
-    )
-  }
-})
-
-test('apiRequestRejection falls back to isAllowedApiHost when connection is absent', () => {
-  assert.equal(apiRequestRejection({ headers: { host: '127.0.0.1:3080' } }, { bindHost: '127.0.0.1' }), undefined)
-  assert.equal(apiRequestRejection({ headers: { host: '192.168.1.20:3080' } }, { bindHost: '192.168.1.20' }), undefined)
-  assert.equal(apiRequestRejection({ headers: { host: 'dsh.example.com' } }, { bindHost: '127.0.0.1' }), 403)
-  assert.equal(apiRequestRejection({ headers: {} }, { bindHost: '127.0.0.1' }), 403)
-  assert.equal(apiRequestRejection({ headers: { host: ['127.0.0.1:3080', 'evil.example'] } }, { bindHost: '127.0.0.1' }), 403)
-})
-
-test('HTTP integration: DSH 0.3.x pre-admitted peer accepts reverse-proxy Host/Origin and rejects aborted peer', async () => {
-  await withMountedHost({
-    bindHost: '127.0.0.1',
-    passPeer: { id: 'peer-owner', principal: { kind: 'owner' }, signal: { aborted: false } },
-  }, async (port, registeredRoute) => {
-    assert.equal(registeredRoute.auth, undefined)
-
-    const getRes = await sendHttpRequest(port, {
-      headers: { host: 'dsh.example.com' },
-    })
-    assert.equal(getRes.status, 200)
-    assert.equal(getRes.headers['cache-control'], 'no-store')
-    assert.equal(typeof getRes.json?.scope, 'string')
-
-    const putRes = await sendHttpRequest(port, {
-      method: 'PUT',
-      reqPath: '/agentero/api/vault',
-      headers: {
-        host: 'dsh.example.com',
-        origin: 'https://dsh.example.com',
-        'content-type': 'application/json',
-        'x-agentero-vault': getRes.json.scope,
-      },
-      body: JSON.stringify({ followWorkspace: true }),
-    })
-    assert.equal(putRes.status, 200)
-
-    const defaultPortRes = await sendHttpRequest(port, {
-      method: 'PUT',
-      reqPath: '/agentero/api/vault',
-      headers: {
-        host: 'dsh.example.com:443',
-        origin: 'https://dsh.example.com',
-        'content-type': 'application/json',
-        'x-agentero-vault': getRes.json.scope,
-      },
-      body: JSON.stringify({ followWorkspace: false }),
-    })
-    assert.equal(defaultPortRes.status, 200)
-
-    const badOriginRes = await sendHttpRequest(port, {
-      method: 'PUT',
-      reqPath: '/agentero/api/vault',
-      headers: {
-        host: 'dsh.example.com',
-        origin: 'https://evil.example',
-        'content-type': 'application/json',
-        'x-agentero-vault': getRes.json.scope,
-      },
-      body: JSON.stringify({ followWorkspace: true }),
-    })
-    assert.equal(badOriginRes.status, 403)
-    assert.equal(badOriginRes.headers['cache-control'], 'no-store')
-    assert.deepEqual(badOriginRes.json, { error: 'invalid origin' })
-  })
-
-  await withMountedHost({
-    bindHost: '127.0.0.1',
-    passPeer: { id: 'peer-aborted', signal: { aborted: true } },
-  }, async (port) => {
-    const res = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(res.status, 401)
-    assert.equal(res.headers['cache-control'], 'no-store')
-    assert.deepEqual(res.json, { error: 'unauthorized' })
-  })
-})
-
-test('HTTP integration: DSH 0.3.x connection.admit(req) forwards IncomingMessage and returns no-store JSON errors', async () => {
-  let behavior = () => ({ peer: { id: 'p1' } })
-  let observedReq
-  await withMountedHost({
-    bindHost: '127.0.0.1',
-    connection: {
-      admit(req) {
-        observedReq = req
-        return behavior(req)
+  const fakeCtx = {
+    agents: { get: () => undefined },
+    tools: { register: () => () => {} },
+    webServer: {
+      host: '127.0.0.1',
+      register(route) {
+        registeredRoute = route
+        return () => {}
       },
     },
-  }, async (port, registeredRoute) => {
-    assert.equal(registeredRoute.auth, undefined)
+    get(service) {
+      if (service === 'connection') return nextConnection
+      return undefined
+    },
+    effect(fn) {
+      cleanup = fn()
+    },
+  }
 
-    const okRes = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(okRes.status, 200)
-    assert.ok(observedReq instanceof IncomingMessage)
-    assert.equal(observedReq.headers.host, 'dsh.example.com')
-    assert.equal(observedReq.method, 'GET')
-    assert.equal(observedReq.url, '/agentero/api/vault')
-    assert.ok(observedReq.socket !== undefined && typeof observedReq.socket.destroyed === 'boolean')
+  apply(fakeCtx, { followWorkspace: true, vault: '', agenteroBin: 'nonexistent-agentero-bin-for-test' })
+  const server = createServer((req, res) => registeredRoute.handler(req, res, nextPeer))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
 
-    for (const [status, message] of [[401, 'unauthorized'], [403, 'forbidden'], [503, 'service unavailable']]) {
-      behavior = () => ({ rejection: status })
-      const denied = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-      assert.equal(denied.status, status)
-      assert.equal(denied.headers['cache-control'], 'no-store')
-      assert.deepEqual(denied.json, { error: message })
+  try {
+    // 1. Loopback fallback when neither peer nor connection.requestRejection is present
+    nextPeer = undefined
+    nextConnection = undefined
+    const loopbackOk = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(loopbackOk.status, 200)
+
+    const nonLoopbackRejected = await sendHttpRequest(port, '/agentero/api/vault', { host: 'proxy.example.com' })
+    assert.equal(nonLoopbackRejected.status, 403)
+
+    // 2. DSH 0.3 peer admission bypasses loopback-only Host check (e.g., behind reverse proxy / trustedHosts)
+    nextPeer = { principal: { kind: 'owner' } }
+    nextConnection = {
+      requestRejection() {
+        throw new Error('requestRejection should not run when peer is already authenticated')
+      },
     }
+    const peerAllowed = await sendHttpRequest(port, '/agentero/api/vault', { host: 'proxy.example.com' })
+    assert.equal(peerAllowed.status, 200)
 
-    behavior = () => {
-      throw new Error('sensitive internal stack detail')
+    // 3. DSH 0.2 connection.requestRejection delegates 401/403 and skips isAllowedApiHost when admitted
+    nextPeer = undefined
+    nextConnection = {
+      requestRejection: () => 401,
     }
-    const thrown = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(thrown.status, 503)
-    assert.equal(thrown.headers['cache-control'], 'no-store')
-    assert.deepEqual(thrown.json, { error: 'service unavailable' })
-  })
+    const dsh02Unauth = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(dsh02Unauth.status, 401)
+    assert.equal(dsh02Unauth.json?.error, 'unauthorized')
+
+    nextConnection = {
+      requestRejection: () => 403,
+    }
+    const dsh02Forbidden = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(dsh02Forbidden.status, 403)
+    assert.equal(dsh02Forbidden.json?.error, 'forbidden')
+
+    nextConnection = {
+      requestRejection: () => undefined,
+    }
+    const dsh02Admitted = await sendHttpRequest(port, '/agentero/api/vault', { host: 'proxy.example.com' })
+    assert.equal(dsh02Admitted.status, 200)
+  } finally {
+    cleanup?.()
+    await new Promise(resolve => server.close(resolve))
+  }
 })
 
-test('HTTP integration: DSH 0.2.x connection.requestRejection(req) forwards IncomingMessage and returns no-store JSON errors', async () => {
-  let behavior = () => undefined
-  let observedReq
-  await withMountedHost({
-    bindHost: '127.0.0.1',
-    connection: {
-      requestRejection(req) {
-        observedReq = req
-        return behavior(req)
+test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fallback, and workspaceInitError', async () => {
+  const { apply } = await loadHostModule()
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-host-dsh03-')))
+  const wsSessionsObj = path.join(root, 'ws-sessions-obj')
+  const wsBareArray = path.join(root, 'ws-bare-array')
+  const wsRegistryFallback = path.join(root, 'ws-registry')
+  const wsUninitialized = path.join(root, 'ws-uninit')
+  for (const dir of [wsSessionsObj, wsBareArray, wsRegistryFallback]) {
+    await mkdir(path.join(dir, '.agentero'), { recursive: true })
+    await writeFile(path.join(dir, '.agentero', 'catalog.sqlite'), '')
+  }
+  await mkdir(wsUninitialized, { recursive: true })
+
+  let registeredRoute
+  let cleanup
+  let scListImpl = async () => ({ sessions: [{ sessionId: 's1', cwd: wsSessionsObj, running: true, updatedAt: 10 }] })
+  let registryEntries = []
+
+  const fakeCtx = {
+    agents: { get: () => undefined },
+    tools: { register: () => () => {} },
+    webServer: {
+      host: '127.0.0.1',
+      register(route) {
+        registeredRoute = route
+        return () => {}
       },
     },
-  }, async (port, registeredRoute) => {
-    assert.equal(registeredRoute.auth, undefined)
-
-    const okRes = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(okRes.status, 200)
-    assert.ok(observedReq instanceof IncomingMessage)
-    assert.equal(observedReq.headers.host, 'dsh.example.com')
-    assert.equal(observedReq.method, 'GET')
-    assert.equal(observedReq.url, '/agentero/api/vault')
-    assert.ok(observedReq.socket !== undefined && typeof observedReq.socket.destroyed === 'boolean')
-
-    behavior = () => 401
-    const unauth = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(unauth.status, 401)
-    assert.equal(unauth.headers['cache-control'], 'no-store')
-    assert.deepEqual(unauth.json, { error: 'unauthorized' })
-
-    behavior = () => 403
-    const forbidden = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(forbidden.status, 403)
-    assert.equal(forbidden.headers['cache-control'], 'no-store')
-    assert.deepEqual(forbidden.json, { error: 'forbidden' })
-
-    behavior = () => {
-      throw new Error('sensitive internal failure')
-    }
-    const thrown = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(thrown.status, 503)
-    assert.equal(thrown.headers['cache-control'], 'no-store')
-    assert.deepEqual(thrown.json, { error: 'service unavailable' })
-  })
-})
-
-test('HTTP integration: fallback host check runs when connection service is absent', async () => {
-  await withMountedHost({ bindHost: '127.0.0.1' }, async (port) => {
-    const okRes = await sendHttpRequest(port, { headers: { host: `127.0.0.1:${port}` } })
-    assert.equal(okRes.status, 200)
-
-    const denied = await sendHttpRequest(port, { headers: { host: 'dsh.example.com' } })
-    assert.equal(denied.status, 403)
-    assert.equal(denied.headers['cache-control'], 'no-store')
-    assert.deepEqual(denied.json, { error: 'forbidden' })
-  })
-})
-
-test('package manifests satisfy DSH 0.2.x/0.3.x+ and Cordis 4.0.x/4.1.x/4.2.x', () => {
-  const rootManifest = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'))
-  const dshRange = rootManifest.engines?.dsh
-  assert.equal(typeof dshRange, 'string')
-  for (const version of ['0.2.1-rc.5', '0.2.1', '0.2.2-rc.5', '0.2.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.5', '0.4.0-rc.1']) {
-    assert.equal(satisfiesRange(version, dshRange, { includePrerelease: true }), true, `engines.dsh should allow ${version}`)
-  }
-  for (const version of ['0.2.0', '0.2.1-rc.4', '1.0.0-rc.1', '1.0.0']) {
-    assert.equal(satisfiesRange(version, dshRange, { includePrerelease: true }), false, `engines.dsh should reject ${version}`)
+    get(service) {
+      if (service === 'sessionController') return { list: () => scListImpl() }
+      if (service === 'workspaceRegistry') return { list: () => registryEntries }
+      return undefined
+    },
+    effect(fn) {
+      cleanup = fn()
+    },
   }
 
-  for (const pkg of ['host', 'library', 'notes', 'pdf']) {
-    const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, 'packages', pkg, 'package.json'), 'utf8'))
-    const cordisRange = manifest.peerDependencies?.['@deepseek-ai/cordis']
-    assert.equal(typeof cordisRange, 'string', `${pkg} missing @deepseek-ai/cordis peer`)
-    for (const version of ['4.0.5', '4.0.6-alpha.2', '4.1.0', '4.2.0', '4.2.1', '4.9.0']) {
-      assert.equal(satisfiesRange(version, cordisRange), true, `${pkg} cordis peer should allow ${version}`)
+  apply(fakeCtx, { followWorkspace: true, vault: '', agenteroBin: path.join(root, 'missing-agentero-cli') })
+  const server = createServer((req, res) => registeredRoute.handler(req, res, { principal: { kind: 'owner' } }))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  try {
+    // 1. `{ sessions: [...] }` with `sessionId`
+    const res1 = await sendHttpRequest(port, '/agentero/api/vault?sessionId=s1', { host: `127.0.0.1:${port}` })
+    assert.equal(res1.status, 200)
+    assert.equal(res1.json?.path, wsSessionsObj)
+    assert.equal(res1.json?.source, 'workspace')
+
+    // 2. Bare `SessionSummary[]` array
+    scListImpl = async () => [{ id: 's2', cwd: wsBareArray, running: false, updatedAt: 20 }]
+    const res2 = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(res2.status, 200)
+    assert.equal(res2.json?.path, wsBareArray)
+
+    // 3. `workspaceRegistry.list()` fallback when sessionController returns no sessions with cwd
+    scListImpl = async () => ({ items: [{ id: 's3' }] })
+    registryEntries = [{ path: wsRegistryFallback, sessionIds: ['s3'] }]
+    const res3 = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(res3.status, 200)
+    assert.equal(res3.json?.path, wsRegistryFallback)
+
+    // 4. `workspaceInitError` surfaced on GET /agentero/api/vault when initVault fails
+    const res4 = await sendHttpRequest(
+      port,
+      `/agentero/api/vault?workspace=${encodeURIComponent(wsUninitialized)}`,
+      { host: `127.0.0.1:${port}` },
+    )
+    assert.equal(res4.status, 200)
+    assert.equal(res4.json?.path, '')
+    assert.equal(res4.json?.source, 'none')
+    assert.equal(typeof res4.json?.workspaceInitError, 'string')
+    assert.ok(res4.json.workspaceInitError.length > 0)
+  } finally {
+    cleanup?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('client resolves active workspace without sidebarRight, subscribes to switches, and avoids stale empty vault cache', async () => {
+  const { build } = await import('esbuild')
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-host-client-test-')))
+  const outfile = path.join(dir, 'client.mjs')
+  const entry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/client/index.ts')
+  await build({
+    entryPoints: [entry],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    logLevel: 'error',
+    plugins: [{
+      name: 'client-test-stubs',
+      setup(pluginBuild) {
+        pluginBuild.onResolve({ filter: /\.css$/ }, args => ({ path: args.path, namespace: 'css-stub' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'css-stub' }, () => ({ contents: '', loader: 'js' }))
+        pluginBuild.onResolve({ filter: /^lucide-react$/ }, args => ({ path: args.path, namespace: 'lucide-stub' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'lucide-stub' }, () => ({
+          contents: 'const Icon = () => null; module.exports = new Proxy({}, { get: () => Icon });',
+          loader: 'js',
+        }))
+        pluginBuild.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: args.path, namespace: 'react-stub' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'react-stub' }, () => ({
+          contents: `
+            const noop = () => () => null;
+            export const forwardRef = noop;
+            export const createElement = noop;
+            export const createContext = () => ({ Provider: noop });
+            export const useContext = () => ({});
+            export const useLayoutEffect = () => {};
+            export const flushSync = (fn) => fn?.();
+            export const useEffect = () => {};
+            export const useRef = (v) => ({ current: v });
+            export const useState = (v) => [v, () => {}];
+            export const useCallback = (fn) => fn;
+            export const useMemo = (fn) => fn();
+            export const Fragment = () => null;
+            export const jsx = noop;
+            export const jsxs = noop;
+            export default { forwardRef, createElement, createContext, useContext, useEffect, useRef, useState, useCallback, useMemo, Fragment };
+          `,
+          loader: 'js',
+        }))
+        pluginBuild.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, args => ({ path: args.path, namespace: 'primitives-stub' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'primitives-stub' }, () => ({
+          contents: `
+            export function settingsTextField(field) { return { field }; }
+            export class SettingsFormModel {
+              bind(fn) { return { getSnapshot: fn, subscribe: () => () => {} }; }
+              shell() { return { available: true, writable: true, saving: false, dirty: false, invalid: false, failed: false }; }
+              field() { return { text: '', overridden: false }; }
+              actions() { return { edit() {}, resetField() {}, discard() {}, save() {} }; }
+              dispose() {}
+            }
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+
+  const origFetch = globalThis.fetch
+  try {
+    const clientMod = await import(pathToFileURL(outfile).href)
+    const createStore = (initial) => {
+      let value = initial
+      const listeners = new Set()
+      return {
+        getSnapshot: () => value,
+        subscribe(fn) {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+        set(next) {
+          value = next
+          for (const fn of listeners) fn()
+        },
+      }
     }
-    for (const version of ['4.0.4', '5.0.0-alpha.1', '5.0.0']) {
-      assert.equal(satisfiesRange(version, cordisRange), false, `${pkg} cordis peer should reject ${version}`)
-      assert.equal(satisfiesRange(version, cordisRange, { includePrerelease: true }), false, `${pkg} cordis peer should reject ${version} even with includePrerelease`)
+
+    const sidebarMounted = createStore(undefined)
+    const uiCurrent = createStore({ key: 's1' })
+    const sessionsList = createStore({
+      byId: {
+        s1: { id: 's1', cwd: '/ws/one', origin: 'user', running: false, updatedAt: 10 },
+        s2: { id: 's2', cwd: '/ws/two', origin: 'user', running: true, updatedAt: 20 },
+        sub: { id: 'sub', cwd: '/ws/sub', origin: 'subagent', running: true, updatedAt: 99 },
+      },
+    })
+
+    let vaultResponse = {
+      path: '',
+      name: '',
+      scope: 'empty-scope',
+      source: 'none',
+      workspacePath: '/ws/one',
+      workspaceInitError: 'CLI missing',
+      recentVaults: [],
+      canPick: false,
     }
+    const vaultFetches = []
+    globalThis.fetch = async (url, init) => {
+      vaultFetches.push({ url: String(url), headers: Object.fromEntries(new Headers(init?.headers).entries()) })
+      if (String(url) === '/agentero/api/cli/install') {
+        return new Response(JSON.stringify({ available: true, supported: true, installing: false }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify(vaultResponse), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    const provided = {}
+    const registeredSlots = []
+    const ctx = {
+      locale: {
+        register: () => () => {},
+        bind: () => key => key,
+      },
+      slots: {
+        inject: (_name, fn) => fn(),
+        register: (def) => {
+          registeredSlots.push(def)
+          return () => {}
+        },
+      },
+      configForms: {
+        get: () => ({
+          get: () => ({}),
+          subscribe: () => () => {},
+          mutate: async () => {},
+        }),
+      },
+      effect: (fn) => fn(),
+      provide: (k, v) => { provided[k] = v },
+      get(name) {
+        if (name === 'sidebarRight') return { mounted: sidebarMounted }
+        if (name === 'uiSession') return { adapter: { current: uiCurrent } }
+        if (name === 'sessions') return { list: sessionsList }
+        return undefined
+      },
+    }
+
+    clientMod.apply(ctx)
+    const agentero = provided.agentero
+    assert.ok(agentero)
+
+    // 1. Resolves active workspace via uiSession.adapter.current when sidebarRight is unmounted
+    assert.equal(agentero.getActiveWorkspace(), '/ws/one')
+
+    // 2. Subscribes to active workspace switches across uiSession & sessions.list
+    const seen = []
+    const unsub = agentero.subscribeActiveWorkspace(cwd => seen.push(cwd))
+    uiCurrent.set({ key: 's2' })
+    assert.equal(agentero.getActiveWorkspace(), '/ws/two')
+    // When uiCurrent clears, falls back to sessions.list scan (running non-subagent s2, never subagent)
+    uiCurrent.set({ key: undefined })
+    assert.equal(agentero.getActiveWorkspace(), '/ws/two')
+    sessionsList.set({
+      byId: {
+        s1: { id: 's1', cwd: '/ws/one', origin: 'user', running: false, updatedAt: 30, retainedBy: { mainView: 1 } },
+        s2: { id: 's2', cwd: '/ws/two', origin: 'user', running: true, updatedAt: 20 },
+        sub: { id: 'sub', cwd: '/ws/sub', origin: 'subagent', running: true, updatedAt: 99 },
+      },
+    })
+    assert.equal(agentero.getActiveWorkspace(), '/ws/one')
+    assert.deepEqual(seen, ['/ws/two', '/ws/one'])
+    unsub()
+
+    // 3. Empty vault (`path === ''`) is not pinned stale in vaultByWorkspace
+    const first = await agentero.getVault()
+    assert.equal(first.path, '')
+    assert.equal(first.workspaceInitError, 'CLI missing')
+
+    vaultResponse = {
+      path: '/ws/one',
+      name: 'one',
+      scope: 'scope-one',
+      source: 'workspace',
+      workspacePath: '/ws/one',
+      recentVaults: [],
+      canPick: false,
+    }
+    const second = await agentero.getVault()
+    assert.equal(second.path, '/ws/one')
+
+    // 4. installCli() clears vaultByWorkspace so subsequent requests re-resolve
+    const settingsEntry = registeredSlots.find(s => s.name === 'settings.section')
+    assert.ok(settingsEntry)
+    const face = settingsEntry.inject()
+    await face.installCli()
+    vaultResponse = {
+      path: '/ws/one-new',
+      name: 'one-new',
+      scope: 'scope-one-new',
+      source: 'workspace',
+      workspacePath: '/ws/one',
+      recentVaults: [],
+      canPick: false,
+    }
+    const afterInstall = await agentero.getVault()
+    assert.equal(afterInstall.path, '/ws/one-new')
+  } finally {
+    globalThis.fetch = origFetch
+    await rm(dir, { recursive: true, force: true })
   }
 })

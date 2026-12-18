@@ -7,6 +7,7 @@ export interface VaultInfo {
     source?: 'workspace' | 'configured' | 'none';
     workspacePath?: string;
     followWorkspace?: boolean;
+    workspaceInitError?: string;
     recentVaults: { path: string; name: string }[];
     canPick: boolean;
 }
@@ -19,6 +20,8 @@ export type AgenteroOpener = (id: string) => void;
 export interface AgenteroClient {
     getVault(): Promise<VaultInfo>;
     getVaultForSession?(sessionId?: string): Promise<VaultInfo>;
+    getActiveWorkspace(): string;
+    subscribeActiveWorkspace(listener: (cwd: string) => void): () => void;
     request(url: string, init?: RequestInit): Promise<Response>;
     requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>;
     registerThumbnail(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void;

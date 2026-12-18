@@ -21,6 +21,7 @@ export interface VaultInfo {
   source?: 'workspace' | 'configured' | 'none'
   workspacePath?: string
   followWorkspace?: boolean
+  workspaceInitError?: string
   recentVaults: { path: string, name: string }[]
   canPick: boolean
 }
@@ -35,6 +36,8 @@ export type AgenteroOpener = (id: string) => void
 export interface AgenteroClient {
   getVault(): Promise<VaultInfo>
   getVaultForSession?(sessionId?: string): Promise<VaultInfo>
+  getActiveWorkspace(): string
+  subscribeActiveWorkspace(listener: (cwd: string) => void): () => void
   /** Requests remain tied to the workspace/vault resolved for the active or specified session. */
   request(url: string, init?: RequestInit): Promise<Response>
   requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
@@ -44,8 +47,6 @@ export interface AgenteroClient {
    * @param opener - Called by {@link AgenteroClient.open}.
    * @returns Disposer that removes this opener when it is still current.
    */
-  registerThumbnail(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void
-  thumbnail(bytes: ArrayBuffer): Promise<Blob | undefined>
   registerOpener(kind: AgenteroOpenerKind, opener: AgenteroOpener): () => void
   /**
    * Open a document when an opener is registered.
@@ -86,17 +87,41 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+interface SessionEntryLike {
+  id?: string
+  sessionId?: string
+  cwd?: string
+  origin?: string
+  running?: boolean
+  updatedAt?: number
+  retainedBy?: {
+    mainView?: number
+  }
+}
+
+interface OptionalObservable {
+  subscribe?(listener: () => void): () => void
+}
+
 interface OptionalSessionsService {
-  list?: {
+  list?: OptionalObservable & {
     getSnapshot(): {
-      byId?: Record<string, { cwd?: string } | undefined>
+      byId?: Record<string, SessionEntryLike | undefined>
     }
   }
 }
 
 interface OptionalSidebarRightService {
-  mounted?: {
+  mounted?: OptionalObservable & {
     getSnapshot(): unknown
+  }
+}
+
+interface OptionalUiSessionService {
+  adapter?: {
+    current?: OptionalObservable & {
+      getSnapshot(): { key?: unknown } | undefined
+    }
   }
 }
 
@@ -155,24 +180,70 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind('agentero.host')
 
   const resolveSessionTarget = (explicitSessionId?: string): { sessionId: string, cwd: string } => {
-    let sessionId = explicitSessionId?.trim() ?? ''
+    const explicit = explicitSessionId?.trim() ?? ''
     try {
       const getService = (ctx as unknown as { get?: (key: string) => unknown }).get?.bind(ctx)
-      if (getService === undefined) return { sessionId, cwd: '' }
-      if (sessionId === '') {
-        const sidebarRight = getService('sidebarRight') as OptionalSidebarRightService | undefined
-        const mountedRaw = sidebarRight?.mounted?.getSnapshot()
-        sessionId = typeof mountedRaw === 'string' ? mountedRaw.trim() : ''
-      }
+      if (getService === undefined) return { sessionId: explicit, cwd: '' }
       const sessions = getService('sessions') as OptionalSessionsService | undefined
       const byId = sessions?.list?.getSnapshot()?.byId
-      const cwd = sessionId !== '' && byId !== undefined
-        ? (byId[sessionId]?.cwd?.trim() ?? '')
-        : ''
-      return { sessionId, cwd }
+      const cwdOf = (id: string): string => (id !== '' && byId !== undefined ? (byId[id]?.cwd?.trim() ?? '') : '')
+
+      // 1. Explicit session id takes precedence.
+      if (explicit !== '') {
+        return { sessionId: explicit, cwd: cwdOf(explicit) }
+      }
+
+      // 2. Right sidebar on-screen session.
+      const sidebarRight = getService('sidebarRight') as OptionalSidebarRightService | undefined
+      const mountedRaw = sidebarRight?.mounted?.getSnapshot()
+      const mountedId = typeof mountedRaw === 'string' ? mountedRaw.trim() : ''
+      if (mountedId !== '') {
+        return { sessionId: mountedId, cwd: cwdOf(mountedId) }
+      }
+
+      // 3. DSH 0.3 main-view active session (still set when a custom main panel like Library is open).
+      const uiSession = getService('uiSession') as OptionalUiSessionService | undefined
+      const uiKeyRaw = uiSession?.adapter?.current?.getSnapshot()?.key
+      const uiSessionId = typeof uiKeyRaw === 'string' ? uiKeyRaw.trim() : ''
+      if (uiSessionId !== '') {
+        return { sessionId: uiSessionId, cwd: cwdOf(uiSessionId) }
+      }
+
+      // 4. Scan sessions.list byId: mainView retained -> latest running non-subagent -> latest non-subagent.
+      if (byId !== undefined) {
+        const entries: { sessionId: string, entry: SessionEntryLike, cwd: string }[] = []
+        for (const [key, entry] of Object.entries(byId)) {
+          if (entry === undefined) continue
+          const cwd = entry.cwd?.trim() ?? ''
+          if (cwd === '') continue
+          const id = (entry.id ?? entry.sessionId ?? key).trim()
+          if (id === '') continue
+          entries.push({ sessionId: id, entry, cwd })
+        }
+
+        const mainView = entries.find(item => (item.entry.retainedBy?.mainView ?? 0) > 0)
+        if (mainView !== undefined) {
+          return { sessionId: mainView.sessionId, cwd: mainView.cwd }
+        }
+
+        const nonSubagents = entries
+          .filter(item => item.entry.origin !== 'subagent')
+          .sort((a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0))
+
+        const runningPrimary = nonSubagents.find(item => item.entry.running === true)
+        if (runningPrimary !== undefined) {
+          return { sessionId: runningPrimary.sessionId, cwd: runningPrimary.cwd }
+        }
+
+        if (nonSubagents[0] !== undefined) {
+          return { sessionId: nonSubagents[0].sessionId, cwd: nonSubagents[0].cwd }
+        }
+      }
+
+      return { sessionId: '', cwd: '' }
     } catch {
       // Optional session services may be absent in standalone harness tests.
-      return { sessionId, cwd: '' }
+      return { sessionId: explicit, cwd: '' }
     }
   }
 
@@ -184,7 +255,7 @@ export function apply(ctx: Context): void {
   ): Promise<VaultInfo> => {
     const cwd = target.cwd.trim()
     const sessionId = target.sessionId.trim()
-    const key = JSON.stringify([sessionId, cwd])
+    const key = cwd !== '' ? `cwd:${cwd}` : sessionId !== '' ? `sid:${sessionId}` : ''
     if (forceRefresh) {
       vaultByWorkspace.delete(key)
     }
@@ -211,7 +282,11 @@ export function apply(ctx: Context): void {
         if (!response.ok || body === null || typeof body !== 'object'
           || !('path' in body) || typeof body.path !== 'string'
           || !('scope' in body) || typeof body.scope !== 'string') throw new Error(t('unavailable'))
-        return body as VaultInfo
+        const info = body as VaultInfo
+        if (info.path === '' || (typeof info.workspaceInitError === 'string' && info.workspaceInitError !== '')) {
+          vaultByWorkspace.delete(key)
+        }
+        return info
       }).catch((error: unknown) => {
         vaultByWorkspace.delete(key)
         throw error
@@ -244,7 +319,7 @@ export function apply(ctx: Context): void {
       headers.set('x-agentero-session', encodeURIComponent(sid))
     }
     const target = { sessionId: sid, cwd }
-    const cacheKey = JSON.stringify([sid, cwd])
+    const cacheKey = cwd !== '' ? `cwd:${cwd}` : sid !== '' ? `sid:${sid}` : ''
     const vault = await fetchVaultForTarget(target)
     headers.set('x-agentero-vault', vault.scope)
     let response = await fetch(url, { ...init, headers })
@@ -253,7 +328,7 @@ export function apply(ctx: Context): void {
       const body = await response.clone().json().catch(() => undefined) as { error?: unknown } | undefined
       if (body?.error === 'vault changed') {
         vaultByWorkspace.delete(cacheKey)
-        if (['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase()) && (cwd !== '' || sid !== '')) {
+        if (cwd !== '' || sid !== '') {
           const refreshed = await fetchVaultForTarget(target, true).catch(() => undefined)
           if (refreshed !== undefined && refreshed.scope !== vault.scope) {
             const retryHeaders = new Headers(headers)
@@ -271,20 +346,58 @@ export function apply(ctx: Context): void {
     return response
   }
 
-  let renderThumbnail: ((bytes: ArrayBuffer) => Promise<Blob>) | undefined
+  const getActiveWorkspace = (): string => resolveSessionTarget().cwd
+
+  const subscribeActiveWorkspace = (listener: (cwd: string) => void): () => void => {
+    const unsubs: (() => void)[] = []
+    let last = getActiveWorkspace()
+    const notifyIfChanged = (): void => {
+      const next = getActiveWorkspace()
+      if (next !== last) {
+        last = next
+        listener(next)
+      }
+    }
+    try {
+      const getService = (ctx as unknown as { get?: (key: string) => unknown }).get?.bind(ctx)
+      if (getService !== undefined) {
+        const uiCurrent = (getService('uiSession') as OptionalUiSessionService | undefined)?.adapter?.current
+        if (typeof uiCurrent?.subscribe === 'function') {
+          unsubs.push(uiCurrent.subscribe(notifyIfChanged))
+        }
+        const sidebarMounted = (getService('sidebarRight') as OptionalSidebarRightService | undefined)?.mounted
+        if (typeof sidebarMounted?.subscribe === 'function') {
+          unsubs.push(sidebarMounted.subscribe(notifyIfChanged))
+        }
+        const sessionList = (getService('sessions') as OptionalSessionsService | undefined)?.list
+        if (typeof sessionList?.subscribe === 'function') {
+          unsubs.push(sessionList.subscribe(notifyIfChanged))
+        }
+      }
+    } catch {
+      // Optional session services may be absent in standalone harness tests.
+    }
+    return () => {
+      for (const unsub of unsubs) {
+        try {
+          unsub()
+        } catch {
+          // Ignore listener teardown errors.
+        }
+      }
+    }
+  }
+
   const openers = new Map<AgenteroOpenerKind, AgenteroOpener>()
   const agentero: AgenteroClient = {
     getVault,
     getVaultForSession,
+    getActiveWorkspace,
+    subscribeActiveWorkspace,
     request(url, init) {
       return requestForSession(undefined, url, init)
     },
     requestForSession,
-    registerThumbnail(render) {
-      renderThumbnail = render
-      return () => { if (renderThumbnail === render) renderThumbnail = undefined }
-    },
-    async thumbnail(bytes) { return renderThumbnail?.(bytes) },
     registerOpener(kind, opener) {
       openers.set(kind, opener)
       return () => {
@@ -310,6 +423,7 @@ export function apply(ctx: Context): void {
         followWorkspace: vault.followWorkspace !== false,
         source: vault.source ?? (vault.path !== '' ? 'configured' : 'none'),
         workspacePath: vault.workspacePath ?? '',
+        ...(vault.workspaceInitError !== undefined ? { workspaceInitError: vault.workspaceInitError } : {}),
       }
     },
     async pickVault() {
@@ -360,6 +474,7 @@ export function apply(ctx: Context): void {
       if (!response.ok || body === null || typeof body !== 'object') {
         throw new Error(failureText(body) ?? 'CLI install failed')
       }
+      vaultByWorkspace.clear()
       return body as SettingsCliStatus
     },
     reload() { window.location.reload() },

@@ -20,6 +20,7 @@ export interface VaultInfo {
   workspaceName: string
   canInitWorkspace: boolean
   followWorkspace: boolean
+  workspaceInitError?: string
   recentVaults: { path: string, name: string }[]
   canPick: boolean
 }
@@ -55,6 +56,7 @@ export function vaultInfo(
     configuredPath?: string
     workspacePath?: string
     canInitWorkspace?: boolean
+    workspaceInitError?: string
   } = {},
 ): VaultInfo {
   const activeVault = extra.resolvedVault !== undefined ? extra.resolvedVault : settings.vault
@@ -73,6 +75,9 @@ export function vaultInfo(
     })
     .slice(0, 8)
     .map(value => ({ path: value, name: path.basename(path.normalize(value)) || value }))
+  const initError = typeof extra.workspaceInitError === 'string' && extra.workspaceInitError.trim() !== ''
+    ? extra.workspaceInitError.trim()
+    : undefined
   return {
     path: activeVault,
     name: activeVault === '' ? '' : path.basename(path.normalize(activeVault)) || activeVault,
@@ -83,6 +88,7 @@ export function vaultInfo(
     workspaceName: workspacePath === '' ? '' : path.basename(path.normalize(workspacePath)) || workspacePath,
     canInitWorkspace: extra.canInitWorkspace ?? (activeVault === '' && workspacePath !== ''),
     followWorkspace,
+    ...(initError !== undefined ? { workspaceInitError: initError } : {}),
     recentVaults,
     canPick,
   }
@@ -138,6 +144,14 @@ export interface WorkspaceVaultResolution {
   path: string
   source: VaultSource
   workspacePath: string
+  workspaceInitError?: string
+}
+
+function conciseInitError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const firstLine = raw.split(/\r?\n/).map(line => line.trim()).find(line => line !== '') ?? ''
+  if (firstLine === '') return 'failed to initialize workspace vault'
+  return firstLine.length > 240 ? `${firstLine.slice(0, 237)}...` : firstLine
 }
 
 export interface WorkspaceVaultResolverOptions {
@@ -221,12 +235,13 @@ export function createWorkspaceVaultResolver(options: WorkspaceVaultResolverOpti
               workspacePath: resolved.realCwd,
             }
           }
-        } catch {
+        } catch (error: unknown) {
           // If CLI binary is not installed yet, fall through cleanly to configured vault or none.
+          const workspaceInitError = conciseInitError(error)
           if (settings.vault !== '') {
-            return { path: settings.vault, source: 'configured', workspacePath: reqWs }
+            return { path: settings.vault, source: 'configured', workspacePath: reqWs, workspaceInitError }
           }
-          return { path: '', source: 'none', workspacePath: reqWs }
+          return { path: '', source: 'none', workspacePath: reqWs, workspaceInitError }
         }
       }
 
@@ -245,11 +260,12 @@ export function createWorkspaceVaultResolver(options: WorkspaceVaultResolverOpti
                 workspacePath: resolved.realCwd,
               }
             }
-          } catch {
+          } catch (error: unknown) {
+            const workspaceInitError = conciseInitError(error)
             if (settings.vault !== '') {
-              return { path: settings.vault, source: 'configured', workspacePath: activeCwd }
+              return { path: settings.vault, source: 'configured', workspacePath: activeCwd, workspaceInitError }
             }
-            return { path: '', source: 'none', workspacePath: activeCwd }
+            return { path: '', source: 'none', workspacePath: activeCwd, workspaceInitError }
           }
         }
       }
@@ -304,6 +320,7 @@ export async function resolveVaultForWorkspace(
       configuredPath: settings.vault,
       workspacePath: resolved.workspacePath,
       canInitWorkspace: resolved.path === '' && resolved.workspacePath !== '',
+      ...(resolved.workspaceInitError !== undefined ? { workspaceInitError: resolved.workspaceInitError } : {}),
     })
   }
   const workspacePath = await resolveWorkspaceDir(workspaceCwd)

@@ -9,7 +9,7 @@ import {
   findWorkspaceVault,
   resolveVaultForWorkspace,
   selectVault,
-} from '../lib/vault.js'
+} from '../src/vault.ts'
 
 async function makeTempDir(prefix) {
   const raw = await mkdtemp(path.join(tmpdir(), prefix))
@@ -150,4 +150,69 @@ test('decodes workspace header and supports clearing configured fallback vault',
   assert.equal(cleared.vault, '')
   assert.deepEqual(cleared.recentVaults, ['/Users/philfan/l/tool-agent'])
   assert.deepEqual(persisted, cleared)
+})
+
+test('propagates workspaceInitError when initVault fails and recovers cleanly once CLI succeeds', async () => {
+  const root = await makeTempDir('agentero-ws-init-err-')
+  try {
+    const plainWs = path.join(root, 'fresh-workspace')
+    const fallbackVault = path.join(root, 'fallback-vault')
+    await mkdir(plainWs, { recursive: true })
+    await mkdir(fallbackVault, { recursive: true })
+    await seedVault(fallbackVault)
+
+    let shouldFail = true
+    const resolver = createWorkspaceVaultResolver({
+      async initVault(realDir) {
+        if (shouldFail) {
+          throw new Error('spawn agentero ENOENT\nmore details')
+        }
+        await seedVault(realDir)
+        return realDir
+      },
+      async getActiveSessionCwd() {
+        return plainWs
+      },
+    })
+
+    // 1. Explicit request workspace failure with no fallback vault
+    const noneInfo = await resolveVaultForWorkspace(
+      { vault: '', recentVaults: [], followWorkspace: true },
+      plainWs,
+      false,
+      resolver,
+    )
+    assert.equal(noneInfo.path, '')
+    assert.equal(noneInfo.source, 'none')
+    assert.equal(noneInfo.workspacePath, plainWs)
+    assert.equal(noneInfo.workspaceInitError, 'spawn agentero ENOENT')
+    assert.equal(noneInfo.canInitWorkspace, true)
+
+    // 2. Active session workspace failure with configured fallback vault
+    const fallbackInfo = await resolveVaultForWorkspace(
+      { vault: fallbackVault, recentVaults: [], followWorkspace: true },
+      undefined,
+      true,
+      resolver,
+    )
+    assert.equal(fallbackInfo.path, fallbackVault)
+    assert.equal(fallbackInfo.source, 'configured')
+    assert.equal(fallbackInfo.workspacePath, plainWs)
+    assert.equal(fallbackInfo.workspaceInitError, 'spawn agentero ENOENT')
+
+    // 3. Once CLI becomes available, subsequent resolution initializes and omits workspaceInitError
+    shouldFail = false
+    const recovered = await resolveVaultForWorkspace(
+      { vault: fallbackVault, recentVaults: [], followWorkspace: true },
+      plainWs,
+      true,
+      resolver,
+    )
+    assert.equal(recovered.path, plainWs)
+    assert.equal(recovered.source, 'workspace')
+    assert.equal(recovered.workspacePath, plainWs)
+    assert.equal('workspaceInitError' in recovered, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
