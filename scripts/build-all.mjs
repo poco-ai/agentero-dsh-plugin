@@ -1,5 +1,6 @@
-import { readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,6 +22,13 @@ for (const name of packages) {
   run(dir, [tsc, '-p', 'tsconfig.client.json', ...emit])
   if (!noEmit) {
     run(dir, [join(root, 'scripts/build-client.mjs')])
+    if (name === 'host') {
+      const hostRequire = createRequire(join(dir, 'package.json'))
+      const mermaidSource = hostRequire.resolve('mermaid/dist/mermaid.min.js')
+      const vendorDir = join(dir, 'lib/vendor')
+      mkdirSync(vendorDir, { recursive: true })
+      copyFileSync(mermaidSource, join(vendorDir, 'mermaid.min.js'))
+    }
     const client = readFileSync(join(dir, 'lib/client.js'), 'utf8')
     if (!client.startsWith('window.__ModuleLoader__.load(')) {
       throw new Error(`${name}: lib/client.js does not start with __ModuleLoader__.load`)

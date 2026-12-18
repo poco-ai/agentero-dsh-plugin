@@ -26,7 +26,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0-0 || 4.0.6-alpha.2"
+    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0"
   },
   "devDependencies": {
     "@platejs/basic-nodes": "53.0.0",
@@ -51,7 +51,6 @@
     "radix-ui": "^1.4.3",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "tailwind-merge": "^3.3.1",
-    "remark-cjk-friendly": "^2.3.4"
+    "tailwind-merge": "^3.3.1"
   }
 }

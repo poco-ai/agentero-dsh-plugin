@@ -27,26 +27,28 @@
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },
   "dependencies": {
     "@embedpdf/pdfium": "2.14.4",
-    "@pdf-lib/fontkit": "^1.1.1",
     "fflate": "^0.8.3",
-    "mermaid": "^11.4.1",
     "pdf-lib": "1.17.1",
-    "tar": "^7.5.22",
-    "yaml": "^2.8.1"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0-0 || 4.0.6-alpha.2"
+    "tar": "^7.5.22"
   },
   "devDependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.554.0",
+    "mermaid": "^11.4.1",
     "radix-ui": "^1.4.3",
     "tailwind-merge": "^3.3.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0"
   }
 }

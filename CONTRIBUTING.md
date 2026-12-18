@@ -35,7 +35,7 @@ motif/
 - Git 2.26 或更新。
 - 调用模型时再准备 DeepSeek API key。只验证插件是否加载时不需要。
 
-当前宿主源码版本见 `deepseek-harness/package.json`（检出时为 `0.2.2-alpha.3`）。本包用 `engines.dsh` 声明 `>=0.2.1-rc.5 <1.0.0-0`。DSH 仍在开发者预览，升级宿主后如果安装被拒绝，先收紧这个范围再重试。
+当前宿主同时兼容 DSH `0.2.x` 与 `0.3.x`。本包在根 `package.json` 中用 `engines.dsh` 声明 `>=0.2.1-rc.5 <0.4.0-0`，四个子包将 `@deepseek-ai/cordis` 的 `peerDependencies` 设为 `>=4.0.5 <5.0.0`。DSH Market 元数据通过根包的 `dsh.manifestVersion: 1`、`dsh.bundle.listedByDefault: true`、`icon`（`./assets/icon.svg`）以及 `locale/{en,zh}.json` 提供。
 
 ## 体验
 
@@ -55,9 +55,9 @@ cd ..
 cargo build -p agentero-cli
 ```
 
-宿主的 `pnpm run build` 生成仓库产物，之后 `pnpm dsh` 直接使用这些产物。已经构建过就可以跳过。插件的安装不再自动构建，改完代码后运行 `corepack pnpm build` 生成四个包的 Node 入口和浏览器 client bundle。`lib/` 和 `node_modules/` 不提交。只做类型检查时运行 `corepack pnpm typecheck`；类型依赖钉在根 `devDependencies` 的 `@deepseek-ai/*` 0.2.2-alpha.3 上，升级宿主时同步改这里。
+宿主的 `pnpm run build` 生成仓库产物，之后 `pnpm dsh` 直接使用这些产物。已经构建过就可以跳过。插件的安装不再自动构建，改完代码后运行 `corepack pnpm build` 生成四个包的 Node 入口和浏览器 client bundle（同时将 `mermaid/dist/mermaid.min.js` 复制到 `packages/host/lib/vendor/mermaid.min.js`）。`lib/` 和 `node_modules/` 不提交。只做类型检查时运行 `corepack pnpm typecheck`。
 
-四个包把 `@deepseek-ai/cordis` 放在 `peerDependencies`。根 `package.json` 用 `workspace:^` 依赖这四个包，`pnpm publish` 会把它写成具体版本。
+四个包把 `@deepseek-ai/cordis` 放在 `peerDependencies`（`>=4.0.5 <5.0.0`）。客户端专用 UI/编辑器/渲染依赖（`lucide-react`、`radix-ui`、`@platejs/*`、`@embedpdf/core`、`mermaid` 等）只放在各子包的 `devDependencies` 中由 esbuild 打包进 `lib/client.js`，不放入运行期 `dependencies`，以避免在 DSH 0.3 `verifyGenerationPeers()` 中引入传递 `peerDependencies`；`host` 的运行期 `dependencies` 仅保留 Node 端所需包（`@embedpdf/pdfium`、`fflate`、`pdf-lib`、`tar`）。根 `package.json` 用 `workspace:^` 依赖这四个包，`pnpm publish` 会把它写成具体版本。
 
 装进 `dsh web` 启动的那个 profile。CLI 把第一个非选项词当成 profile 名：`dsh web` 就是 `--profile web`。不要再写一遍 `--profile`，否则会报 profile 选了两次。名为 `desktop` 的 profile 只给 Electron 用，CLI 不能启动它。
 
@@ -112,9 +112,9 @@ profile 目录不属于任何一个 Git 仓库。
       name: 'agentero-dsh-pdf'
 ```
 
-每个包的 Node 入口导出 `name` 与 `apply`。带界面的包另外声明 `dsh.client.platform: web`，`exports["./client"]` 指向 `lib/client.js`。这个文件以 `window.__ModuleLoader__.load` 开头，React 和 `@deepseek-ai/dsh-client-*` 保持为外部 `require()`。
+每个包的 Node 入口导出 `name` 与 `apply`。带界面的包另外声明 `dsh.client.platform: web`，`exports["./client"]` 指向 `lib/client.js`。这个文件以 `window.__ModuleLoader__.load` 开头，React 和 `@deepseek-ai/dsh-client-*` 保持为外部 `require()`；非 baseline 的外部模块请求在 `dsh.client.external` 中显式声明（如 `host` 声明 `@deepseek-ai/dsh-client-ui-primitives`，`library` 声明 `@deepseek-ai/dsh-client-store` 与 `@deepseek-ai/dsh-client-ui-primitives` 并通过 `dsh.client.inject` 声明前置依赖）。
 
-Host 的 Node 插件名是 `agentero-host`。它读取可选配置 `vault`（默认 `""`）、`agenteroBin`（默认 `"agentero"`）和 `agenteroSettings`（默认 `$XDG_CONFIG_HOME/agentero/settings.json`），并在加载时打印 `[agentero] plugin loaded`。`vault`、`agenteroBin`、`recentVaults` 是 `.volatile()` 字段，运行时通过 `Volatile.get()` 读取，所以 Plugins 页保存后立即生效，不需要重挂载。浏览器入口提供名为 `agentero` 的服务。Host 在 `/agentero/api` 下提供论文列表、PDF 字节、标注，以及 `<vault>/notes` 的笔记列表和文件读写。`PUT` 还可以写 `papers/<id>/NOTES.md`。文献面板列出论文。笔记面板列出并编辑 `notes/`，并填进 PDF 右侧的论文笔记槽。PDF 面板用 EmbedPDF / PDFium 阅读；划词得到的选区坐标由 Host 直接写入 `marks/`，与桌面端共用同一套标注格式。它注册两个资源地址：vault 内的 `*.pdf` 文件，以及用论文目录表示的 `dsh-resource://agentero-paper/<论文目录>`。文献库点一行走后者，因为右侧标签页跨刷新只保留地址，不保留导航参数。Host 另外提供 `GET /agentero/api/pdfium.wasm`。
+Host 的 Node 插件名是 `agentero-host`。它默认启用自动工作区 Vault 路由（`followWorkspace: true`）：优先解析当前活跃会话工作区 `cwd` 下的 Vault，并在 CLI 可用时自动初始化；若 CLI 尚未安装或初始化失败，会在 `VaultInfo.workspaceInitError` 中透出简要原因并回退到手动配置的兜底 `vault`（默认 `""`）。同时支持 DSH 0.3 `webserver/authorize` 传入的已鉴权 `peer`、DSH 0.2 `connection.requestRejection` 以及本地 loopback host 校验。Host 在 `/agentero/api` 下提供论文列表、PDF 字节、标注、`mermaid.js`（优先读取 `lib/vendor/mermaid.min.js`），以及 `<vault>/notes` 的笔记列表和文件读写。文献包 `agentero-dsh-library` 同时注册左侧边栏主视图（`sidebar.panellist` + `main` 槽位 `agentero-library`）和右侧边栏标签页（`sidebar.right.pane.tab`）；从左侧边栏点击论文或笔记时，PDF/笔记 opener 会先切换回会话主视图（`layout.selectPanel(null)`）并等待右侧边栏挂载后再打开对应标签。笔记面板列出并编辑 `notes/`，并填进 PDF 右侧的论文笔记槽。PDF 面板用 EmbedPDF / PDFium 阅读；划词得到的选区坐标由 Host 直接写入 `marks/`，与桌面端共用同一套标注格式。它注册两个资源地址：vault 内的 `*.pdf` 文件，以及用论文目录表示的 `dsh-resource://agentero-paper/<论文目录>`。文献库点一行走后者，因为右侧标签页跨刷新只保留地址，不保留导航参数。Host 另外提供 `GET /agentero/api/pdfium.wasm`。
 
 Host 只调用 Agentero CLI 0.18 起的命令目录（`paper` / `annotation` / `file` / `vault`）。成功时 stdout 直接是 JSON 文档，失败时 stderr 是 `{ error: { code, message, hint } }`，列表命令按 `--limit` 和 `--cursor` 分页。适配层分三处：`cli-run.ts` 负责调用、错误解析和翻页，`catalog.ts` 对应单条命令，`paper-list.ts` 负责文献列表——`paper list` 只带标题、阅读状态、标签和 revision，作者与年份由每篇一次 `paper get` 补全并按 revision 缓存；改已读状态要带上列表里的 revision（`paper update --if-revision`）。这些纯逻辑的测试在 `packages/host/tests/cli.test.ts`。`cli-install.ts` 把 CLI 装到与桌面端相同的 `<data>/Agentero/cli/v-<版本>/`，二进制旁边必须保留同一压缩包里的 PDFium，文本定位靠它加载。
 

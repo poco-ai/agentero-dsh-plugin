@@ -3,25 +3,45 @@
   "version": "0.3.0",
   "description": "DeepSeek Harness bundle that connects Agentero to dsh",
   "homepage": "https://github.com/poco-ai/Agentero",
+  "icon": "./assets/icon.svg",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "agentero",
+    "research",
+    "pdf",
+    "papers",
+    "notes",
+    "citations"
+  ],
+  "bugs": {
+    "url": "https://github.com/poco-ai/agentero-dsh-plugin/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.1-rc.5 <1.0.0-0"
+    "dsh": ">=0.2.1-rc.5 <0.4.0-0"
   },
   "files": [
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "assets/icon.svg",
+    "locale",
+    "README.md"
   ],
   "scripts": {
     "build": "node scripts/build-all.mjs",
     "typecheck": "node scripts/build-all.mjs --noEmit",
-    "test": "node scripts/test.mjs",
     "bump": "node scripts/bump-version.mjs",
     "release": "pnpm build && pnpm -r publish --registry=https://registry.npmjs.org"
   },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./cordis.patch.yml",
+      "listedByDefault": true
     }
   },
   "dependencies": {
