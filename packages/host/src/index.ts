@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import type { ChildProcess } from 'node:child_process'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -2863,27 +2863,37 @@ export function apply(ctx: Context, config?: Config): void {
       return undefined
     }
 
+    let discoveryCache: { at: number, cliVaults: { path: string, name?: string }[] } | undefined
+    const invalidateVaultDiscovery = (): void => {
+      discoveryCache = undefined
+    }
+    const loadAvailableVaults: VaultDiscoveryLoader = async (effective, resolved) => {
+      const now = Date.now()
+      let cliVaults = discoveryCache !== undefined && now - discoveryCache.at < VAULT_DISCOVERY_TTL_MS
+        ? discoveryCache.cliVaults
+        : undefined
+      if (cliVaults === undefined) {
+        cliVaults = await listCliVaults(effective, children)
+        discoveryCache = { at: Date.now(), cliVaults }
+      }
+      return discoverCliVaults({
+        activeVault: resolved.path,
+        workspaceVault: resolved.workspacePath,
+        configuredVault: effective.vault,
+        recentVaults: effective.recentVaults,
+        cliVaults,
+      })
+    }
+
     const workspaceResolver = createWorkspaceVaultResolver({
       async initVault(realDir) {
-        const cliBin = await resolveCliBin(settings.agenteroBin)
-        const runCreate = () => runCliJson(
-          cliBin,
+        const created = await runCliJson(
+          await resolveCliBin(settings.agenteroBin),
           ['--json', '--no-input', 'vault', 'create', realDir],
           VAULT_CREATE_TIMEOUT_MS,
           children,
           'agentero vault create',
         )
-        let created = await runCreate()
-        if (
-          !created.ok
-          && (created.failure.code === 'already_exists'
-            || /empty directory or an existing vault/i.test(created.failure.message))
-        ) {
-          await Promise.all(
-            ['.agentero', 'papers', 'notes'].map(dir => mkdir(path.join(realDir, dir), { recursive: true })),
-          )
-          created = await runCreate()
-        }
         if (!created.ok) {
           throw new Error(created.failure.message)
         }
@@ -2892,6 +2902,10 @@ export function apply(ctx: Context, config?: Config): void {
         return typeof createdPath === 'string' && createdPath.trim() !== '' ? createdPath.trim() : realDir
       },
       getActiveSessionCwd,
+      async getFallbackVault() {
+        const available = await loadAvailableVaults(settings, { path: '', source: 'none', workspacePath: '' })
+        return available[0]?.path
+      },
     })
 
     const makeTranslator = (effective: HostSettings): RichTranslateText => {
@@ -2943,28 +2957,6 @@ export function apply(ctx: Context, config?: Config): void {
       } catch {
         return undefined
       }
-    }
-
-    let discoveryCache: { at: number, cliVaults: { path: string, name?: string }[] } | undefined
-    const invalidateVaultDiscovery = (): void => {
-      discoveryCache = undefined
-    }
-    const loadAvailableVaults: VaultDiscoveryLoader = async (effective, resolved) => {
-      const now = Date.now()
-      let cliVaults = discoveryCache !== undefined && now - discoveryCache.at < VAULT_DISCOVERY_TTL_MS
-        ? discoveryCache.cliVaults
-        : undefined
-      if (cliVaults === undefined) {
-        cliVaults = await listCliVaults(effective, children)
-        discoveryCache = { at: Date.now(), cliVaults }
-      }
-      return discoverCliVaults({
-        activeVault: resolved.path,
-        workspaceVault: resolved.workspacePath,
-        configuredVault: effective.vault,
-        recentVaults: effective.recentVaults,
-        cliVaults,
-      })
     }
 
     const route: WebRoute = {

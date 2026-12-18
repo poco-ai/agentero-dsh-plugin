@@ -232,6 +232,7 @@ test('discoverCliVaults merges CLI, env, usage.sqlite, sync.json, and recent vau
       usageOnlyVaults.push(dir)
     }
     const syncVault = path.join(root, 'sync-vault')
+    const configTomlVault = path.join(root, 'toml-vault')
     const recentVault = path.join(root, 'recent-vault')
     const invalidDir = path.join(root, 'not-a-vault')
     const missingDir = path.join(root, 'does-not-exist')
@@ -240,10 +241,14 @@ test('discoverCliVaults merges CLI, env, usage.sqlite, sync.json, and recent vau
       seedVault(cliVault),
       seedVault(envVault),
       seedVault(syncVault),
+      seedVault(configTomlVault),
       seedVault(recentVault),
       mkdir(invalidDir, { recursive: true }),
     ])
     await symlink(cliVault, cliAliasLink)
+
+    const configTomlPath = path.join(root, 'config.toml')
+    await writeFile(configTomlPath, `known_vaults = ["${configTomlVault}"]\n`)
 
     const usageDbPath = path.join(root, 'usage.sqlite')
     const db = new DatabaseSync(usageDbPath)
@@ -272,15 +277,17 @@ test('discoverCliVaults merges CLI, env, usage.sqlite, sync.json, and recent vau
       ],
       envVault,
       recentVaults: ['remote://ssh/lab/vault', recentVault, invalidDir],
+      configTomlPath,
       usageDbPath,
       syncJsonPath,
     })
 
-    // 1 (cliVault) + 1 (envVault) + 8 (usageOnlyVaults) + 1 (syncVault) + 1 (recentVault) = 12 (>8 uncapped)
-    assert.equal(found.length, 12)
+    // 1 (cliVault) + 1 (envVault) + 1 (configTomlVault) + 8 (usageOnlyVaults) + 1 (syncVault) + 1 (recentVault) = 13 (>8 uncapped)
+    assert.equal(found.length, 13)
     assert.equal(found[0].path, cliVault)
     assert.equal(found[0].name, 'My CLI Research Vault')
     assert.ok(found.some(item => item.path === envVault && item.source === 'cli'))
+    assert.ok(found.some(item => item.path === configTomlVault && item.source === 'cli'))
     assert.ok(found.some(item => item.path === syncVault && item.source === 'sync'))
     assert.ok(found.some(item => item.path === recentVault && item.source === 'recent'))
     assert.equal(found.some(item => item.path === invalidDir), false)

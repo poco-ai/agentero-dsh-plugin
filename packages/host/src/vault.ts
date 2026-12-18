@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -116,6 +116,15 @@ async function isType(filename: string, kind: 'file' | 'directory'): Promise<boo
   }
 }
 
+async function isDirectoryEmpty(dir: string): Promise<boolean> {
+  try {
+    const entries = await readdir(dir)
+    return entries.length === 0
+  } catch {
+    return false
+  }
+}
+
 export async function isExistingVaultRoot(root: string): Promise<boolean> {
   if (!await isType(root, 'directory')) return false
   if (await isType(path.join(root, '.agentero', 'catalog.sqlite'), 'file')) return true
@@ -168,10 +177,12 @@ function conciseInitError(error: unknown): string {
 }
 
 export interface WorkspaceVaultResolverOptions {
-  /** Initializes a plain workspace directory via `agentero vault create <dir>`. */
-  initVault?: (realDir: string) => Promise<string>
+  /** Initializes a plain empty workspace directory via `agentero vault create <dir>`. */
+  initVault: (realDir: string) => Promise<string>
   /** Optional lookup of the most recently active DSH session's `cwd`. */
   getActiveSessionCwd?: () => Promise<string | undefined>
+  /** Optional fallback vault lookup (e.g. most recent CLI-readable vault) when workspace is not a vault. */
+  getFallbackVault?: () => Promise<string | undefined>
 }
 
 export interface WorkspaceVaultResolver {
@@ -210,14 +221,17 @@ export function createWorkspaceVaultResolver(options: WorkspaceVaultResolverOpti
       return { vaultRoot: existing, realCwd }
     }
 
-    const initialize = options.initVault
-    if (!initialize) return null
+    // Do not auto-initialize a non-empty non-vault workspace (such as a code repository).
+    if (!await isDirectoryEmpty(realCwd)) {
+      return null
+    }
+
     let pending = inFlight.get(key)
     if (pending === undefined) {
       pending = (async () => {
         const recheck = await findEnclosingVault(realCwd)
         if (recheck !== null) return recheck
-        const created = await initialize(realCwd)
+        const created = await options.initVault(realCwd)
         const target = created.trim() !== '' ? created.trim() : realCwd
         const validated = await validateVault(target)
         cachedByRealCwd.set(key, validated)
@@ -290,6 +304,19 @@ export function createWorkspaceVaultResolver(options: WorkspaceVaultResolverOpti
           path: settings.vault,
           source: 'configured',
           workspacePath: reqWs,
+        }
+      }
+
+      // 4. When workspace following is enabled and no workspace/configured vault is set,
+      //    fall back to the most recent CLI-readable vault (e.g. when the workspace is a code repo).
+      if (followWorkspace && options.getFallbackVault !== undefined) {
+        const discovered = (await options.getFallbackVault().catch(() => undefined))?.trim() ?? ''
+        if (discovered !== '' && await isExistingVaultRoot(discovered)) {
+          return {
+            path: discovered,
+            source: 'configured',
+            workspacePath: reqWs,
+          }
         }
       }
 
@@ -423,8 +450,34 @@ export interface DiscoverCliVaultsOptions {
   recentVaults?: readonly string[]
   cliVaults?: readonly { path: string, name?: string }[]
   envVault?: string
+  configTomlPath?: string
   usageDbPath?: string
   syncJsonPath?: string
+}
+
+async function readConfigTomlVaultPaths(configTomlPath: string): Promise<string[]> {
+  try {
+    const raw = await readFile(configTomlPath, 'utf8')
+    const out: string[] = []
+    const defaultMatch = /^\s*default_vault\s*=\s*(?:"([^"]*)"|'([^']*)')/m.exec(raw)
+    if (defaultMatch !== null) {
+      const val = (defaultMatch[1] ?? defaultMatch[2] ?? '').trim()
+      if (val !== '') out.push(val)
+    }
+    const listMatch = /^\s*known_vaults\s*=\s*\[([\s\S]*?)\]/m.exec(raw)
+    if (listMatch !== null) {
+      const body = listMatch[1] ?? ''
+      const itemRe = /"((?:\\.|[^"\\])*)"|'([^']*)'/g
+      let match: RegExpExecArray | null
+      while ((match = itemRe.exec(body)) !== null) {
+        const val = (match[1] !== undefined ? match[1].replace(/\\(["\\])/g, '$1') : (match[2] ?? '')).trim()
+        if (val !== '') out.push(val)
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
 }
 
 function readUsageVaultPaths(usageDbPath: string): string[] {
@@ -465,11 +518,13 @@ async function readSyncVaultPaths(syncJsonPath: string): Promise<string[]> {
  * `usage.sqlite` (`usage_vaults`), `sync.json`, and configured `recentVaults`.
  */
 export async function discoverCliVaults(options: DiscoverCliVaultsOptions = {}): Promise<VaultEntry[]> {
+  const configTomlPath = options.configTomlPath ?? path.join(agenteroConfigDir(), 'config.toml')
   const usageDbPath = options.usageDbPath ?? path.join(agenteroDataDir(), 'usage.sqlite')
   const syncJsonPath = options.syncJsonPath ?? path.join(agenteroConfigDir(), 'sync.json')
   const envVault = options.envVault ?? (process.env.AGENTERO_VAULT ?? '')
 
-  const [usagePaths, syncPaths] = await Promise.all([
+  const [configTomlPaths, usagePaths, syncPaths] = await Promise.all([
+    readConfigTomlVaultPaths(configTomlPath),
     Promise.resolve().then(() => readUsageVaultPaths(usageDbPath)),
     readSyncVaultPaths(syncJsonPath),
   ])
@@ -501,6 +556,7 @@ export async function discoverCliVaults(options: DiscoverCliVaultsOptions = {}):
     pushCandidate(item.path, 'cli', item.name)
   }
   pushCandidate(envVault, 'cli')
+  for (const p of configTomlPaths) pushCandidate(p, 'cli')
   for (const p of usagePaths) pushCandidate(p, 'usage')
   for (const p of syncPaths) pushCandidate(p, 'sync')
   for (const p of options.recentVaults ?? []) pushCandidate(p, 'recent')

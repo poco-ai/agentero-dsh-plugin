@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
-import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -449,33 +449,39 @@ test('client resolves active workspace without sidebarRight, subscribes to switc
   }
 })
 
-test('host scaffolds marker directories and retries vault create for non-empty session workspaces', async () => {
+test('host skips vault init and falls back to CLI-discovered vault for non-empty non-vault workspaces', async () => {
   if (process.platform === 'win32') return
   const { apply } = await loadHostModule()
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-nonempty-ws-test-')))
   const wsDir = path.join(root, 'existing-project')
+  const vaultA = path.join(root, 'vault-alpha')
+  const vaultB = path.join(root, 'vault-beta')
   const fakeBin = path.join(root, 'fake-agentero')
+  const prevXdgConfig = process.env.XDG_CONFIG_HOME
+  const prevXdgData = process.env.XDG_DATA_HOME
+  process.env.XDG_CONFIG_HOME = path.join(root, 'xdg-config')
+  process.env.XDG_DATA_HOME = path.join(root, 'xdg-data')
+
   await mkdir(wsDir, { recursive: true })
   await writeFile(path.join(wsDir, 'README.md'), '# Existing Project\n', 'utf8')
+  for (const dir of [vaultA, vaultB]) {
+    await mkdir(path.join(dir, '.agentero'), { recursive: true })
+    await writeFile(path.join(dir, '.agentero', 'catalog.sqlite'), '')
+  }
 
   const cliScript = `#!/usr/bin/env node
-const fs = require('node:fs');
-const path = require('node:path');
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
-  process.stdout.write('agentero 0.20.0\\n');
+  process.stdout.write('agentero 0.20.5\\n');
   process.exit(0);
 }
-const createIdx = args.indexOf('create');
-if (createIdx >= 0) {
-  const target = args[createIdx + 1];
-  const hasMarkers = ['.agentero', 'papers', 'notes'].every(d => fs.existsSync(path.join(target, d)));
-  if (!hasMarkers) {
-    process.stderr.write(JSON.stringify({ error: { code: 'already_exists', message: 'choose an empty directory or an existing vault' } }) + '\\n');
-    process.exit(1);
-  }
-  fs.writeFileSync(path.join(target, '.agentero', 'catalog.sqlite'), '');
-  process.stdout.write(JSON.stringify({ path: target }) + '\\n');
+if (args.includes('vault') && args.includes('list')) {
+  process.stdout.write(JSON.stringify({
+    items: [
+      { id: ${JSON.stringify(vaultA)}, path: ${JSON.stringify(vaultA)}, name: 'Vault Alpha', current: false },
+      { id: ${JSON.stringify(vaultB)}, path: ${JSON.stringify(vaultB)}, name: 'Vault Beta', current: false }
+    ]
+  }) + '\\n');
   process.exit(0);
 }
 process.exit(1);
@@ -514,11 +520,18 @@ process.exit(1);
       { host: `127.0.0.1:${port}` },
     )
     assert.equal(res.status, 200)
-    assert.equal(res.json?.path, wsDir)
-    assert.equal(res.json?.source, 'workspace')
+    assert.equal(res.json?.path, vaultA)
+    assert.equal(res.json?.source, 'configured')
     assert.equal('workspaceInitError' in (res.json ?? {}), false)
-    assert.equal(await readFile(path.join(wsDir, 'README.md'), 'utf8'), '# Existing Project\n')
+    assert.deepEqual(await readdir(wsDir), ['README.md'])
+    const available = res.json?.availableVaults ?? []
+    assert.ok(available.some(v => v.path === vaultA && v.name === 'Vault Alpha'))
+    assert.ok(available.some(v => v.path === vaultB && v.name === 'Vault Beta'))
   } finally {
+    if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = prevXdgConfig
+    if (prevXdgData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevXdgData
     cleanup?.()
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true })

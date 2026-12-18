@@ -79,7 +79,6 @@ export type SettingsLocaleKey =
   | 'pluginSummary'
   | 'nav' | 'vaultTitle' | 'vaultPlaceholder' | 'choose' | 'apply' | 'applying' | 'invalidVault'
   | 'followWorkspaceLabel' | 'followWorkspaceHint' | 'fallbackVaultLabel' | 'activeWorkspaceVault' | 'noActiveWorkspace' | 'workspaceInitFailed'
-  | 'knownVaultsLabel' | 'knownVaultsEmpty' | 'activeBadge'
   | 'createVault' | 'creating' | 'createFailed'
   | 'cliTitle' | 'cliPlaceholder' | 'save' | 'saving' | 'saved' | 'saveFailed' | 'reset'
   | 'cliChecking' | 'cliReady' | 'cliMissing' | 'cliOutdated' | 'cliOutdatedHint' | 'cliUpdate' | 'cliStatusFailed'
@@ -112,9 +111,6 @@ export const en: Record<SettingsLocaleKey, string> = {
   activeWorkspaceVault: 'Active workspace vault: {path}',
   noActiveWorkspace: 'No active session workspace detected yet. Open a session with a workspace folder and its Vault will load automatically.',
   workspaceInitFailed: 'Could not initialize workspace vault ({path}): {error}',
-  knownVaultsLabel: 'Detected CLI vaults ({count})',
-  knownVaultsEmpty: 'No readable local vaults detected yet.',
-  activeBadge: 'Active',
   vaultPlaceholder: '/path/to/vault',
   choose: 'Choose folder',
   apply: 'Apply',
@@ -211,9 +207,6 @@ export const zh: Record<SettingsLocaleKey, string> = {
   activeWorkspaceVault: '当前工作区知识库：{path}',
   noActiveWorkspace: '暂未检测到活动会话工作区。打开任意带有工作区目录的会话后，将自动加载其知识库。',
   workspaceInitFailed: '工作区知识库初始化失败（{path}）：{error}',
-  knownVaultsLabel: 'CLI 可读取的知识库（{count}）',
-  knownVaultsEmpty: '暂未检测到可读取的本地知识库。',
-  activeBadge: '当前',
   vaultPlaceholder: '/path/to/vault',
   choose: '选择目录',
   apply: '应用',
@@ -361,8 +354,6 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
   const [followWorkspace, setFollowWorkspace] = useState(true)
   const [togglingFollow, setTogglingFollow] = useState(false)
   const [activeWorkspaceVault, setActiveWorkspaceVault] = useState('')
-  const [effectiveVaultPath, setEffectiveVaultPath] = useState('')
-  const [availableVaults, setAvailableVaults] = useState<{ path: string, name: string }[]>([])
   const [workspacePath, setWorkspacePath] = useState('')
   const [workspaceInitError, setWorkspaceInitError] = useState('')
   const [canPick, setCanPick] = useState(false)
@@ -388,8 +379,6 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     setVaultDraft(configuredPath)
     setFollowWorkspace(info.followWorkspace !== false)
     setActiveWorkspaceVault(info.source === 'workspace' ? info.path : '')
-    setEffectiveVaultPath(info.path)
-    setAvailableVaults(info.availableVaults ?? [])
     setWorkspacePath(info.workspacePath ?? '')
     setWorkspaceInitError(info.workspaceInitError ?? '')
     setCanPick(info.canPick)
@@ -554,28 +543,6 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
     }
   }
 
-  const selectKnownVault = async (targetPath: string): Promise<void> => {
-    setApplying(true)
-    setVaultError('')
-    try {
-      if (props.selectVault) {
-        await props.selectVault({ path: targetPath, followWorkspace: false })
-      } else {
-        await props.saveVault(targetPath)
-        if (followWorkspace && props.setFollowWorkspace) {
-          await props.setFollowWorkspace(false)
-        }
-      }
-      const info = await props.loadVault()
-      syncVaultInfo(info)
-    } catch (error) {
-      const message = messageOf(error, t('saveFailed'))
-      setVaultError(message === 'invalid vault' ? t('invalidVault') : message)
-    } finally {
-      setApplying(false)
-    }
-  }
-
   const createVault = async (): Promise<void> => {
     setCreating(true)
     setVaultError('')
@@ -682,50 +649,6 @@ export function AgenteroSettings(props: AgenteroSettingsProps) {
             {applying ? t('applying') : t('apply')}
           </Button>
         </div>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs text-muted-foreground">
-          {t('knownVaultsLabel', { count: availableVaults.length })}
-        </span>
-        {availableVaults.length === 0 ? (
-          <p className="m-0 text-[11px] text-muted-foreground">{t('knownVaultsEmpty')}</p>
-        ) : (
-          <div className="flex max-h-48 flex-col divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/60 bg-background/50">
-            {availableVaults.map((item) => {
-              const isCurrent = item.path === effectiveVaultPath
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => { void selectKnownVault(item.path) }}
-                  className={cn(
-                    'flex w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-50',
-                    isCurrent && 'bg-primary/5',
-                  )}
-                >
-                  {isCurrent
-                    ? <Check className="size-3.5 shrink-0 text-primary" aria-hidden />
-                    : <span className="size-3.5 shrink-0" aria-hidden />}
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate font-medium text-foreground">{item.name}</span>
-                      {isCurrent ? (
-                        <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                          {t('activeBadge')}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="block truncate font-mono text-[11px] text-muted-foreground" title={item.path}>
-                      {item.path}
-                    </span>
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        )}
       </div>
       {vaultError !== '' ? <p role="status" className="text-xs text-destructive">{vaultError}</p> : null}
     </section>
