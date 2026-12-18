@@ -81,6 +81,7 @@ import {
   vaultScope,
   type WorkspaceVaultResolver,
 } from './vault.js'
+import { buildVaultGraphSnapshot } from './vault-graph.js'
 import { readCustomPropertiesSchema, writeCustomPropertiesSchema } from './venue-metrics.js'
 import { listWikiTargets, readNoteAsset, resolveWikiTarget, saveNoteAsset } from './wiki-notes.js'
 
@@ -194,6 +195,7 @@ const NOTES_FILE_PATH = '/agentero/api/notes/file'
 const NOTES_ASSET_PATH = '/agentero/api/notes/asset'
 const WIKI_TARGETS_PATH = '/agentero/api/wiki/targets'
 const WIKI_RESOLVE_PATH = '/agentero/api/wiki/resolve'
+const GRAPH_PATH = '/agentero/api/graph'
 const MERMAID_JS_PATH = '/agentero/api/mermaid.js'
 
 /** PDF bytes, variants, bookmarks, CJK font, sidecar translations, layout regions, and citations. */
@@ -1111,6 +1113,36 @@ async function handleWikiResolve(
     children,
   )
   sendJson(res, 200, resolved)
+}
+
+function parseOptionalIntParam(raw: string | null): number | undefined {
+  if (raw === null) return undefined
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) return undefined
+  const parsed = Number.parseInt(trimmed, 10)
+  return Number.isSafeInteger(parsed) ? parsed : undefined
+}
+
+async function handleVaultGraph(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (req.method !== 'GET') {
+    res.statusCode = 405
+    res.setHeader('allow', 'GET')
+    res.end()
+    return
+  }
+  if (!requireVault(settings, res)) return
+  const minGhostCoCitations = parseOptionalIntParam(queryParam(req, 'minGhostCoCitations'))
+  const maxGhostNodes = parseOptionalIntParam(queryParam(req, 'maxGhostNodes'))
+  const snapshot = await buildVaultGraphSnapshot(settings.vault, settings, children, {
+    ...(minGhostCoCitations !== undefined ? { minGhostCoCitations } : {}),
+    ...(maxGhostNodes !== undefined ? { maxGhostNodes } : {}),
+  })
+  sendJson(res, 200, snapshot)
 }
 
 function mermaidJsFile(): string {
@@ -2520,6 +2552,10 @@ async function handleApi(
   }
   if (pathname === WIKI_RESOLVE_PATH) {
     await handleWikiResolve(settings, req, res, children, info.scope, info.workspacePath)
+    return
+  }
+  if (pathname === GRAPH_PATH) {
+    await handleVaultGraph(settings, req, res, children)
     return
   }
 
