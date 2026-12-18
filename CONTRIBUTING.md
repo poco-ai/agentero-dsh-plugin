@@ -35,7 +35,7 @@ motif/
 - Git 2.26 或更新。
 - 调用模型时再准备 DeepSeek API key。只验证插件是否加载时不需要。
 
-当前宿主源码版本见 `deepseek-harness/package.json`（检出时为 `0.2.2-alpha.3`）。本包用 `engines.dsh` 声明 `>=0.2.1-rc.5 <0.3.0`。DSH 仍在开发者预览，升级宿主后如果安装被拒绝，先收紧这个范围再重试。
+当前宿主源码版本见 `deepseek-harness/package.json`（检出时为 `0.2.2-alpha.3`）。本包用 `engines.dsh` 声明 `>=0.2.1-rc.5 <1.0.0-0`。DSH 仍在开发者预览，升级宿主后如果安装被拒绝，先收紧这个范围再重试。
 
 ## 体验
 

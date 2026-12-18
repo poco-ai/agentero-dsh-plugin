@@ -8,7 +8,12 @@ import * as path from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { isAllowedApiHost } from './api-host.js'
+import {
+  apiRejectionMessage,
+  apiRequestRejection,
+  isSameOriginAsHost,
+  type DshConnectionLike,
+} from './api-host.js'
 import { bookmarkNodesFrom, writePdfBookmarks } from './bookmarks-write.js'
 import {
   analyzePaperAssets,
@@ -1966,8 +1971,7 @@ function requirePost(req: IncomingMessage, res: ServerResponse): boolean {
 }
 
 function trustedJsonRequest(req: IncomingMessage, res: ServerResponse): boolean {
-  const origin = req.headers.origin
-  if ((origin !== undefined && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`)
+  if (!isSameOriginAsHost(req.headers.origin, req.headers.host)
     || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
     sendJson(res, 403, { error: 'invalid origin' })
     return false
@@ -2307,6 +2311,15 @@ const SETTINGS_ADMIN_PATHS = new Set([
   TRANSLATE_CONFIG_PATH,
 ])
 
+function readConnectionService(ctx: SessionServiceLookupLike | undefined): DshConnectionLike | undefined {
+  try {
+    const service = ctx?.get?.('connection')
+    return service !== null && typeof service === 'object' ? service as DshConnectionLike : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function handleApi(
   baseSettings: HostSettings,
   workspaceResolver: WorkspaceVaultResolver,
@@ -2322,9 +2335,15 @@ async function handleApi(
   persistBin: (bin: string) => Promise<void>,
   cliState: CliInstallState,
   bindHost: string | undefined,
+  peer?: unknown,
 ): Promise<void> {
-  if (!isAllowedApiHost(req.headers.host, bindHost)) {
-    sendJson(res, 403, { error: 'Agentero API is not available for this host. Open dsh on loopback or on the address it is bound to.' })
+  const rejection = apiRequestRejection(req, {
+    peer,
+    connection: readConnectionService(sessionLookupCtx),
+    bindHost,
+  })
+  if (rejection !== undefined) {
+    sendJson(res, rejection, { error: apiRejectionMessage(rejection) })
     return
   }
   const pathname = pathnameOf(req)
@@ -2764,7 +2783,7 @@ export function apply(ctx: Context, config?: Config): void {
     const route: WebRoute = {
       kind: 'prefix',
       path: API_PREFIX,
-      handler: (req, res) => handleApi(
+      handler: (req, res, peer?: unknown) => handleApi(
         settings,
         workspaceResolver,
         ctx as unknown as SessionServiceLookupLike,
@@ -2779,6 +2798,7 @@ export function apply(ctx: Context, config?: Config): void {
         persistBin,
         cliState,
         ctx.webServer.host,
+        peer,
       ).catch((error: unknown) => {
         if (res.headersSent) return
         const message = error instanceof Error ? error.message : String(error)

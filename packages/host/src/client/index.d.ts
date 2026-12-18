@@ -21,6 +21,8 @@ export interface AgenteroClient {
     getVaultForSession?(sessionId?: string): Promise<VaultInfo>;
     request(url: string, init?: RequestInit): Promise<Response>;
     requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>;
+    registerThumbnail(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void;
+    thumbnail(bytes: ArrayBuffer): Promise<Blob | undefined>;
     /**
      * Replace the opener for one kind.
      * @param kind - Document kind.

@@ -26,7 +26,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.5 <4.1.0 || 4.0.6-alpha.2"
+    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0-0 || 4.0.6-alpha.2"
   },
   "devDependencies": {
     "@platejs/basic-nodes": "53.0.0",

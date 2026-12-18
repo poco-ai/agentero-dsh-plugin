@@ -29,7 +29,7 @@
 
 ## 安装
 
-需要 dsh 0.2.x、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
+需要 dsh 0.2.1-rc.5+（兼容 0.2.x 与 0.3.x）、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
 
 插件已发布到 npm，直接安装：
 
@@ -58,6 +58,8 @@ agentero --help
 ```
 
 配置会直接保存到当前 dsh profile，不需要手动编辑 `cordis.patch.yml`。设置页选择的知识库目录会立即生效；CLI 路径留空则使用 PATH 里的 `agentero`。
+
+若通过反向代理或自定义域名访问 `dsh web`，请在 dsh 的 `client-connection` 配置中将外部域名加入 `trustedHosts`（例如 `trustedHosts: ['dsh.example.com']`），插件会自动复用 dsh 的来源校验与浏览器认证。
 
 ## 数据
 
