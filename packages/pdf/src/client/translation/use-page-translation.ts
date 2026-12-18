@@ -110,7 +110,8 @@ async function extractPage(
   if (!semantic) for (const p of source.paragraphs) p.fixedBox = true
   const formulas = await formulaImages(engine, document, source, signal)
   signal.throwIfAborted()
-  return { source, layouts: [], formulas, translations: new Map(), failed: new Set(), error: '', done: false }
+  // A page yielding 0 translatable paragraphs settles immediately instead of lingering in pending state.
+  return { source, layouts: [], formulas, translations: new Map(), failed: new Set(), error: '', done: source.paragraphs.length === 0 }
 }
 
 export interface PageTranslationOptions {
@@ -212,18 +213,16 @@ export function usePageTranslation(options: PageTranslationOptions): Translation
         if (pageIndex === undefined) break
         let state = run.pages.get(pageIndex)
         if (state === undefined) {
-          state = await extractPage(engine, document, pageIndex, run, signal)
-          if (state === undefined) {
-            run.pages.set(pageIndex, emptyPage(pageIndex))
-            run.publish()
-            continue
-          }
+          state = await extractPage(engine, document, pageIndex, run, signal) ?? emptyPage(pageIndex)
           run.pages.set(pageIndex, state)
           run.publish()
+          if (state.done) continue
         }
         const page = state
         const pending = page.source.paragraphs.filter(p => !page.translations.has(p.id) && !page.failed.has(p.id))
-        await runPool(pending, PARAGRAPH_CONCURRENCY, signal, paragraph => translateOne(pageIndex, paragraph))
+        if (pending.length > 0) {
+          await runPool(pending, PARAGRAPH_CONCURRENCY, signal, paragraph => translateOne(pageIndex, paragraph))
+        }
         const finished = run.pages.get(pageIndex)!
         run.pages.set(pageIndex, { ...finished, done: true, error: finished.failed.size === 0 ? '' : finished.error })
         run.publish()
@@ -296,6 +295,7 @@ export async function ensureAllPagesTranslated(
     for (let pageIndex = 0; pageIndex < total; pageIndex += 1) {
       signal.throwIfAborted()
       let state = run.pages.get(pageIndex)
+      const wasCounted = state?.done === true && state.failed.size === 0
       if (state === undefined) {
         state = await extractPage(engine, doc, pageIndex, run, signal) ?? emptyPage(pageIndex)
         run.pages.set(pageIndex, state)
@@ -320,7 +320,6 @@ export async function ensureAllPagesTranslated(
         })
       }
       const finished = run.pages.get(pageIndex)!
-      const wasCounted = state.done && state.failed.size === 0
       run.pages.set(pageIndex, { ...finished, done: true, error: finished.failed.size === 0 ? '' : finished.error })
       run.publish()
       if (!wasCounted) {

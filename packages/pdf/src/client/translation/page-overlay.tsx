@@ -3,6 +3,7 @@ import { fontFamilyFor, fontStyleFor, fontWeightFor } from './fonts'
 import {
   buildParagraphPairingModel,
   hitTestSourceSentence,
+  hitTestTranslatedSentence,
   mapPairedSentenceIndexes,
   type ParagraphPairingModel,
   type SentenceHoverBus,
@@ -82,15 +83,7 @@ export const PageTranslationOverlay = memo(function PageTranslationOverlay({
       if (Number.isInteger(parsed) && parsed >= 0) hitSentenceIdx = parsed
     }
     if (hitSentenceIdx === undefined) {
-      for (const span of model.translatedSentences) {
-        for (const box of span.boxes) {
-          if (ptX >= box.x - 3 && ptX <= box.x + box.w + 3 && ptY >= box.y - 3 && ptY <= box.y + box.h + 3) {
-            hitSentenceIdx = span.index
-            break
-          }
-        }
-        if (hitSentenceIdx !== undefined) break
-      }
+      hitSentenceIdx = hitTestTranslatedSentence(model, ptX, ptY)
     }
     if (hitSentenceIdx === undefined) {
       hoverBus.setHover(null)

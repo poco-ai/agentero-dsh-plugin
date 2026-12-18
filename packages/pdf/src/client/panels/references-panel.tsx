@@ -4,25 +4,108 @@ import {
   ArrowUpRight,
   BookCheck,
   BookMarked,
+  Check,
   CheckCircle2,
   CircleSlash,
+  Copy,
   Import,
   Loader2,
   MapPin,
   ShieldCheck,
 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../button'
-import type {
-  CitationVerdictStatus,
-  PdfCitationCheckResult,
-  PdfReferenceItem,
+import {
+  hasMatchedCitationMetadata,
+  matchedRecordBibtex,
+  type CitationVerdictStatus,
+  type PdfCitationCheckResult,
+  type PdfReferenceItem,
 } from '../citations'
 import { cn } from '../cn'
 
 type PdfT = PropsLocale<'agentero.pdf'>['t']
 
 type StatusFilter = 'all' | CitationVerdictStatus
+
+/** Keyboard focus ring for bare controls: filter pills, inline links, copy/expand actions. */
+const FOCUS_RING = 'rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring'
+
+const LONG_MESSAGE_CHARS = 160
+
+/**
+ * Settled citation check verdicts always render static, color-coded icons and
+ * readable labels (never a progress spinner).
+ */
+const VERDICT_LOOK: Record<CitationVerdictStatus, {
+  icon: typeof CheckCircle2
+  badgeClass: string
+  cardEdgeClass: string
+  labelKey: 'referencesFilterVerified' | 'referencesFilterSuspect' | 'referencesFilterNotFound'
+}> = {
+  verified: {
+    icon: CheckCircle2,
+    badgeClass: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+    cardEdgeClass: 'border-l-2 border-l-emerald-500/60',
+    labelKey: 'referencesFilterVerified',
+  },
+  suspect: {
+    icon: AlertTriangle,
+    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+    cardEdgeClass: 'border-l-2 border-l-amber-500',
+    labelKey: 'referencesFilterSuspect',
+  },
+  not_found: {
+    icon: CircleSlash,
+    badgeClass: 'bg-destructive/10 text-destructive',
+    cardEdgeClass: 'border-l-2 border-l-destructive',
+    labelKey: 'referencesFilterNotFound',
+  },
+}
+
+async function copyText(
+  text: string,
+  onCopyText?: (value: string) => Promise<void> | void,
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      if (onCopyText) {
+        await onCopyText(text)
+        return
+      }
+      throw new Error('Clipboard write failed')
+    }
+  }
+  if (onCopyText) {
+    await onCopyText(text)
+    return
+  }
+  throw new Error('Clipboard unavailable')
+}
+
+function formatVerdictDetails(
+  verdict: PdfCitationCheckResult,
+  ref: PdfReferenceItem,
+): string {
+  const lines: string[] = []
+  const title = verdict.matchedTitle ?? ref.title ?? ref.raw
+  if (title) lines.push(title)
+  if (verdict.issues && verdict.issues.length > 0) {
+    for (const issue of verdict.issues) {
+      lines.push(issue.field ? `[${issue.field}] ${issue.message}` : issue.message)
+    }
+  } else if (verdict.message) {
+    lines.push(verdict.message)
+  }
+  const doi = verdict.doi ?? ref.doi
+  const arxivId = verdict.arxivId ?? ref.arxivId
+  const link = verdict.url ?? (doi ? `https://doi.org/${doi}` : arxivId ? `https://arxiv.org/abs/${arxivId}` : ref.url)
+  if (link) lines.push(link)
+  return lines.join('\n')
+}
 
 export function ReferencesPanel({
   references,
@@ -34,6 +117,7 @@ export function ReferencesPanel({
   onImportReference,
   onOpenPaper,
   onJumpToReference,
+  onCopyText,
   t,
 }: {
   references: readonly PdfReferenceItem[]
@@ -41,18 +125,27 @@ export function ReferencesPanel({
   verdicts: ReadonlyMap<string, PdfCitationCheckResult>
   checking: boolean
   checkError: string
-  onRunCheck: (online: boolean) => void
+  onRunCheck: () => void
   onImportReference: (item: PdfReferenceItem) => Promise<void>
   onOpenPaper: (paperPath: string) => void
   onJumpToReference: (item: PdfReferenceItem) => void
+  onCopyText?: (text: string) => Promise<void> | void
   t: PdfT
 }): ReactNode {
-  const [online, setOnline] = useState(false)
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [importingIds, setImportingIds] = useState<Set<string>>(() => new Set())
   const [importedIds, setImportedIds] = useState<Set<string>>(() => new Set())
   const [importError, setImportError] = useState('')
+  const [copyError, setCopyError] = useState('')
+  const [copiedBibtexId, setCopiedBibtexId] = useState<string | null>(null)
+  const [copiedDetailsId, setCopiedDetailsId] = useState<string | null>(null)
+  const [expandedIssueIds, setExpandedIssueIds] = useState<Set<string>>(() => new Set())
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current)
+  }, [])
 
   const counts = useMemo(() => {
     let verified = 0
@@ -63,7 +156,7 @@ export function ReferencesPanel({
       if (!v) continue
       if (v.status === 'verified') verified += 1
       else if (v.status === 'suspect') suspect += 1
-      else if (v.status === 'not_found') notFound += 1
+      else notFound += 1
     }
     return { total: references.length, verified, suspect, notFound, checked: verdicts.size > 0 }
   }, [references, verdicts])
@@ -87,6 +180,8 @@ export function ReferencesPanel({
         ...ref.authors,
         verdict?.matchedTitle,
         verdict?.venue,
+        verdict?.message,
+        ...(verdict?.issues?.map(i => i.message) ?? []),
       ]
         .filter(Boolean)
         .join(' ')
@@ -110,6 +205,36 @@ export function ReferencesPanel({
         return next
       })
     }
+  }
+
+  const handleCopy = async (kind: 'bibtex' | 'details', refId: string, text: string): Promise<void> => {
+    setCopyError('')
+    try {
+      await copyText(text, onCopyText)
+      if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current)
+      if (kind === 'bibtex') {
+        setCopiedBibtexId(refId)
+        setCopiedDetailsId(null)
+      } else {
+        setCopiedDetailsId(refId)
+        setCopiedBibtexId(null)
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedBibtexId(cur => (cur === refId ? null : cur))
+        setCopiedDetailsId(cur => (cur === refId ? null : cur))
+      }, 1500)
+    } catch {
+      setCopyError(t('referencesCopyFailed'))
+    }
+  }
+
+  const toggleIssuesExpanded = (refId: string): void => {
+    setExpandedIssueIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(refId)) next.delete(refId)
+      else next.add(refId)
+      return next
+    })
   }
 
   if (loading) {
@@ -140,10 +265,6 @@ export function ReferencesPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1.5 border-b border-border/70 p-2">
-        <label className="flex items-center gap-1 text-xs">
-          <input type="checkbox" checked={online} onChange={event => setOnline(event.target.checked)} />
-          {t('referencesOnline')}
-        </label>
         <div className="flex items-center gap-1.5">
           <input
             type="search"
@@ -158,8 +279,8 @@ export function ReferencesPanel({
             variant="secondary"
             data-check-citations-btn
             disabled={checking}
-            onClick={() => onRunCheck(online)}
-            className="shrink-0 gap-1"
+            onClick={onRunCheck}
+            className="shrink-0 gap-1 focus-visible:ring-1 focus-visible:ring-ring"
           >
             {checking ? (
               <Loader2 className="size-3 animate-spin" aria-hidden />
@@ -180,6 +301,7 @@ export function ReferencesPanel({
               disabled={pill.id !== 'all' && !counts.checked}
               onClick={() => setStatusFilter(pill.id)}
               className={cn(
+                FOCUS_RING,
                 'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 transition-colors disabled:opacity-45',
                 statusFilter === pill.id
                   ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
@@ -190,6 +312,18 @@ export function ReferencesPanel({
               <span className="tabular-nums opacity-75">{pill.count}</span>
             </button>
           ))}
+          {statusFilter !== 'all' ? (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className={cn(
+                FOCUS_RING,
+                'rounded-full px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('referencesShowAll')}
+            </button>
+          ) : null}
         </div>
 
         {checkError !== '' ? (
@@ -198,12 +332,17 @@ export function ReferencesPanel({
         {importError !== '' ? (
           <p className="m-0 text-[11px] text-destructive">{importError}</p>
         ) : null}
+        {copyError !== '' ? (
+          <p className="m-0 text-[11px] text-destructive">{copyError}</p>
+        ) : null}
       </div>
 
       <div className="agentero-scroll min-h-0 flex-1 overflow-y-auto p-2">
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
           {filtered.map((ref) => {
             const verdict = verdicts.get(ref.id)
+            const verdictLook = verdict ? VERDICT_LOOK[verdict.status] : undefined
+            const VerdictIcon = verdictLook?.icon
             const inVault = ref.inVault || Boolean(verdict?.inVault) || importedIds.has(ref.id)
             const vaultPath = ref.vaultPath ?? verdict?.vaultPath
             const venue = verdict?.venue ?? ref.venue
@@ -212,12 +351,20 @@ export function ReferencesPanel({
             const title = ref.title ?? verdict?.matchedTitle ?? ref.raw
             const authors = ref.authors.length > 0 ? ref.authors : (verdict?.authors ?? [])
             const authorSummary = authors.length > 2 ? `${authors[0]} et al.` : authors.join(', ')
-            const externalUrl = (verdict?.doi ?? ref.doi)
-              ? `https://doi.org/${verdict?.doi ?? ref.doi}`
-              : (verdict?.arxivId ?? ref.arxivId)
-                ? `https://arxiv.org/abs/${verdict?.arxivId ?? ref.arxivId}`
-                : ref.url
+            const matchedUrl = verdict?.url
+              ?? ((verdict?.doi ?? ref.doi)
+                ? `https://doi.org/${verdict?.doi ?? ref.doi}`
+                : (verdict?.arxivId ?? ref.arxivId)
+                  ? `https://arxiv.org/abs/${verdict?.arxivId ?? ref.arxivId}`
+                  : ref.url)
             const isImporting = importingIds.has(ref.id)
+            const issues = verdict?.issues ?? []
+            const issuesExpanded = expandedIssueIds.has(ref.id)
+            const visibleIssues = issuesExpanded ? issues : issues.slice(0, 2)
+            const hasDetails = issues.length > 0 || Boolean(verdict?.message)
+            const hasMatchedBibtex = hasMatchedCitationMetadata(verdict)
+            const bibtexCopied = copiedBibtexId === ref.id
+            const detailsCopied = copiedDetailsId === ref.id
 
             return (
               <li
@@ -225,8 +372,7 @@ export function ReferencesPanel({
                 data-reference-card={ref.id}
                 className={cn(
                   'flex flex-col gap-1 rounded-md border border-border/75 bg-background p-2 text-xs transition-colors hover:bg-muted/20',
-                  verdict?.status === 'suspect' && 'border-l-2 border-l-amber-500',
-                  verdict?.status === 'not_found' && 'border-l-2 border-l-destructive',
+                  verdictLook?.cardEdgeClass,
                 )}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -234,22 +380,16 @@ export function ReferencesPanel({
                     <span className="shrink-0 font-semibold tabular-nums text-muted-foreground">
                       {ref.display}
                     </span>
-                    {verdict?.status === 'verified' ? (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/10 px-1.5 py-px text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
-                        <CheckCircle2 className="size-2.5" aria-hidden />
-                        {t('referencesFilterVerified')}
-                      </span>
-                    ) : verdict?.status === 'suspect' ? (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-400">
-                        <AlertTriangle className="size-2.5" aria-hidden />
-                        {t('referencesFilterSuspect')}
-                      </span>
-                    ) : verdict?.status === 'offline' || verdict?.status === 'unavailable' ? (
-                      <span>{t(verdict.status === 'offline' ? 'referencesOffline' : 'referencesUnavailable')}</span>
-                    ) : verdict?.status === 'not_found' ? (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-destructive/10 px-1.5 py-px text-[10px] font-medium text-destructive">
-                        <CircleSlash className="size-2.5" aria-hidden />
-                        {t('referencesFilterNotFound')}
+                    {verdict && verdictLook && VerdictIcon ? (
+                      <span
+                        data-verdict-badge={verdict.status}
+                        className={cn(
+                          'inline-flex items-center gap-0.5 rounded px-1.5 py-px text-[10px] font-medium',
+                          verdictLook.badgeClass,
+                        )}
+                      >
+                        <VerdictIcon className="size-2.5 shrink-0" aria-hidden />
+                        {t(verdictLook.labelKey)}
                       </span>
                     ) : null}
                     {venue ? (
@@ -272,6 +412,7 @@ export function ReferencesPanel({
                         variant="ghost"
                         aria-label={t('referencesJumpToEntry')}
                         title={t('referencesJumpToEntry')}
+                        className="focus-visible:ring-1 focus-visible:ring-ring"
                         onClick={() => onJumpToReference(ref)}
                       >
                         <MapPin className="size-3" aria-hidden />
@@ -282,7 +423,10 @@ export function ReferencesPanel({
                         type="button"
                         disabled={!vaultPath}
                         onClick={() => { if (vaultPath) onOpenPaper(vaultPath) }}
-                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 hover:bg-emerald-500/10 disabled:pointer-events-none dark:text-emerald-400"
+                        className={cn(
+                          FOCUS_RING,
+                          'inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 hover:bg-emerald-500/10 disabled:pointer-events-none dark:text-emerald-400',
+                        )}
                       >
                         <BookCheck className="size-3" aria-hidden />
                         <span>{t('referencesInVault')}</span>
@@ -295,7 +439,7 @@ export function ReferencesPanel({
                         data-import-reference={ref.id}
                         disabled={isImporting}
                         onClick={() => { void handleImport(ref) }}
-                        className="h-5 gap-0.5 px-1.5 text-[11px]"
+                        className="h-5 gap-0.5 px-1.5 text-[11px] focus-visible:ring-1 focus-visible:ring-ring"
                       >
                         {isImporting ? (
                           <Loader2 className="size-3 animate-spin" aria-hidden />
@@ -305,14 +449,15 @@ export function ReferencesPanel({
                         <span>{isImporting ? t('referencesImporting') : t('referencesImport')}</span>
                       </Button>
                     )}
-                    {externalUrl ? (
+                    {matchedUrl ? (
                       <Button
                         type="button"
                         size="icon-xs"
                         variant="ghost"
                         aria-label={t('referencesOpenExternal')}
                         title={t('referencesOpenExternal')}
-                        onClick={() => window.open(externalUrl, '_blank', 'noopener,noreferrer')}
+                        className="focus-visible:ring-1 focus-visible:ring-ring"
+                        onClick={() => window.open(matchedUrl, '_blank', 'noopener,noreferrer')}
                       >
                         <ArrowUpRight className="size-3" aria-hidden />
                       </Button>
@@ -328,10 +473,129 @@ export function ReferencesPanel({
                     {[authorSummary, year].filter(Boolean).join(' · ')}
                   </p>
                 ) : null}
-                {verdict?.message ? (
-                  <p className="m-0 text-[11px] text-amber-600 dark:text-amber-400">
-                    {verdict.message}
-                  </p>
+
+                {issues.length > 0 ? (
+                  <ul className="m-0 list-none space-y-0.5 p-0">
+                    {visibleIssues.map((issue, idx) => (
+                      <li
+                        key={`${issue.field ?? 'issue'}-${idx}`}
+                        className={cn(
+                          'text-[11px] leading-4',
+                          issuesExpanded ? 'whitespace-pre-wrap' : 'line-clamp-2',
+                          verdict?.status === 'not_found'
+                            ? 'text-destructive/90'
+                            : 'text-amber-600 dark:text-amber-400',
+                        )}
+                      >
+                        {issue.message}
+                      </li>
+                    ))}
+                    {issues.length > 2 ? (
+                      <li>
+                        <button
+                          type="button"
+                          data-toggle-issues={ref.id}
+                          aria-expanded={issuesExpanded}
+                          aria-label={issuesExpanded ? t('referencesCollapseIssues') : t('referencesShowAllIssues')}
+                          onClick={() => toggleIssuesExpanded(ref.id)}
+                          className={cn(
+                            FOCUS_RING,
+                            'text-[11px] leading-4 text-muted-foreground hover:text-foreground hover:underline',
+                          )}
+                        >
+                          {issuesExpanded ? t('referencesCollapseIssues') : `+${issues.length - 2}`}
+                        </button>
+                      </li>
+                    ) : null}
+                  </ul>
+                ) : verdict?.message ? (
+                  <div className="flex flex-col items-start gap-0.5">
+                    <p
+                      className={cn(
+                        'm-0 text-[11px] leading-4',
+                        issuesExpanded ? 'whitespace-pre-wrap' : 'line-clamp-2',
+                        verdict.status === 'not_found'
+                          ? 'text-destructive/90'
+                          : 'text-amber-600 dark:text-amber-400',
+                      )}
+                    >
+                      {verdict.message}
+                    </p>
+                    {verdict.message.length > LONG_MESSAGE_CHARS ? (
+                      <button
+                        type="button"
+                        data-toggle-issues={ref.id}
+                        aria-expanded={issuesExpanded}
+                        onClick={() => toggleIssuesExpanded(ref.id)}
+                        className={cn(
+                          FOCUS_RING,
+                          'text-[11px] leading-4 text-muted-foreground hover:text-foreground hover:underline',
+                        )}
+                      >
+                        {issuesExpanded ? t('referencesCollapseIssues') : t('referencesShowAllIssues')}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {(hasMatchedBibtex || hasDetails) && verdict ? (
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-4">
+                    {verdict.matchedTitle && (verdict.status !== 'verified' || verdict.matchedTitle !== ref.title) ? (
+                      matchedUrl ? (
+                        <button
+                          type="button"
+                          title={verdict.matchedTitle}
+                          onClick={() => window.open(matchedUrl, '_blank', 'noopener,noreferrer')}
+                          className={cn(
+                            FOCUS_RING,
+                            'min-w-0 flex-1 truncate text-left text-primary hover:underline',
+                          )}
+                        >
+                          {t('referencesMatchedRecord')} · {verdict.matchedTitle}
+                        </button>
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground" title={verdict.matchedTitle}>
+                          {t('referencesMatchedRecord')} · {verdict.matchedTitle}
+                        </span>
+                      )
+                    ) : null}
+                    {hasMatchedBibtex ? (
+                      <button
+                        type="button"
+                        data-copy-bibtex={ref.id}
+                        onClick={() => { void handleCopy('bibtex', ref.id, matchedRecordBibtex(verdict, ref)) }}
+                        className={cn(
+                          FOCUS_RING,
+                          'inline-flex shrink-0 items-center gap-1 text-primary hover:underline',
+                        )}
+                      >
+                        {bibtexCopied ? (
+                          <Check className="size-3 shrink-0" aria-hidden />
+                        ) : (
+                          <Copy className="size-3 shrink-0" aria-hidden />
+                        )}
+                        <span>{bibtexCopied ? t('copied') : t('referencesCopyBibtex')}</span>
+                      </button>
+                    ) : null}
+                    {hasDetails ? (
+                      <button
+                        type="button"
+                        data-copy-details={ref.id}
+                        onClick={() => { void handleCopy('details', ref.id, formatVerdictDetails(verdict, ref)) }}
+                        className={cn(
+                          FOCUS_RING,
+                          'inline-flex shrink-0 items-center gap-1 text-muted-foreground hover:text-foreground hover:underline',
+                        )}
+                      >
+                        {detailsCopied ? (
+                          <Check className="size-3 shrink-0" aria-hidden />
+                        ) : (
+                          <Copy className="size-3 shrink-0" aria-hidden />
+                        )}
+                        <span>{detailsCopied ? t('copied') : t('referencesCopyDetails')}</span>
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
               </li>
             )

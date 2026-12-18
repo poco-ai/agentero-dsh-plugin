@@ -1,4 +1,4 @@
-export type CitationVerdictStatus = 'offline' | 'unavailable' | 'verified' | 'suspect' | 'not_found'
+export type CitationVerdictStatus = 'verified' | 'suspect' | 'not_found'
 
 export interface PdfReferenceItem {
   id: string
@@ -32,6 +32,11 @@ export interface PdfCitationCheckRequestItem {
   year?: string
 }
 
+export interface PdfCitationCheckIssue {
+  field?: string
+  message: string
+}
+
 export interface PdfCitationCheckResult {
   id: string
   status: CitationVerdictStatus
@@ -41,10 +46,12 @@ export interface PdfCitationCheckResult {
   venue?: string
   doi?: string
   arxivId?: string
+  url?: string
   citationCount?: number
   inVault?: boolean
   vaultPath?: string
   message?: string
+  issues?: PdfCitationCheckIssue[]
 }
 
 const DASH = '[-‐‑‒–—−]'
@@ -175,7 +182,6 @@ function normalizeVerdictStatus(raw: unknown): CitationVerdictStatus {
   const text = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
   if (text === 'verified' || text === 'ok' || text === 'valid' || text === 'matched') return 'verified'
   if (text === 'suspect' || text === 'minor' || text === 'mismatch' || text === 'warning') return 'suspect'
-  if (text === 'offline' || text === 'unavailable') return text
   return 'not_found'
 }
 
@@ -199,8 +205,21 @@ export function parseCitationCheckResults(body: unknown): PdfCitationCheckResult
     const id = stringOf(rec.id ?? rec.citationId)
     if (id === undefined) continue
     const matched = recordOf(rec.matched)
-    const issues = Array.isArray(rec.issues) ? rec.issues : []
-    const firstIssue = issues.map(issue => stringOf(recordOf(issue)?.message)).find(Boolean)
+    const rawIssues = Array.isArray(rec.issues) ? rec.issues : []
+    const parsedIssues: PdfCitationCheckIssue[] = []
+    for (const rawIssue of rawIssues) {
+      if (typeof rawIssue === 'string' && rawIssue.trim() !== '') {
+        parsedIssues.push({ message: rawIssue.trim() })
+        continue
+      }
+      const issueRec = recordOf(rawIssue)
+      const msg = stringOf(issueRec?.message)
+      if (msg === undefined) continue
+      const field = stringOf(issueRec?.field)
+      parsedIssues.push(field === undefined ? { message: msg } : { field, message: msg })
+    }
+    const url = stringOf(rec.url ?? matched?.url)
+    const message = stringOf(rec.message) ?? parsedIssues[0]?.message
     results.push({
       id,
       status: normalizeVerdictStatus(rec.status),
@@ -210,10 +229,12 @@ export function parseCitationCheckResults(body: unknown): PdfCitationCheckResult
       ...(stringOf(rec.venue ?? matched?.venue) === undefined ? {} : { venue: stringOf(rec.venue ?? matched?.venue) }),
       ...(stringOf(rec.doi ?? matched?.doi) === undefined ? {} : { doi: stringOf(rec.doi ?? matched?.doi) }),
       ...(stringOf(rec.arxivId ?? matched?.arxivId) === undefined ? {} : { arxivId: stringOf(rec.arxivId ?? matched?.arxivId) }),
+      ...(url === undefined ? {} : { url }),
       ...(numberOf(rec.citationCount ?? matched?.citationCount) === undefined ? {} : { citationCount: numberOf(rec.citationCount ?? matched?.citationCount) }),
       ...(typeof rec.inVault === 'boolean' ? { inVault: rec.inVault } : {}),
       ...(stringOf(rec.vaultPath) === undefined ? {} : { vaultPath: stringOf(rec.vaultPath) }),
-      ...(stringOf(rec.message) ?? firstIssue ? { message: stringOf(rec.message) ?? firstIssue } : {}),
+      ...(message === undefined ? {} : { message }),
+      ...(parsedIssues.length === 0 ? {} : { issues: parsedIssues }),
     })
   }
   return results
@@ -545,25 +566,67 @@ export function referenceFallbackBibtex(ref: PdfReferenceItem): string {
   return lines.join('\n')
 }
 
-/** Extract the imported paper's vault path from `/agentero/api/import` or `/agentero/api/import/bib`. */
-export function parseImportedVaultPath(body: unknown): string | undefined {
-  const root = recordOf(body)
-  const data = recordOf(root?.data) ?? root
-  if (data === undefined || data.outcome === 'failed') return undefined
-  const direct = stringOf(data.vaultPath ?? data.paperPath ?? data.path)
-  if (direct !== undefined) return direct
-  const paper = recordOf(data.paper)
-  if (paper !== undefined && paper.outcome !== 'failed') {
-    const fromPaper = stringOf(paper.vaultPath ?? paper.paperPath ?? paper.path)
-    if (fromPaper !== undefined) return fromPaper
-  }
-  if (Array.isArray(data.items)) {
-    for (const entry of data.items) {
-      const rec = recordOf(entry)
-      if (rec?.outcome === 'failed') continue
-      const itemPath = stringOf(rec?.vaultPath ?? rec?.paperPath ?? rec?.path)
-      if (itemPath !== undefined) return itemPath
-    }
-  }
-  return undefined
+function sanitizeBibtexSurname(rawAuthor: string | undefined): string {
+  if (!rawAuthor) return ''
+  const trimmed = rawAuthor.trim()
+  if (trimmed === '') return ''
+  const candidate = trimmed.includes(',')
+    ? (trimmed.split(',')[0] ?? '')
+    : (trimmed.split(/\s+/).pop() ?? '')
+  return candidate
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+}
+
+function matchedBibtexKey(authors: readonly string[], year: string | undefined): string {
+  const surname = sanitizeBibtexSurname(authors[0]) || 'reference'
+  const cleanYear = (year ?? '').replace(/[^0-9a-z]/gi, '').toLowerCase()
+  return `${surname}${cleanYear}` || 'reference'
+}
+
+export function hasMatchedCitationMetadata(verdict: PdfCitationCheckResult | undefined): boolean {
+  if (verdict === undefined || verdict.status === 'not_found') return false
+  return Boolean(
+    verdict.matchedTitle?.trim()
+    || (verdict.authors && verdict.authors.some(a => a.trim() !== ''))
+    || verdict.venue?.trim()
+    || verdict.doi?.trim()
+    || verdict.arxivId?.trim()
+    || verdict.url?.trim(),
+  )
+}
+
+/**
+ * BibTeX entry for the authoritative record matched by citation check, so a
+ * drifted bibliography entry can be replaced cleanly.
+ */
+export function matchedRecordBibtex(
+  verdict: PdfCitationCheckResult,
+  ref?: PdfReferenceItem,
+): string {
+  const title = verdict.matchedTitle?.trim() || ref?.title?.trim() || undefined
+  const authors = (verdict.authors && verdict.authors.length > 0 ? verdict.authors : ref?.authors) ?? []
+  const year = verdict.year?.trim() || ref?.year?.trim() || undefined
+  const venue = verdict.venue?.trim() || ref?.venue?.trim() || undefined
+  const doi = verdict.doi?.trim() || ref?.doi?.trim() || undefined
+  const arxivId = verdict.arxivId?.trim() || ref?.arxivId?.trim() || undefined
+  const url = verdict.url?.trim()
+    || (doi ? `https://doi.org/${doi}` : arxivId ? `https://arxiv.org/abs/${arxivId}` : ref?.url?.trim() || undefined)
+
+  const fields: [string, string | undefined][] = [
+    ['title', title],
+    ['author', authors.length > 0 ? authors.join(' and ') : undefined],
+    ['year', year],
+    ['journal', venue],
+    ['doi', doi],
+    ['eprint', arxivId],
+    ['url', url],
+  ]
+  const body = fields
+    .filter(([, value]) => value !== undefined && value.trim() !== '')
+    .map(([name, value]) => `  ${name} = {${value!.trim()}}`)
+    .join(',\n')
+  return `@article{${matchedBibtexKey(authors, year)},\n${body}\n}`
 }

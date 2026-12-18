@@ -1,3 +1,4 @@
+import { groupReadingLines } from './reading-order'
 import type { Box, Paragraph, ParagraphLayout, PlacedUnit } from './types'
 
 export interface KeyValueLike {
@@ -381,28 +382,136 @@ export function buildParagraphPairingModel(
   }
 }
 
+const MAX_GAP_FACTOR = 2.5
+
+export interface SentenceBoxEntry {
+  index: number
+  boxes: readonly Box[]
+}
+
+/**
+ * Find the sentence index at `(x, y)` in PDF points, bridging inter-line
+ * leading gaps and inline inter-sentence spaces at their midpoints while
+ * keeping outer margins tight so hovering across wrapped lines stays continuous.
+ */
+export function sentenceIndexAtPoint(
+  entries: readonly SentenceBoxEntry[],
+  x: number,
+  y: number,
+): number {
+  interface Segment {
+    index: number
+    left: number
+    top: number
+    right: number
+    bottom: number
+    width: number
+    height: number
+  }
+  const segments: Segment[] = []
+  for (const entry of entries) {
+    for (const box of entry.boxes) {
+      if (box.w <= 0 || box.h <= 0) continue
+      const right = box.x + box.w
+      const bottom = box.y + box.h
+      if (x >= box.x && x <= right && y >= box.y && y <= bottom) {
+        return entry.index
+      }
+      segments.push({
+        index: entry.index,
+        left: box.x,
+        top: box.y,
+        right,
+        bottom,
+        width: box.w,
+        height: box.h,
+      })
+    }
+  }
+  if (segments.length === 0) return -1
+
+  const lines = groupReadingLines(segments, seg => ({
+    x: seg.left,
+    y: seg.top,
+    width: seg.width,
+    height: seg.height,
+  })).map(line => ({
+    ...line,
+    left: Math.min(...line.items.map(item => item.left)),
+    right: Math.max(...line.items.map(item => item.right)),
+  }))
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]
+    if (!line) continue
+    const overlaps = (other: (typeof lines)[number]) =>
+      line.left < other.right && other.left < line.right
+    let previous: (typeof lines)[number] | undefined
+    for (let i = lineIndex - 1; i >= 0; i -= 1) {
+      const candidate = lines[i]
+      if (candidate && overlaps(candidate)) {
+        previous = candidate
+        break
+      }
+    }
+    let next: (typeof lines)[number] | undefined
+    for (let i = lineIndex + 1; i < lines.length; i += 1) {
+      const candidate = lines[i]
+      if (candidate && overlaps(candidate)) {
+        next = candidate
+        break
+      }
+    }
+    const hitTop = previous
+      ? Math.min(line.top, (previous.bottom + line.top) / 2)
+      : line.top
+    const hitBottom = next
+      ? Math.max(line.bottom, (line.bottom + next.top) / 2)
+      : line.bottom
+    if (y < hitTop || y > hitBottom) continue
+
+    const lineHeight = Math.max(1, line.bottom - line.top)
+    const maxHorizontalGap = lineHeight * MAX_GAP_FACTOR
+    for (let i = 0; i < line.items.length; i += 1) {
+      const seg = line.items[i]
+      if (!seg) continue
+      const prevSeg = i > 0 ? line.items[i - 1] : undefined
+      const nextSeg = i + 1 < line.items.length ? line.items[i + 1] : undefined
+      const hitLeft =
+        prevSeg && seg.left - prevSeg.right <= maxHorizontalGap
+          ? Math.min(seg.left, (prevSeg.right + seg.left) / 2)
+          : seg.left
+      const hitRight =
+        nextSeg && nextSeg.left - seg.right <= maxHorizontalGap
+          ? Math.max(seg.right, (seg.right + nextSeg.left) / 2)
+          : seg.right
+      if (x >= hitLeft && x <= hitRight) return seg.index
+    }
+  }
+  return -1
+}
+
 /** Hit-test a PDF-point `(ptX, ptY)` against source paragraph sentence bands. */
 export function hitTestSourceSentence(
   models: readonly ParagraphPairingModel[],
   ptX: number,
   ptY: number,
 ): { model: ParagraphPairingModel, sourceSentenceIndex: number } | undefined {
-  const PAD = 2.5
   for (const model of models) {
-    for (const span of model.sourceSentences) {
-      for (const box of span.boxes) {
-        if (
-          ptX >= box.x - PAD
-          && ptX <= box.x + box.w + PAD
-          && ptY >= box.y - PAD
-          && ptY <= box.y + box.h + PAD
-        ) {
-          return { model, sourceSentenceIndex: span.index }
-        }
-      }
-    }
+    const hit = sentenceIndexAtPoint(model.sourceSentences, ptX, ptY)
+    if (hit >= 0) return { model, sourceSentenceIndex: hit }
   }
   return undefined
+}
+
+/** Hit-test a PDF-point `(ptX, ptY)` against translated paragraph sentence bands. */
+export function hitTestTranslatedSentence(
+  model: ParagraphPairingModel,
+  ptX: number,
+  ptY: number,
+): number | undefined {
+  const hit = sentenceIndexAtPoint(model.translatedSentences, ptX, ptY)
+  return hit >= 0 ? hit : undefined
 }
 
 export interface SentenceHoverEvent {
