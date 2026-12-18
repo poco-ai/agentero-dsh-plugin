@@ -3,9 +3,11 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createElement, type ReactNode } from 'react'
-import { LibraryPanel } from './papers-library'
+import { LibraryMainPanel, LibraryPanel } from './papers-library'
 import { LibraryFeedback, type LibraryNotice } from './library-feedback'
 import { en, zh } from './locale'
 import {
@@ -14,11 +16,9 @@ import {
   errorText,
   extractTrashId,
   getJson,
-  parseDownloadOutcome,
   postJson,
   readJson,
   requestExport,
-  requestOnlineSearch,
   sendJson,
   setPaperRead,
   trashItemsFrom,
@@ -31,6 +31,9 @@ import {
 /** Right-sidebar tab identity. The body registers under this key. */
 const TAB_ID = 'agentero-dsh-library'
 
+/** Left-sidebar global panel identity and matching `main` slot key. */
+const MAIN_PANEL_ID = 'agentero-library' as MainPanelId
+
 /** Page kind opened from the session guide. */
 const TAB_KIND = 'agentero.library'
 
@@ -41,25 +44,82 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /** Library panel copy. */
     'agentero.library': keyof typeof zh
   }
+
+  interface SlotMap {
+    /** Left-sidebar panel launcher icon slot contributed by DSH `ui-sidebar`. */
+    'sidebar.panellist': {
+      kind: 'list'
+      scope: 'root'
+      owner: {
+        size: number
+        active: boolean
+      }
+    }
+  }
+}
+
+type HostVaultInfo = VaultInfo & {
+  workspaceInitError?: string
 }
 
 /** Document opener & workspace-aware HTTP client provided by `agentero-host`. */
 interface AgenteroLike {
   open(kind: 'paper' | 'note', id: string): boolean
-  getVault(): Promise<VaultInfo>
-  getVaultForSession?(sessionId?: string): Promise<VaultInfo>
+  getVault(): Promise<HostVaultInfo>
+  getVaultForSession?(sessionId?: string): Promise<HostVaultInfo>
+  getActiveWorkspace?(): string
+  subscribeActiveWorkspace?(listener: (cwd: string) => void): () => void
   request(url: string, init?: RequestInit): Promise<Response>
   requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
+}
+
+interface SessionSummaryLike {
+  cwd?: string
+  running?: boolean
+  origin?: string
+  updatedAt?: number
+  retainedBy?: {
+    mainView?: number
+  }
 }
 
 /** Minimal face of `ctx.get('sessions')` so we never hard-depend on session internals. */
 interface SessionsLike {
   list?: {
     getSnapshot(): {
-      byId?: Record<string, { cwd?: string } | undefined>
+      ids?: readonly string[]
+      byId?: Record<string, SessionSummaryLike | undefined>
     }
     subscribe(listener: () => void): () => void
   }
+}
+
+/** Minimal face of `ctx.get('uiSession')` for active-session tracking in root panels. */
+interface UiSessionLike {
+  adapter?: {
+    current?: {
+      getSnapshot(): { key?: string | undefined }
+      subscribe(listener: () => void): () => void
+    }
+  }
+}
+
+function LibrarySidebarIcon({ size = 18 }: PropsRuntime<'sidebar.panellist'>): ReactNode {
+  return createElement('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.75,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+  },
+  createElement('path', { d: 'm16 6 4 14' }),
+  createElement('path', { d: 'M12 6v14' }),
+  createElement('path', { d: 'M8 8v12' }),
+  createElement('path', { d: 'M4 4v16' }))
 }
 
 function LibraryArtwork({ size = 36, className }: { size?: number | undefined, className?: string | undefined }): ReactNode {
@@ -113,12 +173,32 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }))
   const t = ctx.locale.bind(NS)
   let source: AgenteroLike | undefined
+  const agenteroOptional = (): AgenteroLike | undefined => {
+    try {
+      return source ??= ctx.get('agentero') as AgenteroLike | undefined
+    } catch {
+      return undefined
+    }
+  }
   const agentero = (): AgenteroLike => {
-    const service = source ??= ctx.get('agentero') as AgenteroLike | undefined
+    const service = agenteroOptional()
     if (service === undefined) throw new Error(t('vaultMissing'))
     return service
   }
-  const sessions = (): SessionsLike | undefined => ctx.get('sessions') as SessionsLike | undefined
+  const sessions = (): SessionsLike | undefined => {
+    try {
+      return ctx.get('sessions') as SessionsLike | undefined
+    } catch {
+      return undefined
+    }
+  }
+  const uiSession = (): UiSessionLike | undefined => {
+    try {
+      return ctx.get('uiSession') as UiSessionLike | undefined
+    } catch {
+      return undefined
+    }
+  }
   const readSessionCwd = (sid: string): string => {
     if (sid === '') return ''
     try {
@@ -126,6 +206,108 @@ export function apply(ctx: Context): void {
     } catch {
       return ''
     }
+  }
+  const orderedSessionEntries = (): Array<[string, SessionSummaryLike]> => {
+    try {
+      const snap = sessions()?.list?.getSnapshot()
+      const byId = snap?.byId
+      if (byId === undefined) return []
+      const seen = new Set<string>()
+      const entries: Array<[string, SessionSummaryLike]> = []
+      if (Array.isArray(snap?.ids)) {
+        for (const id of snap.ids) {
+          const row = byId[id]
+          if (row !== undefined && !seen.has(id)) {
+            seen.add(id)
+            entries.push([id, row])
+          }
+        }
+      }
+      for (const [id, row] of Object.entries(byId)) {
+        if (row !== undefined && !seen.has(id)) {
+          entries.push([id, row])
+        }
+      }
+      return entries
+    } catch {
+      return []
+    }
+  }
+  const resolveActiveSessionId = (): string => {
+    try {
+      const currentKey = uiSession()?.adapter?.current?.getSnapshot?.()?.key
+      if (typeof currentKey === 'string' && currentKey.trim() !== '') {
+        return currentKey.trim()
+      }
+    } catch {
+      // Fall through to sessions.list inspection.
+    }
+    const entries = orderedSessionEntries()
+    for (const [id, row] of entries) {
+      if ((row.retainedBy?.mainView ?? 0) > 0) return id
+    }
+    let bestRunningId = ''
+    let bestRunningAt = -Infinity
+    let bestAnyId = ''
+    let bestAnyAt = -Infinity
+    for (const [id, row] of entries) {
+      if (row.origin === 'subagent') continue
+      const cwd = row.cwd?.trim() ?? ''
+      if (cwd === '') continue
+      const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : 0
+      if (row.running === true && updatedAt > bestRunningAt) {
+        bestRunningAt = updatedAt
+        bestRunningId = id
+      }
+      if (updatedAt > bestAnyAt) {
+        bestAnyAt = updatedAt
+        bestAnyId = id
+      }
+    }
+    return bestRunningId !== '' ? bestRunningId : bestAnyId
+  }
+  const resolveActiveWorkspace = (): string => {
+    const service = agenteroOptional()
+    if (typeof service?.getActiveWorkspace === 'function') {
+      try {
+        return service.getActiveWorkspace().trim()
+      } catch {
+        // Fall through to local session resolution.
+      }
+    }
+    try {
+      const currentKey = uiSession()?.adapter?.current?.getSnapshot?.()?.key
+      if (typeof currentKey === 'string' && currentKey.trim() !== '') {
+        return readSessionCwd(currentKey.trim())
+      }
+    } catch {
+      // Fall through to sessions.list inspection.
+    }
+    const entries = orderedSessionEntries()
+    for (const [, row] of entries) {
+      if ((row.retainedBy?.mainView ?? 0) > 0) {
+        return row.cwd?.trim() ?? ''
+      }
+    }
+    let bestRunningCwd = ''
+    let bestRunningAt = -Infinity
+    let bestAnyCwd = ''
+    let bestAnyAt = -Infinity
+    for (const [, row] of entries) {
+      if (row.origin === 'subagent') continue
+      const cwd = row.cwd?.trim() ?? ''
+      if (cwd === '') continue
+      const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : 0
+      if (row.running === true && updatedAt > bestRunningAt) {
+        bestRunningAt = updatedAt
+        bestRunningCwd = cwd
+      }
+      if (updatedAt > bestAnyAt) {
+        bestAnyAt = updatedAt
+        bestAnyCwd = cwd
+      }
+    }
+    return bestRunningCwd !== '' ? bestRunningCwd : bestAnyCwd
   }
 
   const notice = createSnapshotStore<LibraryNotice>(null)
@@ -137,16 +319,18 @@ export function apply(ctx: Context): void {
   }, LibraryFeedback))
 
   const opener = (): AgenteroLike | undefined => {
-    const service = ctx.get('agentero') as AgenteroLike | undefined
+    const service = agenteroOptional()
     return service === undefined || typeof service.open !== 'function' ? undefined : service
   }
 
-  const createSessionFace = (rawSessionId: unknown): LibraryFace => {
-    const sid = rawSessionId === undefined || rawSessionId === null ? '' : String(rawSessionId)
-    const getWorkspace = (): string => readSessionCwd(sid)
-
+  const createLibraryFace = (
+    resolveSessionId: () => string,
+    getWorkspace: () => string,
+    subscribeWorkspace: (listener: (cwd: string) => void) => () => void,
+  ): LibraryFace => {
     const request: Request = (url, init) => {
       const service = agentero()
+      const sid = resolveSessionId()
       const cwd = getWorkspace()
       const nextInit = withWorkspaceHeader(init, cwd)
       if (typeof service.requestForSession === 'function') {
@@ -161,30 +345,23 @@ export function apply(ctx: Context): void {
       notifyError(message) { notice.set({ text: message, sequence: ++sequence }) },
       notify(message) { notice.set({ text: message, sequence: ++sequence }) },
       getWorkspace,
-      subscribeWorkspace(listener) {
-        const list = sessions()?.list
-        if (list === undefined || typeof list.subscribe !== 'function') return () => {}
-        let last = getWorkspace()
-        return list.subscribe(() => {
-          const next = getWorkspace()
-          if (next !== last) {
-            last = next
-            listener(next)
-          }
-        })
-      },
+      subscribeWorkspace,
       async loadVault() {
         const service = agentero()
-        if (typeof service.getVaultForSession === 'function') {
-          return service.getVaultForSession(sid || undefined)
-        }
+        const sid = resolveSessionId()
         const cwd = getWorkspace()
+        if (sid !== '' && typeof service.getVaultForSession === 'function') {
+          return service.getVaultForSession(sid)
+        }
         if (cwd !== '') {
           const response = await fetch('/agentero/api/vault', withWorkspaceHeader({ cache: 'no-store' }, cwd))
           const body = await readJson(response)
           if (response.ok && body !== null && typeof body === 'object' && 'path' in body && 'scope' in body) {
-            return body as VaultInfo
+            return body as HostVaultInfo
           }
+        }
+        if (typeof service.getVaultForSession === 'function') {
+          return service.getVaultForSession(sid || undefined)
         }
         return service.getVault()
       },
@@ -200,11 +377,6 @@ export function apply(ctx: Context): void {
         const response = await request(`/agentero/api/pdf/thumbnail?${params.toString()}`, { signal })
         if (!response.ok) return null
         return response.blob()
-      },
-      async openCitation(uri) {
-        const cwd = getWorkspace()
-        const result = await post('/agentero/api/citation/resolve', { uri }) as { kind: 'paper' | 'note', target: string }
-        if (cwd !== getWorkspace() || !opener()?.open(result.kind, result.target)) throw new Error(t('vaultMissing'))
       },
       openPaper(id) { return opener()?.open('paper', id) ?? false },
       openNote(path) { return opener()?.open('note', path) ?? false },
@@ -225,9 +397,6 @@ export function apply(ctx: Context): void {
       async discover(keyword) {
         return discoverItems(await post('/agentero/api/discover', { keyword }))
       },
-      async searchOnline(query, scope = 'all') {
-        return requestOnlineSearch(query, scope, request)
-      },
       async addTag(ref, tag) {
         await post('/agentero/api/papers/tags', { ref, op: 'add', tag })
       },
@@ -239,7 +408,7 @@ export function apply(ctx: Context): void {
         return extractTrashId(res)
       },
       async download(ref) {
-        return parseDownloadOutcome(await post('/agentero/api/papers/download', { ref }))
+        await post('/agentero/api/papers/download', { ref })
       },
       setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
       async updatePaper(patch) {
@@ -282,23 +451,74 @@ export function apply(ctx: Context): void {
         return getJson(`/agentero/api/papers/relations?${params.toString()}`, request)
       },
       async analyzePaper(ref) {
-        const result = await post('/agentero/api/papers/analyze', { ref, refresh: true }) as { extractError?: string, analyzeError?: string }
-        return result.extractError ? 'Extract: ' + result.extractError : result.analyzeError ? 'Analyze: ' + result.analyzeError : undefined
+        await post('/agentero/api/papers/analyze', { ref, refresh: true })
       },
-      activeSession: () => sid,
-      async addToChat(text, target = sid, scope) {
-        if (!sid || !target) throw new Error(t('noSession'))
-        const service = agentero()
-        if (!scope || (await service.getVaultForSession?.(target))?.scope !== scope) throw new Error(t('vaultMissing'))
-        if (target !== sid && (!sessions()?.list?.getSnapshot().byId?.[target] || !service.requestForSession)) {
-          throw new Error(t('noSession'))
-        }
-        await postJson('/agentero/api/context', { sessionId: target, text, scope }, (url, init) =>
-          service.requestForSession ? service.requestForSession(target, url, init) : request(url, init))
+      async addToChat(text) {
+        const sid = resolveSessionId()
+        if (sid === '') throw new Error(t('noSession'))
+        await post('/agentero/api/context', { sessionId: sid, text })
       },
       copyText,
     }
   }
+
+  const createSessionFace = (rawSessionId: unknown): LibraryFace => {
+    const sid = rawSessionId === undefined || rawSessionId === null ? '' : String(rawSessionId)
+    const getWorkspace = (): string => readSessionCwd(sid)
+    const subscribeWorkspace = (listener: (cwd: string) => void): (() => void) => {
+      const list = sessions()?.list
+      if (list === undefined || typeof list.subscribe !== 'function') return () => {}
+      let last = getWorkspace()
+      return list.subscribe(() => {
+        const next = getWorkspace()
+        if (next !== last) {
+          last = next
+          listener(next)
+        }
+      })
+    }
+    return createLibraryFace(() => sid, getWorkspace, subscribeWorkspace)
+  }
+
+  const createRootFace = (): LibraryFace => {
+    const subscribeWorkspace = (listener: (cwd: string) => void): (() => void) => {
+      const service = agenteroOptional()
+      if (typeof service?.subscribeActiveWorkspace === 'function') {
+        return service.subscribeActiveWorkspace(listener)
+      }
+      const current = uiSession()?.adapter?.current
+      const list = sessions()?.list
+      let last = resolveActiveWorkspace()
+      const notifyIfChanged = (): void => {
+        const next = resolveActiveWorkspace()
+        if (next !== last) {
+          last = next
+          listener(next)
+        }
+      }
+      const unsubCurrent = typeof current?.subscribe === 'function' ? current.subscribe(notifyIfChanged) : undefined
+      const unsubList = typeof list?.subscribe === 'function' ? list.subscribe(notifyIfChanged) : undefined
+      return () => {
+        unsubCurrent?.()
+        unsubList?.()
+      }
+    }
+    return createLibraryFace(resolveActiveSessionId, resolveActiveWorkspace, subscribeWorkspace)
+  }
+
+  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: MAIN_PANEL_ID,
+    order: 20,
+    label: () => t('title'),
+    locale: NS,
+  }, LibrarySidebarIcon)))
+  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: MAIN_PANEL_ID,
+    locale: NS,
+    inject: () => createRootFace(),
+  }, LibraryMainPanel)))
 
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: TAB_ID,

@@ -1,7 +1,7 @@
-import { loadPdfEngine } from './engine'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -10,12 +10,11 @@ import { en, zh } from './locale'
 import { pdfChatActions } from './chat-actions'
 import {
   parseCitationCheckResults,
-  parseImportedVaultPath,
   parsePdfReferences,
   referenceFallbackBibtex,
   referenceImportIdentifier,
 } from './citations'
-import { markFromWire } from './mark-wire'
+import { normalizeHighlightColor } from './palette'
 import {
   PdfPanel,
   PdfTitle,
@@ -59,22 +58,120 @@ interface HostVaultSummary {
   path: string
   scope: string
   name?: string
-  workspacePath?: string
+  workspaceInitError?: string
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Opener registry and HTTP bridge from the host browser plugin. */
     agentero: {
-      registerThumbnail?(render: (bytes: ArrayBuffer) => Promise<Blob>): () => void
       registerOpener(kind: 'paper' | 'note', opener: (id: string) => void): () => void
       open?(kind: 'paper' | 'note', id: string): boolean
       request(url: string, init?: RequestInit): Promise<Response>
       requestForSession?(sessionId: string | undefined, url: string, init?: RequestInit): Promise<Response>
       getVault(): Promise<HostVaultSummary>
       getVaultForSession?(sessionId?: string): Promise<HostVaultSummary>
+      getActiveWorkspace?(): string
+      subscribeActiveWorkspace?(listener: (cwd: string) => void): () => void
     }
   }
+}
+
+interface LayoutServiceLike {
+  panelInfo?: {
+    getSnapshot?(): { activePanelId?: unknown } | undefined
+  }
+  selectPanel?(panelId: null): void
+}
+
+interface SidebarRightServiceLike {
+  mounted?: {
+    getSnapshot?(): unknown
+    subscribe?(listener: () => void): () => void
+  }
+}
+
+const RIGHT_SIDEBAR_MOUNT_TIMEOUT_MS = 1500
+
+function isMountedSession(value: unknown): boolean {
+  return typeof value === 'string' ? value.trim() !== '' : Boolean(value)
+}
+
+function runInRightSidebar(ctx: Context, action: () => void): void {
+  let layout: LayoutServiceLike | undefined
+  try {
+    layout = (ctx as unknown as { get?: (key: string) => unknown }).get?.('layout') as LayoutServiceLike | undefined
+  } catch {
+    layout = undefined
+  }
+  const activePanelId = layout?.panelInfo?.getSnapshot?.()?.activePanelId
+  if (activePanelId !== undefined && activePanelId !== null) {
+    layout?.selectPanel?.(null)
+  }
+
+  const sidebarRight = (ctx as unknown as { sidebarRight?: SidebarRightServiceLike }).sidebarRight
+  const mounted = sidebarRight?.mounted
+  const readMounted = mounted?.getSnapshot
+  if (mounted === undefined || typeof readMounted !== 'function') {
+    try {
+      action()
+    } catch {
+      // Ignore when right sidebar is unavailable in older mocks/hosts.
+    }
+    return
+  }
+
+  if (isMountedSession(readMounted())) {
+    action()
+    return
+  }
+
+  if (typeof mounted.subscribe !== 'function') {
+    try {
+      action()
+    } catch {
+      // Ignore when right sidebar is unavailable in older mocks/hosts.
+    }
+    return
+  }
+
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let unsubscribe: (() => void) | undefined
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    unsubscribe?.()
+    unsubscribe = undefined
+  }
+
+  const rawUnsubscribe = mounted.subscribe(() => {
+    if (settled) return
+    if (!isMountedSession(readMounted())) return
+    settled = true
+    cleanup()
+    action()
+  })
+  if (settled) {
+    rawUnsubscribe()
+    return
+  }
+  unsubscribe = rawUnsubscribe
+
+  if (isMountedSession(readMounted())) {
+    settled = true
+    cleanup()
+    action()
+    return
+  }
+
+  timer = setTimeout(() => {
+    if (settled) return
+    settled = true
+    cleanup()
+  }, RIGHT_SIDEBAR_MOUNT_TIMEOUT_MS)
 }
 
 function errorText(body: unknown): string | undefined {
@@ -106,6 +203,55 @@ function envelopeData(body: unknown): Record<string, unknown> | undefined {
   const record = recordOf(body)
   if (record === undefined) return undefined
   return recordOf(record.data) ?? record
+}
+
+function markRect(value: unknown): { x: number, y: number, w: number, h: number } | undefined {
+  const record = recordOf(value)
+  if (record === undefined) return undefined
+  const { x, y, w, h } = record
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof w !== 'number' || typeof h !== 'number') return undefined
+  if (w <= 0 || h <= 0) return undefined
+  return { x, y, w, h }
+}
+
+/** One mark as the host reads it off disk (`/agentero/api/marks`). */
+function markFromWire(value: unknown, scope: string): PaintMark | undefined {
+  const record = recordOf(value)
+  if (record === undefined) return undefined
+  const id = typeof record.id === 'string' ? record.id : ''
+  const kind = typeof record.kind === 'string' ? record.kind : ''
+  const page = typeof record.page === 'number' ? record.page : 0
+  if (id === '' || kind === '' || page < 1) return undefined
+  const rawRects = Array.isArray(record.rects) ? record.rects : []
+  const rects = rawRects
+    .map(markRect)
+    .filter((rect): rect is { x: number, y: number, w: number, h: number } => rect !== undefined)
+  const note = typeof record.note === 'string'
+    ? record.note
+    : typeof record.comment === 'string'
+      ? record.comment
+      : typeof record.question === 'string'
+        ? record.question
+        : ''
+  const quote = typeof record.quote === 'string' && record.quote.trim() !== '' ? record.quote.trim() : undefined
+  const space = record.space === 'pt' ? 'pt' : 'norm'
+  const asset = typeof record.asset === 'string' && record.asset !== ''
+    ? `/agentero/api/marks/asset?${new URLSearchParams({ path: record.asset, ...(scope === '' ? {} : { scope }) }).toString()}`
+    : undefined
+  const color = typeof record.color === 'string' && record.color.trim() !== ''
+    ? normalizeHighlightColor(record.color)
+    : undefined
+  return {
+    id,
+    kind,
+    page,
+    rects,
+    space,
+    note,
+    ...(quote === undefined ? {} : { quote }),
+    ...(asset === undefined ? {} : { asset }),
+    ...(color === undefined ? {} : { color }),
+  }
 }
 
 function parseAddMarkResult(body: unknown): AddMarkResult {
@@ -194,7 +340,6 @@ export function apply(ctx: Context): void {
             path: parsed.path,
             scope: parsed.scope,
             ...(typeof parsed.name === 'string' ? { name: parsed.name } : {}),
-            ...(typeof parsed.workspacePath === 'string' && parsed.workspacePath.trim() !== '' ? { workspacePath: parsed.workspacePath.trim() } : {}),
           }
           vaultCacheByWorkspace.set(cacheKey, summary)
           if (summary.path !== '') fallbackVaultPath = summary.path
@@ -253,39 +398,22 @@ export function apply(ctx: Context): void {
       return (paper === undefined ? resourceName(address) : lastSegment(paper)) ?? t('title')
     },
   }))
-  ctx.effect(() => ctx.agentero.registerThumbnail?.(async content => {
-    const engine = await loadPdfEngine()
-    const doc = await engine.openDocumentBuffer({ id: 'cover-' + crypto.randomUUID(), content }).toPromise()
-    try {
-      const page = doc.pages[0]
-      if (!page) throw new Error('Missing PDF page')
-      const scaleFactor = Math.min(1, 192 / Math.max(1, page.size.width, page.size.height))
-      return await engine.renderPage(doc, page, { scaleFactor, imageType: 'image/png', withAnnotations: false }).toPromise()
-    } finally {
-      await engine.closeDocument(doc).toPromise().catch(() => undefined)
-    }
-  }) ?? (() => {}))
   ctx.effect(() => ctx.agentero.registerOpener('paper', (id) => {
     const target = parsePaperTarget(id)
-    ctx.sidebarRight.openResource(paperAddress(id))
-    if (target !== undefined && (target.page !== undefined || target.markId !== undefined)) {
-      publishPaperJump({
-        ref: target.ref,
-        ...(target.page === undefined ? {} : { page: target.page }),
-        ...(target.markId === undefined ? {} : { markId: target.markId }),
-      })
-    }
+    runInRightSidebar(ctx, () => {
+      ctx.sidebarRight.openResource(paperAddress(id))
+      if (target !== undefined && (target.page !== undefined || target.markId !== undefined)) {
+        publishPaperJump({
+          ref: target.ref,
+          ...(target.page === undefined ? {} : { page: target.page }),
+          ...(target.markId === undefined ? {} : { markId: target.markId }),
+        })
+      }
+    })
   }))
 
   const makeSessionFace = (sessionId: SessionId): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
     const req = (url: string, init?: RequestInit) => requestFor(sessionId, url, init)
-    let revisionSeq = 0
-    const markRevisions = new Map<string, { revision: string, seq: number }>()
-    const markKey = (ref: string, id: string): string => JSON.stringify([ref, id])
-    const markHeaders = (ref: string, id: string) => {
-      const revision = markRevisions.get(markKey(ref, id))?.revision
-      return { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) }
-    }
     return {
       workspace: {
         getSnapshot: () => sessionCwd(sessionId) ?? '',
@@ -302,7 +430,9 @@ export function apply(ctx: Context): void {
         if (typeof source.open === 'function') {
           source.open('paper', targetId)
         } else {
-          ctx.sidebarRight.openResource(paperAddress(targetId))
+          runInRightSidebar(ctx, () => {
+            ctx.sidebarRight.openResource(paperAddress(targetId))
+          })
         }
       },
       resolveAddress: address => vaultRefOf(address, sessionId) ?? '',
@@ -316,34 +446,19 @@ export function apply(ctx: Context): void {
         return response.arrayBuffer()
       },
       async loadMarks(ref) {
-        const startedSeq = ++revisionSeq
         const response = await req(`/agentero/api/marks?ref=${encodeURIComponent(ref)}`, { cache: 'no-store' })
         const body = await parseBody(response)
         if (!response.ok) throw new Error(errorText(body) ?? '')
         const data = envelopeData(body)
         const items = Array.isArray(data?.marks) ? data.marks : []
-        for (const item of items) {
-          if (typeof item?.id === 'string' && typeof item?.revision === 'string') {
-            const key = markKey(ref, item.id)
-            const prev = markRevisions.get(key)
-            if (prev === undefined || prev.seq < startedSeq) {
-              markRevisions.set(key, { revision: item.revision, seq: startedSeq })
-            }
-          }
-        }
         let scope = ''
-        let workspace = sessionCwd(sessionId) ?? ''
         try {
-          const info = await vaultFor(sessionId)
-          scope = info.scope
-          if (workspace === '' && typeof info.workspacePath === 'string' && info.workspacePath.trim() !== '') {
-            workspace = info.workspacePath.trim()
-          }
+          scope = (await vaultFor(sessionId)).scope
         } catch {
           scope = ''
         }
         return items
-          .map((item) => markFromWire(item, { scope, workspace, sessionId }))
+          .map((item) => markFromWire(item, scope))
           .filter((mark): mark is PaintMark => mark !== undefined)
       },
       async addMark(body) {
@@ -380,29 +495,22 @@ export function apply(ctx: Context): void {
       async updateMark(body) {
         const response = await req('/agentero/api/marks', {
           method: 'PATCH',
-          headers: markHeaders(body.ref, body.id),
+          headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
           cache: 'no-store',
         })
         const parsed = await parseBody(response)
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
-        const data = envelopeData(parsed)
-        const nextSeq = ++revisionSeq
-        if (typeof data?.revision === 'string' && data.revision !== '') {
-          markRevisions.set(markKey(body.ref, body.id), { revision: data.revision, seq: nextSeq })
-        }
       },
       async removeMark(ref, id) {
         const response = await req('/agentero/api/marks', {
           method: 'DELETE',
-          headers: markHeaders(ref, id),
+          headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ ref, id }),
           cache: 'no-store',
         })
         const parsed = await parseBody(response)
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
-        revisionSeq += 1
-        markRevisions.delete(markKey(ref, id))
       },
       async saveBookmarks(ref, nodes) {
         const response = await req('/agentero/api/pdf/bookmarks', {
@@ -438,11 +546,11 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parsePdfReferences(parsed)
       },
-      async checkCitations(items, signal, online = false) {
+      async checkCitations(items, signal) {
         const response = await req('/agentero/api/pdf/citation-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ items, online }),
+          body: JSON.stringify({ items }),
           signal,
           cache: 'no-store',
         })
@@ -459,11 +567,7 @@ export function apply(ctx: Context): void {
             body: JSON.stringify({ text: identifier }),
             cache: 'no-store',
           })
-          const parsed = await parseBody(response)
-          if (response.ok) {
-            const vaultPath = parseImportedVaultPath(parsed)
-            return vaultPath === undefined ? {} : { vaultPath }
-          }
+          if (response.ok) return
         }
         const bibResponse = await req('/agentero/api/import/bib', {
           method: 'POST',
@@ -473,8 +577,6 @@ export function apply(ctx: Context): void {
         })
         const parsed = await parseBody(bibResponse)
         if (!bibResponse.ok) throw new Error(errorText(parsed) ?? '')
-        const vaultPath = parseImportedVaultPath(parsed)
-        return vaultPath === undefined ? {} : { vaultPath }
       },
       async loadCjkFont(signal) {
         const response = await req('/agentero/api/pdf/cjk-font', { signal, cache: 'no-store' })

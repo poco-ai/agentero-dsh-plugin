@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { flushAutosaves } from './autosave-queue'
@@ -393,6 +394,105 @@ interface AgenteroSource {
   getVaultForSession?(sessionId?: string): Promise<{ path: string, scope: string }>
   registerOpener?(kind: 'paper' | 'note', opener: (id: string) => void): () => void
   open?(kind: 'paper' | 'note', id: string): boolean
+  getActiveWorkspace?(): string
+  subscribeActiveWorkspace?(listener: (cwd: string) => void): () => void
+}
+
+interface LayoutServiceLike {
+  panelInfo?: {
+    getSnapshot?(): { activePanelId?: unknown } | undefined
+  }
+  selectPanel?(panelId: null): void
+}
+
+interface SidebarRightServiceLike {
+  mounted?: {
+    getSnapshot?(): unknown
+    subscribe?(listener: () => void): () => void
+  }
+}
+
+const RIGHT_SIDEBAR_MOUNT_TIMEOUT_MS = 1500
+
+function isMountedSession(value: unknown): boolean {
+  return typeof value === 'string' ? value.trim() !== '' : Boolean(value)
+}
+
+function runInRightSidebar(ctx: Context, action: () => void): void {
+  let layout: LayoutServiceLike | undefined
+  try {
+    layout = (ctx as unknown as { get?: (key: string) => unknown }).get?.('layout') as LayoutServiceLike | undefined
+  } catch {
+    layout = undefined
+  }
+  const activePanelId = layout?.panelInfo?.getSnapshot?.()?.activePanelId
+  if (activePanelId !== undefined && activePanelId !== null) {
+    layout?.selectPanel?.(null)
+  }
+
+  const sidebarRight = (ctx as unknown as { sidebarRight?: SidebarRightServiceLike }).sidebarRight
+  const mounted = sidebarRight?.mounted
+  const readMounted = mounted?.getSnapshot
+  if (mounted === undefined || typeof readMounted !== 'function') {
+    try {
+      action()
+    } catch {
+      // Ignore when right sidebar is unavailable in older mocks/hosts.
+    }
+    return
+  }
+
+  if (isMountedSession(readMounted())) {
+    action()
+    return
+  }
+
+  if (typeof mounted.subscribe !== 'function') {
+    try {
+      action()
+    } catch {
+      // Ignore when right sidebar is unavailable in older mocks/hosts.
+    }
+    return
+  }
+
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let unsubscribe: (() => void) | undefined
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    unsubscribe?.()
+    unsubscribe = undefined
+  }
+
+  const rawUnsubscribe = mounted.subscribe(() => {
+    if (settled) return
+    if (!isMountedSession(readMounted())) return
+    settled = true
+    cleanup()
+    action()
+  })
+  if (settled) {
+    rawUnsubscribe()
+    return
+  }
+  unsubscribe = rawUnsubscribe
+
+  if (isMountedSession(readMounted())) {
+    settled = true
+    cleanup()
+    action()
+    return
+  }
+
+  timer = setTimeout(() => {
+    if (settled) return
+    settled = true
+    cleanup()
+  }, RIGHT_SIDEBAR_MOUNT_TIMEOUT_MS)
 }
 
 interface SessionsSnapshot {
@@ -636,7 +736,9 @@ export function apply(ctx: Context): void {
       return agentero()?.open?.('paper', paperDir) ?? false
     }
     requestNote(clean)
-    ctx.sidebarRight.openTab(TAB_KIND)
+    runInRightSidebar(ctx, () => {
+      ctx.sidebarRight.openTab(TAB_KIND)
+    })
     return true
   }
 

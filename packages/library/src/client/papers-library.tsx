@@ -69,7 +69,6 @@ import {
   type LibraryFilter,
   type LibraryMeta,
   type LibraryViewMode,
-  type OnlineSearchScope,
   type PaperRow,
   type PaperUpdatePatch,
   type PdfImportFile,
@@ -80,10 +79,16 @@ import {
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
 
-type LibraryPanelProps =
-  PropsRuntime<'sidebar.right.pane.tab'> &
+type LibraryVaultInfo = VaultInfo & {
+  workspaceInitError?: string
+}
+
+export type LibraryPanelProps =
+  (PropsRuntime<'sidebar.right.pane.tab'> | PropsRuntime<'main'>) &
   PropsLocale<'agentero.library'> &
-  LibraryFace
+  LibraryFace & {
+    surface?: 'sidebar' | 'main'
+  }
 
 function compareRows(
   a: PaperRow,
@@ -112,14 +117,13 @@ function message(error: unknown): string {
 export function LibraryPanel({
   t,
   loadPapers,
-  openPaper, openCitation,
+  openPaper,
   openNote,
   importId,
   importBib,
   importPdfs,
   exportPapers,
   discover,
-  searchOnline,
   addTag,
   removeTag,
   deletePaper,
@@ -137,7 +141,7 @@ export function LibraryPanel({
   purgeTrash,
   loadRelations,
   analyzePaper,
-  addToChat, activeSession,
+  addToChat,
   copyText,
   notify,
   notifyError,
@@ -145,9 +149,10 @@ export function LibraryPanel({
   loadThumbnail,
   getWorkspace,
   subscribeWorkspace,
+  surface = 'sidebar',
 }: LibraryPanelProps): ReactNode {
   const [workspaceCwd, setWorkspaceCwd] = useState<string>(() => getWorkspace?.() ?? '')
-  const [vault, setVault] = useState<VaultInfo | null>(null)
+  const [vault, setVault] = useState<LibraryVaultInfo | null>(null)
   // Keep the mounted table and its scroll position during background reloads.
   const [papers, setPapers] = useState<PaperRow[]>([])
   const [meta, setMeta] = useState<LibraryMeta>({ folders: [], allTags: [] })
@@ -158,7 +163,7 @@ export function LibraryPanel({
   const [filter, setFilter] = useState<LibraryFilter>(EMPTY_FILTER)
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[], sourceLabel?: string } | null>(null)
+  const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[] } | null>(null)
   const [sortKey, setSortKey] = useState<ColumnKey>('title')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
@@ -419,20 +424,13 @@ export function LibraryPanel({
     })
   }, [copyText, exportPapers, notify, run, t])
 
-  const [discussion, setDiscussion] = useState<{ rows: PaperRow[], sessions: string[], scope: string }>()
-  const sessionKey = (scope: string, ref: string) => 'agentero:discussion:' + JSON.stringify([scope, ref])
   const sendToChat = useCallback((rows: PaperRow[]): void => {
-    if (!rows.length || !vault?.scope) return
-    const sessions = new Set([activeSession()])
-    try {
-      for (const row of rows) {
-        const ids: unknown = JSON.parse(localStorage.getItem(sessionKey(vault.scope, row.openId)) ?? '[]')
-        if (Array.isArray(ids)) for (const id of ids) if (typeof id === 'string') sessions.add(id)
-      }
-    } catch { /* optional history */ }
-    setDiscussion({ rows, sessions: [...sessions], scope: vault.scope })
-  }, [activeSession, vault])
-  useEffect(() => { setDiscussion(undefined) }, [vault?.scope, workspaceCwd])
+    if (rows.length === 0) return
+    void run(async () => {
+      await addToChat(chatContextText(rows))
+      notify(t('addedToChat', { count: rows.length }))
+    })
+  }, [addToChat, notify, run, t])
 
   const openFor = useCallback((ref: string): void => {
     if (!openPaper(ref)) notifyError(t('pdfDisabled'))
@@ -470,12 +468,8 @@ export function LibraryPanel({
     },
     onDownload(ref) {
       void run(async () => {
-        const outcome = await download(ref)
-        if (outcome !== undefined && !outcome.ok) {
-          notifyError(outcome.message || t('downloadUnavailable'))
-        } else {
-          notify(t('downloadStarted'))
-        }
+        await download(ref)
+        notify(t('downloadStarted'))
         reload()
       })
     },
@@ -506,8 +500,8 @@ export function LibraryPanel({
     onOpenRelations(paper) { setRelationsPaper(paper) },
     onReanalyze(paper) {
       void run(async () => {
-        const warning = await analyzePaper(paper.openId)
-        notify(warning ?? t('reanalyzeDone'))
+        await analyzePaper(paper.openId)
+        notify(t('reanalyzeDone'))
         reload()
       })
     },
@@ -524,7 +518,6 @@ export function LibraryPanel({
     filter.folder,
     handleMovePapers,
     notify,
-    notifyError,
     openFor,
     openNote,
     pushTrashUndo,
@@ -641,37 +634,17 @@ export function LibraryPanel({
     />
   )
 
-  const scopeDisplayLabel = useCallback((scope: OnlineSearchScope): string => {
-    switch (scope) {
-      case 'scholarly': return t('searchScopeScholarly')
-      case 'open-access': return t('searchScopeOpenAccess')
-      case 'biomedical': return t('searchScopeBiomedical')
-      default: return t('searchScopeAll')
-    }
-  }, [t])
-
   const actions = (
     <LibraryActions
       t={t}
       busy={busy || loading}
       onReload={reload}
       onImport={text => run(async () => {
-        try {
-          if (/^@\w+\s*[{(]/.test(text)) await importBib(text)
-          else for (const id of new Set(text.split(/\r?\n/).map(s => s.trim()).filter(Boolean))) await importId(id)
-          notify(t('importDone', { name: text.slice(0, 80) }))
-        } finally { reload() }
+        await importId(text)
+        notify(t('importDone', { name: text }))
+        reload()
       })}
-      onDiscover={keyword => run(async () => {
-        setFound({ keyword, items: await discover(keyword), sourceLabel: t('searchModeArxiv') })
-      })}
-      onSearchOnline={searchOnline === undefined ? undefined : (query, scope) => run(async () => {
-        const result = await searchOnline(query, scope)
-        const sourceLabel = result.fallback === 'discover'
-          ? t('searchFallbackArxiv')
-          : `${t('searchModeMulti')} · ${scopeDisplayLabel(result.scope ?? scope)}`
-        setFound({ keyword: query, items: result.items, sourceLabel })
-      })}
+      onDiscover={keyword => run(async () => { setFound({ keyword, items: await discover(keyword) }) })}
       onImportBib={file => run(async () => {
         await importBib(await file.text())
         notify(t('bibImported'))
@@ -716,10 +689,9 @@ export function LibraryPanel({
     >
       {found === null ? null : (
         <DiscoverResults
-          key={`${found.keyword}:${found.sourceLabel ?? ''}`}
+          key={found.keyword}
           t={t}
           keyword={found.keyword}
-          sourceLabel={found.sourceLabel}
           items={found.items}
           onClose={() => { setFound(null) }}
           onImport={item => run(async () => {
@@ -730,62 +702,37 @@ export function LibraryPanel({
         />
       )}
 
-      {filter.query.trim().startsWith('agentero://cite/') && (
-        <Button disabled={busy} onClick={() => { void run(async () => {
-          await openCitation(filter.query.trim())
-          setFilter(current => ({ ...current, query: '' }))
-        }) }}>{t('openCitation')}</Button>
-      )}
-      {discussion && <div className="flex flex-wrap items-center gap-2 border-b p-2 text-xs">
-        {discussion.sessions.map(id => <button type="button" disabled={busy} key={id}
-          className="rounded border px-2 py-1" onClick={() => { void run(async () => {
-            const { rows, scope } = discussion
-            const context = chatContextText(rows)
-            const instruction = rows.length === 1 ? t('studyPrompt') : t('comparePrompt')
-            await addToChat(context + '\n\n' + instruction, id, scope)
-            try {
-              for (const row of rows) {
-                const key = sessionKey(scope, row.openId)
-                const previous = JSON.parse(localStorage.getItem(key) ?? '[]')
-                localStorage.setItem(key, JSON.stringify([...new Set([id, ...previous])].slice(0, 8)))
-              }
-            } catch { /* optional history */ }
-            setDiscussion(undefined)
-            notify(t('addedToChat', { count: rows.length }))
-          }) }}>{id === activeSession() ? t('currentDiscussion') : id}</button>)}
-        <button type="button" onClick={() => {
-          try {
-            for (const row of discussion.rows) localStorage.removeItem(sessionKey(discussion.scope, row.openId))
-          } catch { /* optional history */ }
-          setDiscussion(undefined)
-        }}>{t('unlinkDiscussion')}</button>
-        <button type="button" onClick={() => setDiscussion(undefined)}>{t('cancel')}</button>
-      </div>}
-      <LibraryFilters
-        t={t}
-        vault={vault}
-        workspaceCwd={workspaceCwd}
-        filter={filter}
-        folders={folders}
-        tags={tags}
-        allPapers={papers}
-        total={papers.length}
-        active={active}
-        busy={busy || loading}
-        viewMode={viewMode}
-        onChangeViewMode={(next) => { setViewMode(saveViewMode(next)) }}
-        onChange={(patch) => { setFilter(current => ({ ...current, ...patch })) }}
-        onClear={() => { setFilter(EMPTY_FILTER) }}
-        onNewFolder={(parentFolder) => {
-          setPendingMoveRefs(null)
-          setFolderDraft({ kind: 'create', parentFolder })
-        }}
-        onRenameFolder={(path, currentName) => {
-          setFolderDraft({ kind: 'rename', path, name: currentName })
-        }}
-        onDeleteFolder={handleDeleteFolder}
-        onDropPapersToFolder={handleMovePapers}
-      />
+      <div
+        data-library-header
+        className={surface === 'main' ? 'shrink-0 border-b border-border/40 [&>*]:border-b-0' : 'contents'}
+        style={surface === 'main' ? { paddingLeft: 'var(--dsh-frame-leading-clearance, 0px)' } : undefined}
+      >
+        <LibraryFilters
+          t={t}
+          vault={vault}
+          workspaceCwd={workspaceCwd}
+          filter={filter}
+          folders={folders}
+          tags={tags}
+          allPapers={papers}
+          total={papers.length}
+          active={active}
+          busy={busy || loading}
+          viewMode={viewMode}
+          onChangeViewMode={(next) => { setViewMode(saveViewMode(next)) }}
+          onChange={(patch) => { setFilter(current => ({ ...current, ...patch })) }}
+          onClear={() => { setFilter(EMPTY_FILTER) }}
+          onNewFolder={(parentFolder) => {
+            setPendingMoveRefs(null)
+            setFolderDraft({ kind: 'create', parentFolder })
+          }}
+          onRenameFolder={(path, currentName) => {
+            setFolderDraft({ kind: 'rename', path, name: currentName })
+          }}
+          onDeleteFolder={handleDeleteFolder}
+          onDropPapersToFolder={handleMovePapers}
+        />
+      </div>
 
       {/* Card view header bar: keeps search, select-all, sort, column/badge settings, and actions accessible! */}
       {viewMode === 'card' ? (
@@ -829,7 +776,6 @@ export function LibraryPanel({
             })}
           </div>
           <div className='flex items-center gap-0.5'>
-            {columnSettings}
             {actions}
           </div>
         </div>
@@ -905,9 +851,35 @@ export function LibraryPanel({
 
           {!isEmptyView ? null : (
             <div className='sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
-              <span>{!loaded ? t('loading') : vault?.path === '' ? t('vaultMissing') : loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
-              {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                : active && papers.length !== 0 ? <Button variant='ghost' size='sm' onClick={() => { setFilter(EMPTY_FILTER) }}>{t('clearFilters')}</Button> : null}
+              {!loaded ? (
+                <span>{t('loading')}</span>
+              ) : vault !== null && vault.path === '' ? (
+                vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
+                  <>
+                    <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
+                    <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceInitHint')}</span>
+                    <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
+                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                  </>
+                ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
+                  <>
+                    <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
+                    <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
+                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                  </>
+                ) : (
+                  <>
+                    <span>{t('vaultMissing')}</span>
+                    <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                  </>
+                )
+              ) : (
+                <>
+                  <span>{loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
+                  {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                    : active && papers.length !== 0 ? <Button variant='ghost' size='sm' onClick={() => { setFilter(EMPTY_FILTER) }}>{t('clearFilters')}</Button> : null}
+                </>
+              )}
             </div>
           )}
 
@@ -1057,4 +1029,10 @@ export function LibraryPanel({
       />
     </LibraryPdfDropSurface>
   )
+}
+
+export function LibraryMainPanel(
+  props: PropsRuntime<'main'> & PropsLocale<'agentero.library'> & LibraryFace,
+): ReactNode {
+  return <LibraryPanel {...props} surface='main' />
 }
