@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   archiveFileName,
   downloadBuffer,
+  downloadWithFetch,
   hostTriple,
   parseCliVersion,
   parseSha256File,
@@ -41,55 +42,88 @@ test('maps the running host to a release triple', () => {
   assert.ok(triple === null || /-(apple-darwin|unknown-linux-gnu|pc-windows-msvc)$/.test(triple))
 })
 
-test('uses the curl result and never calls fetch when curl succeeds', async () => {
-  const bytes = Buffer.from('from curl')
-  let fetchCalls = 0
-  const result = await downloadBuffer('https://example.test/asset', 1000, {
-    curl: async () => bytes,
-    fetch: async () => {
-      fetchCalls += 1
-      return Buffer.from('from fetch')
+test('downloadBuffer uses curl when available without calling fetch', async () => {
+  const url = 'https://example.com/agentero-cli.tar.gz'
+  let fetchCalled = false
+  const payload = Buffer.from('curl-payload')
+
+  const result = await downloadBuffer(url, 5_000, {
+    hasCurl: async () => true,
+    downloadWithCurl: async () => payload,
+    downloadWithFetch: async () => {
+      fetchCalled = true
+      return Buffer.from('fetch-payload')
     },
   })
-  assert.deepEqual(result, bytes)
-  assert.equal(fetchCalls, 0)
+
+  assert.equal(fetchCalled, false)
+  assert.deepEqual(result, payload)
 })
 
-test('falls back to fetch when curl fails with a transport error', async () => {
-  const bytes = Buffer.from('from fetch')
-  const result = await downloadBuffer('https://example.test/asset', 1000, {
-    curl: async () => {
-      throw new Error('curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed')
+test('downloadBuffer falls back to fetch on curl transport error', async () => {
+  const url = 'https://example.com/agentero-cli.tar.gz'
+  let fetchCalled = false
+  const payload = Buffer.from('fetch-fallback-payload')
+
+  const result = await downloadBuffer(url, 5_000, {
+    hasCurl: async () => true,
+    downloadWithCurl: async () => {
+      throw new Error(`download failed (${url}): curl: (35) SSL connect error`)
     },
-    fetch: async () => bytes,
+    downloadWithFetch: async () => {
+      fetchCalled = true
+      return payload
+    },
   })
-  assert.deepEqual(result, bytes)
+
+  assert.equal(fetchCalled, true)
+  assert.deepEqual(result, payload)
 })
 
-test('does not retry a missing asset with fetch', async () => {
+test('downloadBuffer maps curl 404 directly to releaseError without retrying fetch', async () => {
+  const url = 'https://example.com/agentero-cli.tar.gz'
+  let fetchCalled = false
+
   await assert.rejects(
-    downloadBuffer('https://example.test/asset', 1000, {
-      curl: async () => {
-        throw new Error('curl: (22) The requested URL returned error: 404')
+    () => downloadBuffer(url, 5_000, {
+      hasCurl: async () => true,
+      downloadWithCurl: async () => {
+        throw new Error(`download failed (${url}): curl: (22) The requested URL returned error: 404`)
       },
-      fetch: async () => {
-        throw new Error('fetch must not be called for a 404')
+      downloadWithFetch: async () => {
+        fetchCalled = true
+        return Buffer.from('unreachable')
       },
     }),
     /CLI asset not found \(404\)/,
   )
+
+  assert.equal(fetchCalled, false)
+
+  await assert.rejects(
+    () => downloadWithFetch(url, 5_000, async () => new Response('missing', { status: 404 })),
+    /CLI asset not found \(404\)/,
+  )
 })
 
-test('reports both errors when every transport fails', async () => {
+test('downloadBuffer reports both curl and fetch errors on dual failure', async () => {
+  const url = 'https://example.com/agentero-cli.tar.gz'
+
   await assert.rejects(
-    downloadBuffer('https://example.test/asset', 1000, {
-      curl: async () => {
-        throw new Error('curl: (35) schannel: failed to receive handshake')
+    () => downloadBuffer(url, 5_000, {
+      hasCurl: async () => true,
+      downloadWithCurl: async () => {
+        throw new Error('curl: (7) Failed to connect to github.com')
       },
-      fetch: async () => {
-        throw new Error('fetch: network unreachable')
+      downloadWithFetch: async () => {
+        throw new Error('fetch failed: ECONNRESET')
       },
     }),
-    /fetch: network unreachable \(curl also failed: curl: \(35\) schannel: failed to receive handshake\)/,
+    (error) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /curl failed \(curl: \(7\) Failed to connect to github\.com\)/)
+      assert.match(error.message, /fetch failed \(fetch failed: ECONNRESET\)/)
+      return true
+    },
   )
 })

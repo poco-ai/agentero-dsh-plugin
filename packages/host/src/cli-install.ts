@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmod, stat as fileStat, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { unzipSync } from 'fflate'
@@ -23,36 +23,6 @@ const RELEASE_REPO = 'poco-ai/Agentero'
 const RELEASE_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`
 const USER_AGENT = 'agentero-dsh-plugin'
 const PROBE_TIMEOUT_MS = 5_000
-const probes = new Map<string, { stamp: string, enabled: boolean }>()
-
-async function probeHelpFlags(
-  capability: string,
-  bin: string,
-  args: readonly string[],
-  requiredFlags: readonly string[],
-): Promise<boolean> {
-  const target = path.isAbsolute(bin) ? bin : await findOnPath(bin) ?? bin
-  const resolvedTarget = await realpath(target).catch(() => target)
-  const stat = await fileStat(resolvedTarget).catch(() => null)
-  const stamp = stat?.isFile() ? [resolvedTarget, stat.mtimeMs, stat.size, stat.ino].join(':') : ''
-  const cacheKey = `${capability}\0${bin}`
-  const cached = probes.get(cacheKey)
-  if (stamp && cached?.stamp === stamp) return cached.enabled
-  const result = await runAgentero(bin, args, PROBE_TIMEOUT_MS, new Set())
-  const enabled = result.code === 0 && requiredFlags.every(flag => result.stdout.includes(flag))
-  if (stamp && !result.timedOut && result.spawnError === undefined) {
-    probes.set(cacheKey, { stamp, enabled })
-  }
-  return enabled
-}
-
-export async function supportsExtendedExport(bin: string): Promise<boolean> {
-  return probeHelpFlags('extendedExport', bin, ['paper', 'export', '--help'], ['--folder', '--style', '--flat'])
-}
-
-export async function supportsPaperSearch(bin: string): Promise<boolean> {
-  return probeHelpFlags('paperSearch', bin, ['paper', 'search', '--help'], ['--scope', '--limit'])
-}
 const LATEST_TTL_MS = 10 * 60_000
 
 let latest: { version: string, at: number } | undefined
@@ -64,10 +34,6 @@ export interface CliStatus {
   supported: boolean
   /** Version reported by the resolved CLI. */
   version: string | null
-  /** True when the CLI supports extended `paper export` (`--folder`, `--style`, `--flat`). */
-  extendedExport: boolean
-  /** True when the CLI supports multi-source `paper search` (`--scope`, `--limit`). */
-  paperSearch?: boolean
   /** Oldest CLI this plugin can drive. */
   minimumVersion: string
   /** Executable the Host runs when `available`. */
@@ -99,7 +65,6 @@ export function hostTriple(): string | null {
     case 'linux-x64': return 'x86_64-unknown-linux-gnu'
     case 'linux-arm64': return 'aarch64-unknown-linux-gnu'
     case 'win32-x64': return 'x86_64-pc-windows-msvc'
-    case 'win32-arm64': return 'aarch64-pc-windows-msvc'
     default: return null
   }
 }
@@ -281,8 +246,16 @@ function errorText(error: unknown): string {
   return error instanceof Error && error.message !== '' ? error.message : String(error)
 }
 
+class ReleaseNotFoundError extends Error {}
+
 function releaseError(url: string): Error {
-  return new Error(`CLI asset not found (404): ${url}. Check the published assets at ${RELEASE_PAGE}`)
+  return new ReleaseNotFoundError(`CLI asset not found (404): ${url}. Check the published assets at ${RELEASE_PAGE}`)
+}
+
+function isNotFoundError(error: unknown, url: string): boolean {
+  if (error instanceof ReleaseNotFoundError) return true
+  const withoutUrl = errorText(error).replaceAll(url, '')
+  return /\b404\b/.test(withoutUrl)
 }
 
 let curlAvailable: Promise<boolean> | undefined
@@ -316,24 +289,28 @@ function runCurl(args: readonly string[], label: string): Promise<Buffer> {
   })
 }
 
-/** Injectable transports; tests replace these to exercise the fallback without network I/O. */
-export interface DownloadTransports {
-  curl?: (url: string, timeoutMs: number) => Promise<Buffer>
-  fetch?: (url: string, timeoutMs: number) => Promise<Buffer>
+export interface DownloadTransport {
+  hasCurl?: () => Promise<boolean>
+  downloadWithCurl?: (url: string, timeoutMs: number) => Promise<Buffer>
+  downloadWithFetch?: (url: string, timeoutMs: number) => Promise<Buffer>
 }
 
-async function curlDownload(url: string, timeoutMs: number): Promise<Buffer> {
+export function downloadWithCurl(url: string, timeoutMs: number): Promise<Buffer> {
   const seconds = String(Math.max(1, Math.ceil(timeoutMs / 1000)))
-  return await runCurl(
+  return runCurl(
     ['-fsSL', '--max-time', seconds, '--user-agent', USER_AGENT, url],
     `download failed (${url})`,
   )
 }
 
-async function fetchDownload(url: string, timeoutMs: number): Promise<Buffer> {
+export async function downloadWithFetch(
+  url: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Buffer> {
   let response: Response
   try {
-    response = await fetch(url, {
+    response = await fetchImpl(url, {
       headers: { 'user-agent': USER_AGENT, accept: '*/*' },
       signal: AbortSignal.timeout(timeoutMs),
     })
@@ -345,35 +322,32 @@ async function fetchDownload(url: string, timeoutMs: number): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer())
 }
 
-/**
- * Prefer curl, which honors system proxies, but fall back to Node's fetch on a
- * transport error. On Windows, curl's SChannel backend can fail the TLS
- * handshake (exit 35) while the same asset stays reachable through fetch.
- * A 404 is a missing asset rather than a transport failure, so it is never retried.
- */
 export async function downloadBuffer(
   url: string,
   timeoutMs: number,
-  transports: DownloadTransports = {},
+  transport: DownloadTransport = {},
 ): Promise<Buffer> {
-  let curlError: unknown
-  if (transports.curl !== undefined || await hasCurl()) {
-    const viaCurl = transports.curl ?? curlDownload
+  const checkCurl = transport.hasCurl ?? hasCurl
+  const curlDownload = transport.downloadWithCurl ?? downloadWithCurl
+  const fetchDownload = transport.downloadWithFetch ?? downloadWithFetch
+
+  let curlError: string | undefined
+  if (await checkCurl()) {
     try {
-      return await viaCurl(url, timeoutMs)
+      return await curlDownload(url, timeoutMs)
     } catch (error) {
-      if (errorText(error).includes('404')) throw releaseError(url)
-      curlError = error
+      if (isNotFoundError(error, url)) throw releaseError(url)
+      curlError = errorText(error)
     }
   }
-  const viaFetch = transports.fetch ?? fetchDownload
+
   try {
-    return await viaFetch(url, timeoutMs)
+    return await fetchDownload(url, timeoutMs)
   } catch (error) {
-    if (curlError !== undefined) {
-      throw new Error(`${errorText(error)} (curl also failed: ${errorText(curlError)})`)
-    }
-    throw error
+    if (isNotFoundError(error, url)) throw releaseError(url)
+    const fetchError = errorText(error)
+    if (curlError === undefined) throw error instanceof Error ? error : new Error(fetchError)
+    throw new Error(`download failed (${url}): curl failed (${curlError}); fetch failed (${fetchError})`)
   }
 }
 
@@ -551,15 +525,10 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
         ? { version: managedVersion, bin: managedPath, source: 'managed' }
         : null
   const shimPath = managedShimPath()
-  const [extendedExport, paperSearch] = resolved !== null
-    ? await Promise.all([supportsExtendedExport(resolved.bin), supportsPaperSearch(resolved.bin)])
-    : [false, false]
   return {
     available: resolved !== null,
     supported: resolved !== null && isSupportedVersion(resolved.version),
     version: resolved?.version ?? null,
-    extendedExport,
-    paperSearch,
     minimumVersion: MIN_CLI_VERSION,
     bin: resolved?.bin ?? null,
     source: resolved?.source ?? null,
