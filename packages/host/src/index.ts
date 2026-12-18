@@ -18,11 +18,13 @@ import { bookmarkNodesFrom, writePdfBookmarks } from './bookmarks-write.js'
 import {
   analyzePaperAssets,
   changeTag,
+  checkVault,
   deletePaper,
   discoverArxiv,
-  downloadPaper,
+  downloadPaperPdf,
   exportBib,
   exportPapers,
+  fetchPaperNote,
   getPaperRelations,
   importBib,
   importId,
@@ -30,11 +32,19 @@ import {
   listTrash,
   managePaperFolder,
   movePapersToFolder,
+  ONLINE_SEARCH_SCOPES,
   purgeTrash,
+  repairVault,
   restoreTrash,
+  searchOnlinePapers,
   setRead,
   updatePaperMetadata,
+  VAULT_CHECK_AREAS,
+  VAULT_REPAIR_AREAS,
+  type OnlineSearchScope,
   type PaperRelationDirection,
+  type VaultCheckArea,
+  type VaultRepairArea,
 } from './catalog.js'
 import { loadSystemCjkFont } from './cjk-font.js'
 import { cliStatus, installManagedCli, resolveCliBin } from './cli-install.js'
@@ -172,6 +182,8 @@ const API_PREFIX = '/agentero/api'
 const VAULT_PATH = '/agentero/api/vault'
 const VAULT_PICK_PATH = '/agentero/api/vault/pick'
 const VAULT_CREATE_PATH = '/agentero/api/vault/create'
+const VAULT_CHECK_PATH = '/agentero/api/vault/check'
+const VAULT_REPAIR_PATH = '/agentero/api/vault/repair'
 
 /** Downloaded CLI status and one-click install for the settings page. */
 const CLI_STATUS_PATH = '/agentero/api/cli'
@@ -189,6 +201,7 @@ const TAGS_PATH = '/agentero/api/papers/tags'
 const DELETE_PATH = '/agentero/api/papers/delete'
 const READ_PATH = '/agentero/api/papers/read'
 const DOWNLOAD_PATH = '/agentero/api/papers/download'
+const PAPERS_NOTE_FETCH_PATH = '/agentero/api/papers/note/fetch'
 
 /** Recycle bin / undo routes. */
 const TRASH_PATH = '/agentero/api/trash'
@@ -237,8 +250,9 @@ const IMPORT_PDF_PATH = '/agentero/api/import/pdf'
 const EXPORT_PATH = '/agentero/api/export'
 const EXPORT_BIB_PATH = '/agentero/api/export/bib'
 
-/** Short arXiv ranking for one keyword. */
+/** Short arXiv ranking and multi-source online search (`paper search`, CLI v0.20.5+). */
 const DISCOVER_PATH = '/agentero/api/discover'
+const SEARCH_ONLINE_PATH = '/agentero/api/search/online'
 
 /** Scaffolding a vault writes the catalog and bundled skills. */
 const VAULT_CREATE_TIMEOUT_MS = 60_000
@@ -528,6 +542,27 @@ function queryParam(req: IncomingMessage, name: string): string | null {
     return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get(name)
   } catch {
     return null
+  }
+}
+
+function queryParamsAll(req: IncomingMessage, name: string): string[] {
+  try {
+    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.getAll(name)
+  } catch {
+    return []
+  }
+}
+
+async function withRequestAbort<T>(res: ServerResponse, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const onClose = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  res.once('close', onClose)
+  try {
+    return await run(controller.signal)
+  } finally {
+    res.off('close', onClose)
   }
 }
 
@@ -1725,7 +1760,8 @@ async function handleMarks(
   const args = [
     '--vault', settings.vault,
     '--json',
-    'annotation', 'add', body.ref,
+    '--no-input',
+    'annotation', 'add',
     '--kind', body.kind,
     '--quote', body.quote,
     '--page', String(body.page),
@@ -1734,6 +1770,7 @@ async function handleMarks(
   if (body.color !== undefined) args.push('--mark-color', body.color)
   if (body.comment !== undefined) args.push('--comment', body.comment)
   if (body.question !== undefined) args.push('--question', body.question)
+  args.push('--', body.ref)
   const added = await runCliJson(
     await resolveCliBin(settings.agenteroBin),
     args,
@@ -2045,7 +2082,7 @@ async function handleVaultCreate(
   }
   const created = await runCliJson(
     await resolveCliBin(settings.agenteroBin),
-    ['--json', '--no-input', 'vault', 'create', input],
+    ['--json', '--no-input', 'vault', 'create', '--', input],
     VAULT_CREATE_TIMEOUT_MS,
     children,
     'agentero vault create',
@@ -2290,7 +2327,132 @@ async function handleDownload(
     sendJson(res, 400, { error: 'invalid body' })
     return
   }
-  await sendCatalog(res, await downloadPaper(settings, ref, children))
+  const asset = body.asset === 'pdf' || body.asset === 'tex' ? body.asset : undefined
+  const refresh = body.refresh === true
+  const result = await withRequestAbort(res, signal =>
+    downloadPaperPdf(settings, ref, children, { ...(asset !== undefined ? { asset } : {}), refresh, signal }))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handlePaperNoteFetch(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const ref = typeof body.ref === 'string' ? body.ref.trim() : ''
+  if (ref === '') {
+    sendJson(res, 400, { error: 'invalid body' })
+    return
+  }
+  const result = await withRequestAbort(res, signal => fetchPaperNote(settings, ref, children, signal))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleVaultCheck(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (req.method !== 'GET') {
+    res.statusCode = 405
+    res.setHeader('allow', 'GET')
+    res.end()
+    return
+  }
+  if (!requireVault(settings, res)) return
+  const rawAreas = queryParamsAll(req, 'area')
+    .flatMap(part => part.split(','))
+    .map(part => part.trim())
+    .filter(Boolean)
+  for (const area of rawAreas) {
+    if (!(VAULT_CHECK_AREAS as readonly string[]).includes(area)) {
+      sendJson(res, 400, { error: `invalid check area: ${area}` })
+      return
+    }
+  }
+  const under = queryParam(req, 'under')?.trim() ?? ''
+  const result = await withRequestAbort(res, signal => checkVault(settings, {
+    ...(rawAreas.length > 0 ? { area: rawAreas as VaultCheckArea[] } : {}),
+    ...(under !== '' ? { under } : {}),
+    signal,
+  }, children))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleVaultRepair(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const area = typeof body.area === 'string' ? body.area.trim() : ''
+  if (!(VAULT_REPAIR_AREAS as readonly string[]).includes(area)) {
+    sendJson(res, 400, { error: 'invalid repair area' })
+    return
+  }
+  const apply = body.apply === true
+  const dryRun = body.dryRun === true
+  const result = await withRequestAbort(res, signal =>
+    repairVault(settings, { area: area as VaultRepairArea, apply, dryRun, signal }, children))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleSearchOnline(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const query = typeof body.query === 'string' ? body.query.trim() : ''
+  if (query === '') {
+    sendJson(res, 400, { error: 'query is required' })
+    return
+  }
+  let scope: OnlineSearchScope = 'all'
+  if (body.scope !== undefined) {
+    if (typeof body.scope !== 'string' || !(ONLINE_SEARCH_SCOPES as readonly string[]).includes(body.scope.trim())) {
+      sendJson(res, 400, { error: 'invalid scope' })
+      return
+    }
+    scope = body.scope.trim() as OnlineSearchScope
+  }
+  const rawLimit = typeof body.limit === 'number' && Number.isFinite(body.limit) ? body.limit : 10
+  const limit = Math.max(1, Math.min(50, Math.trunc(rawLimit)))
+
+  const result = await withRequestAbort(res, signal =>
+    searchOnlinePapers(settings, { query, scope, limit, signal }, children))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error, ...(result.code ? { code: result.code } : {}) })
+    return
+  }
+  sendJson(res, 200, result.payload)
 }
 
 async function handleDiscover(
@@ -2303,11 +2465,29 @@ async function handleDiscover(
   const body = await readObject(req, res)
   if (body === undefined) return
   const keyword = typeof body.keyword === 'string' ? body.keyword.trim() : ''
-  if (keyword === '') {
+  const keywords = Array.isArray(body.keywords)
+    ? body.keywords.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(s => s.trim())
+    : []
+  const categories = Array.isArray(body.categories)
+    ? body.categories.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(s => s.trim())
+    : []
+  if (keyword === '' && keywords.length === 0 && categories.length === 0) {
     sendJson(res, 400, { error: 'invalid body' })
     return
   }
-  await sendCatalog(res, await discoverArxiv(settings, keyword, children))
+  const result = await withRequestAbort(res, signal => discoverArxiv(settings, {
+    ...(keyword !== '' ? { keyword } : {}),
+    ...(keywords.length > 0 ? { keywords } : {}),
+    ...(categories.length > 0 ? { categories } : {}),
+    ...(body.match === 'all' || body.match === 'any' ? { match: body.match } : {}),
+    ...(typeof body.since === 'string' && body.since.trim() !== '' ? { since: body.since.trim() } : {}),
+    ...(typeof body.until === 'string' && body.until.trim() !== '' ? { until: body.until.trim() } : {}),
+    ...(typeof body.limit === 'number' && Number.isFinite(body.limit) ? { limit: body.limit } : {}),
+    ...(body.rank === 'lexical' || body.rank === 'hybrid' ? { rank: body.rank } : {}),
+    ...(body.includeKnown === true ? { includeKnown: true } : {}),
+    signal,
+  }, children))
+  await sendCatalog(res, result)
 }
 
 const SCOPE_EXEMPT_STATIC_PATHS = new Set([
@@ -2433,6 +2613,14 @@ async function handleApi(
   }
   if (pathname === VAULT_CREATE_PATH) {
     await handleVaultCreate(baseSettings, req, res, children, vaultHost)
+    return
+  }
+  if (pathname === VAULT_CHECK_PATH) {
+    await handleVaultCheck(settings, req, res, children)
+    return
+  }
+  if (pathname === VAULT_REPAIR_PATH) {
+    await handleVaultRepair(settings, req, res, children)
     return
   }
   if (pathname === VAULT_PATH || pathname === VAULT_PICK_PATH) {
@@ -2630,7 +2818,7 @@ async function handleApi(
     }
     // CLI validates both the vault key and the current resource revision.
     const result = await runCliJson(await resolveCliBin(settings.agenteroBin),
-      ['--vault', settings.vault, '--json', '--no-input', 'read', uri, '--max-chars', '512'],
+      ['--vault', settings.vault, '--json', '--no-input', 'read', '--max-chars', '512', '--', uri],
       20000, children, 'agentero read')
     if (!result.ok) { sendJson(res, 409, { error: result.failure.message }); return }
     const data = result.data as { source?: string, evidence?: { locator?: { page?: number } }[] }
@@ -2672,6 +2860,14 @@ async function handleApi(
   }
   if (pathname === DOWNLOAD_PATH) {
     await handleDownload(settings, req, res, children)
+    return
+  }
+  if (pathname === PAPERS_NOTE_FETCH_PATH) {
+    await handlePaperNoteFetch(settings, req, res, children)
+    return
+  }
+  if (pathname === SEARCH_ONLINE_PATH) {
+    await handleSearchOnline(settings, req, res, children)
     return
   }
   if (pathname === DISCOVER_PATH) {

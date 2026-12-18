@@ -14,9 +14,11 @@ import {
   errorText,
   extractTrashId,
   getJson,
+  parseDownloadOutcome,
   postJson,
   readJson,
   requestExport,
+  requestOnlineSearch,
   sendJson,
   setPaperRead,
   trashItemsFrom,
@@ -43,7 +45,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Document opener & workspace-aware HTTP client provided by `agentero-host`. */
 interface AgenteroLike {
-  thumbnail?(bytes: ArrayBuffer): Promise<Blob | undefined>
   open(kind: 'paper' | 'note', id: string): boolean
   getVault(): Promise<VaultInfo>
   getVaultForSession?(sessionId?: string): Promise<VaultInfo>
@@ -194,19 +195,6 @@ export function apply(ctx: Context): void {
         if (body === undefined) throw new Error('invalid papers response')
         return body
       },
-      async thumbnail(ref, signal) {
-        const service = agentero()
-        if (!service.thumbnail) return
-        const response = await request('/agentero/api/pdf?' + new URLSearchParams({ ref, thumbnail: '1' }), { signal })
-        const size = Number(response.headers.get('content-length'))
-        if (!response.ok || size > 16 * 1024 * 1024) {
-          await response.body?.cancel()
-          return
-        }
-        const bytes = await response.arrayBuffer()
-        signal.throwIfAborted()
-        return service.thumbnail(bytes)
-      },
       async loadThumbnail(ref, signal) {
         const params = new URLSearchParams({ ref })
         const response = await request(`/agentero/api/pdf/thumbnail?${params.toString()}`, { signal })
@@ -237,6 +225,9 @@ export function apply(ctx: Context): void {
       async discover(keyword) {
         return discoverItems(await post('/agentero/api/discover', { keyword }))
       },
+      async searchOnline(query, scope = 'all') {
+        return requestOnlineSearch(query, scope, request)
+      },
       async addTag(ref, tag) {
         await post('/agentero/api/papers/tags', { ref, op: 'add', tag })
       },
@@ -248,7 +239,7 @@ export function apply(ctx: Context): void {
         return extractTrashId(res)
       },
       async download(ref) {
-        await post('/agentero/api/papers/download', { ref })
+        return parseDownloadOutcome(await post('/agentero/api/papers/download', { ref }))
       },
       setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
       async updatePaper(patch) {

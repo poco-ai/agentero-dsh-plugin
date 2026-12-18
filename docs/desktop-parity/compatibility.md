@@ -48,7 +48,7 @@
 - 官方 CLI 成功解析生成的 PDF。main 的调试版第一次抽取时隔离进程被系统终止，单独以 `--refresh` 重试成功。原因未确认，不将它认定为稳定的版本回归。[重分析逻辑](../../packages/host/src/catalog.ts#L1299)只在两步都失败时报错，容易掩盖单步失败。
 - Host 新建 highlight、ask、translate 后，官方 CLI 的 `annotation list` 均可读到，Host 改评论、删除后 CLI 可见变化。只覆盖单进程和主 PDF。多窗口、原生批注、裁剪 PNG、附件与同页同坐标尚需回归。
 - [工具适配](../../packages/host/src/tools.ts#L498)读磁盘时返回 `annotations/count`，按 ID 退到 CLI 时返回 `items/next_cursor`，且只传 page，漏掉 kind。CLI 有多个类型时应先正规化再过滤。搜索和正文工具也缺游标输入。
-- Windows ARM64 在[桌面安装器](https://github.com/poco-ai/Agentero/blob/5e30a37d5/src-tauri/src/features/agent/install/download.rs#L42)和发布资产中都存在，[插件](../../packages/host/src/cli-install.ts#L59)只匹配 Windows x64。安装目录的 `Agentero/cli/v-<version>` 和配套 PDFium 约定一致，应保留并补平台矩阵。
+- Windows ARM64 在[桌面安装器](https://github.com/poco-ai/Agentero/blob/5e30a37d5/src-tauri/src/features/agent/install/download.rs#L42)和发布资产中都存在，[插件](../../packages/host/src/cli-install.ts#L94)现已支持 `win32-arm64`（`aarch64-pc-windows-msvc`）与 Windows x64。安装目录的 `Agentero/cli/v-<version>` 和配套 PDFium 约定一致，应保留完整平台矩阵。
 
 ## 4. 两端共享数据时的约束
 

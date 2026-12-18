@@ -424,7 +424,7 @@ export function registerTools(
       cliArgs.push('--', query)
 
       const bin = await resolveCliBin(active.agenteroBin)
-      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero search')
+      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero search', undefined, exec?.signal)
       if (!result.ok) throw new Error(result.failure.message)
       return result.data
     },
@@ -475,7 +475,7 @@ export function registerTools(
       cliArgs.push('--', source)
 
       const bin = await resolveCliBin(active.agenteroBin)
-      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero read')
+      const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero read', undefined, exec?.signal)
       if (!result.ok) throw new Error(result.failure.message)
       return result.data
     },
@@ -519,11 +519,12 @@ export function registerTools(
       }
 
       // Fallback to `agentero annotation list` if `ref` is a catalog paper ID not matching a literal path
-      const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'annotation', 'list', ref]
+      const cliArgs = ['--vault', active.vault, '--json', '--no-input', 'annotation', 'list']
       if (pageFilter !== undefined && pageFilter >= 1) cliArgs.push('--page', String(Math.trunc(pageFilter)))
       if (stringArg(args, 'cursor')) cliArgs.push('--cursor', stringArg(args, 'cursor'))
+      cliArgs.push('--', ref)
       const bin = await resolveCliBin(active.agenteroBin)
-      const cliRes = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero annotation list')
+      const cliRes = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero annotation list', undefined, exec?.signal)
       if (!cliRes.ok) throw new Error(cliRes.failure.message)
       const page = cliRes.data as {items: {kind:string}[], next_cursor?:string}
       const annotations = page.items.filter(m => !normalizedKind || m.kind.toLowerCase() === normalizedKind)

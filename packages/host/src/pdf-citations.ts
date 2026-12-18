@@ -11,6 +11,7 @@ import {
 } from './catalog.js'
 import { resolveCliBin } from './cli-install.js'
 import { pagedCommand, runCliJson } from './cli-run.js'
+import { hostUserAgent } from './cli-version.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { resolvePaperDirFromRef } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -137,9 +138,10 @@ export async function getPaperRegions(
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
 
-  const args = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'regions', cleanRef, '--limit', '200']
+  const args = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'regions', '--limit', '200']
   if (options.kind && options.kind.trim() !== '') args.push('--kind', options.kind.trim())
   if (options.page && /^\d+$/.test(options.page.trim())) args.push('--page', options.page.trim())
+  args.push('--', cleanRef)
 
   const bin = await resolveCliBin(settings.agenteroBin)
   const cliRes = await pagedCommand(bin, args, CLI_TIMEOUT_MS, children, 'agentero paper regions')
@@ -406,8 +408,9 @@ export async function getPaperReferences(
   const seen = new Set<string>()
   let cursor = ''
   for (let page = 0; page < 6; page++) {
-    const args = ['--vault', settings.vault, '--json', '--no-input', 'read', cleanRef, '--part', 'body', '--max-chars', '20000']
+    const args = ['--vault', settings.vault, '--json', '--no-input', 'read', '--part', 'body', '--max-chars', '20000']
     if (cursor) args.push('--cursor', cursor)
+    args.push('--', cleanRef)
     const read = await runCliJson(bin, args, CLI_TIMEOUT_MS, children, 'agentero read')
     if (!read.ok) break
     const part = recordOf(read.data)
@@ -420,10 +423,10 @@ export async function getPaperReferences(
   const parsed = parseBibliographyFromText(body, matchVault)
   if (parsed.length) return { status: 200, payload: { items: parsed, paperPath } }
 
-  // 4. CLI `agentero paper relations <ref> --direction references`
+  // 4. CLI `agentero paper relations --direction references -- <ref>`
   const relRes = await pagedCommand(
     bin,
-    ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', cleanRef, '--direction', 'references', '--limit', '200'],
+    ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', '--direction', 'references', '--limit', '200', '--', cleanRef],
     CLI_TIMEOUT_MS,
     children,
     'agentero paper relations',
@@ -435,15 +438,17 @@ export async function getPaperReferences(
       const rec = recordOf(rawItem)
       if (rec === undefined) return
       const title = textOf(rec.title)
-      const doi = textOf(rec.doi) || (textOf(rec.identifier).startsWith("10.") ? textOf(rec.identifier) : undefined)
-      const arxivId = textOf(rec.arxivId ?? rec.arxiv_id ?? rec.arxiv) || undefined
+      const identifier = textOf(rec.identifier)
+      const doi = textOf(rec.doi ?? rec.DOI) || (identifier.startsWith('10.') ? identifier : undefined)
+      const arxivId = textOf(rec.arxivId ?? rec.arxiv_id ?? rec.arxiv) || (!doi && identifier !== '' ? identifier : undefined)
       const authors = Array.isArray(rec.authors)
         ? rec.authors.filter((a): a is string => typeof a === 'string' && a.trim() !== '').map(a => a.trim())
         : []
       const year = textOf(rec.year) || (/^\d{4}/.exec(textOf(rec.date))?.[0] ?? undefined)
       const venue = textOf(rec.venue ?? rec.publication) || undefined
       const citationCount = numberOf(rec.citationCount ?? rec.citation_count)
-      const vaultPath = matchVault({ doi, arxivId, title, path: textOf(rec.paper ?? rec.vaultPath ?? rec.path) })
+      const rawPath = textOf(rec.paper ?? rec.vaultPath ?? rec.vault_path ?? rec.path)
+      const vaultPath = matchVault({ doi, arxivId, title, path: rawPath }) || rawPath
       if (title === '' && doi === undefined && arxivId === undefined) return
       const num = idx + 1
       items.push({
@@ -537,7 +542,7 @@ async function queryOpenAlexCandidate(
   item: CitationCheckInputItem,
   fetchImpl: typeof fetch,
 ): Promise<ExternalCandidate | null> {
-  const headers = { 'user-agent': 'Agentero-DSH/0.4.0 (https://github.com/poco-ai/Agentero)' }
+  const headers = { 'user-agent': hostUserAgent() }
   const getJson = async (url: string): Promise<Record<string, unknown> | undefined> => {
     const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(CITATION_CHECK_TIMEOUT_MS) })
     if (!res.ok) return undefined
@@ -615,7 +620,7 @@ async function queryCrossRefCandidate(
   item: CitationCheckInputItem,
   fetchImpl: typeof fetch,
 ): Promise<ExternalCandidate | null> {
-  const headers = { 'user-agent': 'Agentero-DSH/0.4.0 (mailto:support@agentero.ai)' }
+  const headers = { 'user-agent': hostUserAgent('mailto:support@agentero.ai') }
   const getJson = async (url: string): Promise<Record<string, unknown> | undefined> => {
     const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(CITATION_CHECK_TIMEOUT_MS) })
     if (!res.ok) return undefined

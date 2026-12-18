@@ -36,6 +36,7 @@ export interface SettingsCliStatus {
   /** False when the CLI predates the commands this plugin calls. */
   supported: boolean
   extendedExport?: boolean
+  paperSearch?: boolean
   minimumVersion: string
   version: string | null
   bin: string | null

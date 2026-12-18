@@ -98,6 +98,8 @@ export interface PaperListOptions {
   query?: string
   /** Stop after this many rows, newest first. */
   limit?: number
+  /** Optional cancellation signal forwarded to CLI subprocesses. */
+  signal?: AbortSignal
 }
 
 /** What `paper list` carries: identity, reading state, tag names, and a revision. */
@@ -191,7 +193,7 @@ async function detailOf(call: CliCall, brief: Brief, vault = ''): Promise<Detail
   const key = [vault, brief.path, brief.revision].join('\0')
   const cached = details.get(key)
   if (cached !== undefined) return cached
-  const result = await call(['paper', 'get', brief.path], 'agentero paper get')
+  const result = await call(['paper', 'get', '--', brief.path], 'agentero paper get')
   if (!result.ok) return undefined
   const record = recordOf(result.data)
   const assets = recordOf(record?.assets)
@@ -213,13 +215,15 @@ async function detailOf(call: CliCall, brief: Brief, vault = ''): Promise<Detail
   return detail
 }
 
-async function fetchVaultTags(call: CliCall): Promise<{ colors: Map<string, string>, list: VaultTagInfo[] }> {
+async function fetchVaultTags(call: CliCall, signal?: AbortSignal): Promise<{ colors: Map<string, string>, list: VaultTagInfo[] }> {
   const colors = new Map<string, string>()
   const list: VaultTagInfo[] = []
   const listed = await collectPages(
     call,
     ['paper', 'tag', 'list', '--limit', String(CLI_PAGE_LIMIT)],
     'agentero paper tag list',
+    undefined,
+    signal,
   )
   if (!listed.ok) return { colors, list }
   for (const value of listed.items) {
@@ -338,25 +342,34 @@ async function scanDiskPaperCollectionFolders(
   return discovered
 }
 
-function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
+const SQLITE_DETAIL_COLUMNS = ['authors_json', 'date', 'publication', 'doi', 'arxiv_id', 'status', 'abstract'] as const
+
+const SQLITE_SUPPLEMENT_COLUMNS = [
+  'path',
+  'custom_props_json',
+  ...SQLITE_DETAIL_COLUMNS,
+  'type', 'citation_count', 'added_at', 'updated_at',
+  'volume', 'issue', 'pages', 'publisher', 'place', 'series', 'language',
+  'isbn', 'issn', 'pmid', 'pdf_url', 'html_url', 'source_url',
+  'bibtex_key', 'zotero_item_type', 'creators_json',
+] as const
+
+export function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
   const map = new Map<string, SqliteSupplement>()
   if (vault.trim() === '') return map
   const dbFile = path.join(vault, '.agentero', 'catalog.sqlite')
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(dbFile, { readOnly: true })
-    const columns = new Set(db.prepare('PRAGMA table_info(papers)').all().map(row => row.name))
-    const fields = ['authors_json','date','publication','doi','arxiv_id','status','abstract']
-    const full = fields.every(field => columns.has(field))
-    const rows = db.prepare(`
-      SELECT ${columns.has('custom_props_json') ? 'custom_props_json,' : ''}
-        ${full ? fields.join(',') + ',' : ''}
-        path, type, citation_count, added_at, updated_at,
-        volume, issue, pages, publisher, place, series, language,
-        isbn, issn, pmid, pdf_url, html_url, source_url,
-        bibtex_key, zotero_item_type, creators_json
-      FROM papers
-    `).all() as Record<string, unknown>[]
+    const columns = new Set(
+      (db.prepare('PRAGMA table_info(papers)').all() as Array<{ name?: unknown }>)
+        .map(row => (typeof row.name === 'string' ? row.name : ''))
+        .filter(Boolean),
+    )
+    if (!columns.has('path')) return map
+    const selectedCols = SQLITE_SUPPLEMENT_COLUMNS.filter(col => columns.has(col))
+    const full = SQLITE_DETAIL_COLUMNS.every(field => columns.has(field))
+    const rows = db.prepare(`SELECT ${selectedCols.join(', ')} FROM papers`).all() as Record<string, unknown>[]
     for (const r of rows) {
       const p = textOf(r.path)
       if (p === '') continue
@@ -376,13 +389,27 @@ function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
       if (full) {
         try {
           const date = textOf(r.date)
-          detail = { date, year: /^\d{4}/.exec(date)?.[0] ?? '', authors: stringsOf(JSON.parse(String(r.authors_json))),
-            venue: textOf(r.publication), doi: textOf(r.doi), arxivId: textOf(r.arxiv_id),
-            status: textOf(r.status), abstract: textOf(r.abstract), pdfAsset: null, notesAsset: null }
+          const authors = typeof r.authors_json === 'string' && r.authors_json.trim() !== ''
+            ? stringsOf(JSON.parse(r.authors_json))
+            : []
+          detail = {
+            date,
+            year: /^\d{4}/.exec(date)?.[0] ?? '',
+            authors,
+            venue: textOf(r.publication),
+            doi: textOf(r.doi),
+            arxivId: textOf(r.arxiv_id),
+            status: textOf(r.status),
+            abstract: textOf(r.abstract),
+            pdfAsset: null,
+            notesAsset: null,
+          }
         } catch { /* malformed rows fall back to paper get */ }
       }
       let desktop: Record<string, unknown> | undefined
-      try { desktop = recordOf(JSON.parse(String(r.custom_props_json ?? '{}'))) } catch { /* invalid sidecar */ }
+      if (typeof r.custom_props_json === 'string' && r.custom_props_json.trim() !== '') {
+        try { desktop = recordOf(JSON.parse(r.custom_props_json)) } catch { /* invalid sidecar */ }
+      }
       map.set(p, {
         ...(desktop ? { desktop } : {}),
         ...(detail ? { detail } : {}),
@@ -521,7 +548,7 @@ export async function queryPapers(call: CliCall, options: PaperListOptions = {})
   const query = options.query?.trim() ?? ''
   if (query !== '') args.push('--query', query)
   const limit = options.limit ?? Number.POSITIVE_INFINITY
-  const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit)
+  const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit, options.signal)
   if (!listed.ok) return listed
   const briefs: Brief[] = []
   for (const value of listed.items) {
@@ -531,7 +558,7 @@ export async function queryPapers(call: CliCall, options: PaperListOptions = {})
   const selected = briefs.slice(0, limit)
   const [found, tagData] = await Promise.all([
     mapConcurrent(selected, DETAIL_CONCURRENCY, (brief) => detailOf(call, brief)),
-    fetchVaultTags(call),
+    fetchVaultTags(call, options.signal),
   ])
   return {
     ok: true,
@@ -554,7 +581,7 @@ export async function queryEnrichedPapers(
   const query = options.query?.trim() ?? ''
   if (query !== '') args.push('--query', query)
   const limit = options.limit ?? Number.POSITIVE_INFINITY
-  const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit)
+  const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit, options.signal)
   if (!listed.ok) return listed
   const briefs: Brief[] = []
   for (const value of listed.items) {
@@ -565,7 +592,7 @@ export async function queryEnrichedPapers(
   const supplements = readCatalogSupplements(vault)
   const [found, tagData, customSchema, readingLog] = await Promise.all([
     mapConcurrent(selected, DETAIL_CONCURRENCY, async (brief) => supplements.get(brief.path)?.detail ?? detailOf(call, brief, vault)),
-    fetchVaultTags(call),
+    fetchVaultTags(call, options.signal),
     readCustomPropertiesSchema(vault),
     readPaperReadingLog(vault),
   ])
@@ -616,7 +643,6 @@ export async function queryEnrichedPapers(
     const readAt = assets.frontmatterReadAt
       ?? readingLog[brief.path]
       ?? (brief.id !== '' ? readingLog[brief.id] : undefined)
-      ?? (brief.state === 'read' ? supp?.updatedAt : undefined)
 
     const enriched: EnrichedPaperRow = {
       ...base,
@@ -696,7 +722,7 @@ export async function listPapers(
 ): Promise<PaperList> {
   const bin = await resolveCliBin(settings.agenteroBin)
   return queryPapers(
-    (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', ...args], CALL_TIMEOUT_MS, children, label),
+    (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', '--no-input', ...args], CALL_TIMEOUT_MS, children, label, undefined, options.signal),
     options,
   )
 }
@@ -709,7 +735,7 @@ export async function listEnrichedPapers(
 ): Promise<EnrichedPaperList> {
   const bin = await resolveCliBin(settings.agenteroBin)
   return queryEnrichedPapers(
-    (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', ...args], CALL_TIMEOUT_MS, children, label),
+    (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', '--no-input', ...args], CALL_TIMEOUT_MS, children, label, undefined, options.signal),
     settings.vault,
     options,
   )

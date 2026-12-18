@@ -69,6 +69,7 @@ import {
   type LibraryFilter,
   type LibraryMeta,
   type LibraryViewMode,
+  type OnlineSearchScope,
   type PaperRow,
   type PaperUpdatePatch,
   type PdfImportFile,
@@ -111,13 +112,14 @@ function message(error: unknown): string {
 export function LibraryPanel({
   t,
   loadPapers,
-  openPaper, openCitation, thumbnail,
+  openPaper, openCitation,
   openNote,
   importId,
   importBib,
   importPdfs,
   exportPapers,
   discover,
+  searchOnline,
   addTag,
   removeTag,
   deletePaper,
@@ -156,7 +158,7 @@ export function LibraryPanel({
   const [filter, setFilter] = useState<LibraryFilter>(EMPTY_FILTER)
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[] } | null>(null)
+  const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[], sourceLabel?: string } | null>(null)
   const [sortKey, setSortKey] = useState<ColumnKey>('title')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
@@ -461,7 +463,6 @@ export function LibraryPanel({
   selectedRef.current = selected
 
   const rowActions = useMemo<RowActions>(() => ({
-    thumbnail,
     onOpen: openFor,
     onOpenNotes(paper) {
       const path = paper.notesPath !== '' ? paper.notesPath : `${paper.openId}/NOTES.md`
@@ -469,8 +470,12 @@ export function LibraryPanel({
     },
     onDownload(ref) {
       void run(async () => {
-        await download(ref)
-        notify(t('downloadStarted'))
+        const outcome = await download(ref)
+        if (outcome !== undefined && !outcome.ok) {
+          notifyError(outcome.message || t('downloadUnavailable'))
+        } else {
+          notify(t('downloadStarted'))
+        }
         reload()
       })
     },
@@ -512,13 +517,14 @@ export function LibraryPanel({
       return cur.has(paper.openId) ? [...cur] : [paper.openId]
     },
   }), [
-    analyzePaper, thumbnail,
+    analyzePaper,
     copyCitation,
     deletePaper,
     download,
     filter.folder,
     handleMovePapers,
     notify,
+    notifyError,
     openFor,
     openNote,
     pushTrashUndo,
@@ -635,6 +641,15 @@ export function LibraryPanel({
     />
   )
 
+  const scopeDisplayLabel = useCallback((scope: OnlineSearchScope): string => {
+    switch (scope) {
+      case 'scholarly': return t('searchScopeScholarly')
+      case 'open-access': return t('searchScopeOpenAccess')
+      case 'biomedical': return t('searchScopeBiomedical')
+      default: return t('searchScopeAll')
+    }
+  }, [t])
+
   const actions = (
     <LibraryActions
       t={t}
@@ -647,7 +662,16 @@ export function LibraryPanel({
           notify(t('importDone', { name: text.slice(0, 80) }))
         } finally { reload() }
       })}
-      onDiscover={keyword => run(async () => { setFound({ keyword, items: await discover(keyword) }) })}
+      onDiscover={keyword => run(async () => {
+        setFound({ keyword, items: await discover(keyword), sourceLabel: t('searchModeArxiv') })
+      })}
+      onSearchOnline={searchOnline === undefined ? undefined : (query, scope) => run(async () => {
+        const result = await searchOnline(query, scope)
+        const sourceLabel = result.fallback === 'discover'
+          ? t('searchFallbackArxiv')
+          : `${t('searchModeMulti')} · ${scopeDisplayLabel(result.scope ?? scope)}`
+        setFound({ keyword: query, items: result.items, sourceLabel })
+      })}
       onImportBib={file => run(async () => {
         await importBib(await file.text())
         notify(t('bibImported'))
@@ -692,9 +716,10 @@ export function LibraryPanel({
     >
       {found === null ? null : (
         <DiscoverResults
-          key={found.keyword}
+          key={`${found.keyword}:${found.sourceLabel ?? ''}`}
           t={t}
           keyword={found.keyword}
+          sourceLabel={found.sourceLabel}
           items={found.items}
           onClose={() => { setFound(null) }}
           onImport={item => run(async () => {

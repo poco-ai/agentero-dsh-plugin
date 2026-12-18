@@ -42,8 +42,9 @@ function catalog(script: {
     const [group, action] = args
     if (group === 'paper' && action === 'list') return document({ items: script.list ?? [], next_cursor: null })
     if (group === 'paper' && action === 'get') {
-      const detail = script.details?.[args[2] ?? '']
-      return detail === undefined ? refused('paper_not_found', `No paper for ref '${args[2] ?? ''}'`) : document(detail)
+      const ref = args[2] === '--' ? (args[3] ?? '') : (args[2] ?? '')
+      const detail = script.details?.[ref]
+      return detail === undefined ? refused('paper_not_found', `No paper for ref '${ref}'`) : document(detail)
     }
     if (group === 'paper' && action === 'tag') {
       return script.tagListFails === true ? refused('vault_not_found', 'unknown vault') : document({ items: script.tags ?? [], next_cursor: null })
@@ -202,11 +203,11 @@ test('rows take authors and year from paper get and colors from the tag list', a
     { id: 'b', path: 'papers/b', title: 'Paper b', authors: [], year: '', tags: [], state: 'read', revision: 'rev-b' },
   ])
   // One `paper get` per listed row, beside the listing and the tag list.
-  assert.deepEqual(asked.map((args) => args.slice(0, 3)), [
-    ['paper', 'list', '--limit'],
-    ['paper', 'get', 'papers/a'],
-    ['paper', 'get', 'papers/b'],
-    ['paper', 'tag', 'list'],
+  assert.deepEqual(asked, [
+    ['paper', 'list', '--limit', '200'],
+    ['paper', 'get', '--', 'papers/a'],
+    ['paper', 'get', '--', 'papers/b'],
+    ['paper', 'tag', 'list', '--limit', '200'],
   ])
 })
 
@@ -241,7 +242,7 @@ test('a query is forwarded and a limit stops after the selected rows', async () 
   assert.deepEqual(asked[0], ['paper', 'list', '--limit', '200', '--query', 'atlas'])
   assert.deepEqual(listed.rows.map((row) => row.id), ['q1', 'q2'])
   assert.equal(listed.truncated, true)
-  assert.deepEqual(asked.filter((args) => args[1] === 'get').map((args) => args[2]), ['papers/q1', 'papers/q2'])
+  assert.deepEqual(asked.filter((args) => args[1] === 'get').map((args) => args.at(-1)), ['papers/q1', 'papers/q2'])
 })
 
 test('a failed listing is returned as it was', async () => {
@@ -265,7 +266,7 @@ test('the reading state changes at the listed revision', async () => {
     return document({ id: 'a', state: args.includes('unread') ? 'unread' : 'read' })
   }
   const result = await updateReadState(call, 'papers/a', false, 'rev-1')
-  assert.deepEqual(asked, [['paper', 'update', 'papers/a', '--state', 'unread', '--if-revision', 'rev-1']])
+  assert.deepEqual(asked, [['paper', 'update', '--state', 'unread', '--if-revision', 'rev-1', '--', 'papers/a']])
   assert.equal(result.ok, true)
 })
 
@@ -274,15 +275,16 @@ test('a stale revision is re-read and the update retried once', async () => {
   const call: CliCall = async (args) => {
     asked.push([...args])
     if (args[1] === 'get') return document({ id: 'a', revision: 'rev-2' })
-    return args.at(-1) === 'rev-2'
+    const revIdx = args.indexOf('--if-revision')
+    return (revIdx >= 0 ? args[revIdx + 1] : undefined) === 'rev-2'
       ? document({ id: 'a', state: 'read' })
       : refused('revision_conflict', 'The resource has changed; current revision: rev-2')
   }
   const result = await updateReadState(call, 'papers/a', true, 'rev-1')
   assert.deepEqual(asked, [
-    ['paper', 'update', 'papers/a', '--state', 'read', '--if-revision', 'rev-1'],
-    ['paper', 'get', 'papers/a'],
-    ['paper', 'update', 'papers/a', '--state', 'read', '--if-revision', 'rev-2'],
+    ['paper', 'update', '--state', 'read', '--if-revision', 'rev-1', '--', 'papers/a'],
+    ['paper', 'get', '--', 'papers/a'],
+    ['paper', 'update', '--state', 'read', '--if-revision', 'rev-2', '--', 'papers/a'],
   ])
   assert.equal(result.ok, true)
 })
@@ -307,9 +309,9 @@ test('an unreadable current revision keeps the first refusal', async () => {
 })
 
 test('recommended version gate and enriched paper rows expose folders, tags, disk assets and sqlite supplements', async () => {
-  assert.equal(RECOMMENDED_CLI_VERSION, '0.20.3')
-  assert.equal(isRecommendedVersion('0.20.1'), false)
-  assert.equal(isRecommendedVersion('0.20.3'), true)
+  assert.equal(RECOMMENDED_CLI_VERSION, '0.20.5')
+  assert.equal(isRecommendedVersion('0.20.3'), false)
+  assert.equal(isRecommendedVersion('0.20.5'), true)
   assert.deepEqual(collectPaperFolders(['papers/top', 'papers/nlp/rag/p1', 'papers/cv/p2']), [
     'papers/cv',
     'papers/nlp',

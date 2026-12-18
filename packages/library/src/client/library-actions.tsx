@@ -5,7 +5,7 @@ import { Button } from './button'
 import { controlButtonClass } from './library-columns'
 import { LibraryMenuContent, LibraryMenuItem, LibraryPopoverContent } from './library-controls'
 import { readImportableFiles } from './library-pdf-drop-surface'
-import type { LibraryT, PdfImportFile } from './papers'
+import { ONLINE_SEARCH_SCOPES, type LibraryT, type OnlineSearchScope, type PdfImportFile } from './papers'
 import { cn, controlReset } from './utils'
 
 type LibraryActionsProps = {
@@ -13,11 +13,19 @@ type LibraryActionsProps = {
   busy: boolean
   onImport: (text: string) => Promise<boolean>
   onDiscover: (keyword: string) => Promise<boolean>
+  onSearchOnline?: (query: string, scope: OnlineSearchScope) => Promise<boolean>
   onImportBib: (file: File) => Promise<boolean>
   onImportPdfs: (files: PdfImportFile[]) => Promise<boolean>
   onExport: () => void
   onOpenTrash: () => void
   onReload: () => void
+}
+
+const SCOPE_LABEL_KEYS: Record<OnlineSearchScope, 'searchScopeAll' | 'searchScopeScholarly' | 'searchScopeOpenAccess' | 'searchScopeBiomedical'> = {
+  all: 'searchScopeAll',
+  scholarly: 'searchScopeScholarly',
+  'open-access': 'searchScopeOpenAccess',
+  biomedical: 'searchScopeBiomedical',
 }
 
 /** Import drafts stay outside the catalog, so typing never re-renders paper rows. */
@@ -26,6 +34,7 @@ export function LibraryActions({
   busy,
   onImport,
   onDiscover,
+  onSearchOnline,
   onImportBib,
   onImportPdfs,
   onExport,
@@ -34,6 +43,8 @@ export function LibraryActions({
 }: LibraryActionsProps) {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<'import' | 'discover'>('import')
+  const [searchEngine, setSearchEngine] = useState<'multi' | 'arxiv'>(() => (onSearchOnline ? 'multi' : 'arxiv'))
+  const [searchScope, setSearchScope] = useState<OnlineSearchScope>('all')
   const [text, setText] = useState('')
   const [keyword, setKeyword] = useState('')
   const [pending, setPending] = useState(false)
@@ -43,6 +54,7 @@ export function LibraryActions({
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const openDiscovery = useRef(false)
   const discovering = mode === 'discover'
+  const usingMultiSearch = discovering && searchEngine === 'multi' && onSearchOnline !== undefined
   const value = discovering ? keyword : text
   const [progress, setProgress] = useState('')
   const cancel = useRef(false)
@@ -136,13 +148,53 @@ export function LibraryActions({
               <span>{t('importPdf')}</span>
             </button>
           </div>
+          {discovering && onSearchOnline !== undefined ? (
+            <div className='flex flex-wrap items-center justify-between gap-1 px-1 pb-2 text-[11px]'>
+              <div className='inline-flex items-center rounded border border-border/60 bg-muted/40 p-0.5'>
+                {(['multi', 'arxiv'] as const).map(engine => (
+                  <button
+                    key={engine}
+                    type='button'
+                    disabled={disabled}
+                    aria-pressed={searchEngine === engine}
+                    onClick={() => { setSearchEngine(engine) }}
+                    className={cn(
+                      controlReset,
+                      'cursor-pointer rounded px-1.5 py-0.5 text-[11px]',
+                      searchEngine === engine ? 'bg-background font-medium text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t(engine === 'multi' ? 'searchModeMulti' : 'searchModeArxiv')}
+                  </button>
+                ))}
+              </div>
+              {usingMultiSearch ? (
+                <select
+                  aria-label={t('searchScopeLabel')}
+                  disabled={disabled}
+                  value={searchScope}
+                  onChange={(event) => { setSearchScope(event.target.value as OnlineSearchScope) }}
+                  className='h-6 rounded border border-border bg-background px-1.5 text-[11px] text-foreground'
+                >
+                  {ONLINE_SEARCH_SCOPES.map(scope => (
+                    <option key={scope} value={scope}>{t(SCOPE_LABEL_KEYS[scope])}</option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+          ) : null}
           <form
             className='flex gap-1.5'
             onSubmit={(event) => {
               event.preventDefault()
               if (disabled || value.trim() === '') return
               setPending(true)
-              void (discovering ? onDiscover(value.trim()) : onImport(value.trim())).then((saved) => {
+              const action = usingMultiSearch
+                ? onSearchOnline(value.trim(), searchScope)
+                : discovering
+                  ? onDiscover(value.trim())
+                  : onImport(value.trim())
+              void action.then((saved) => {
                 if (!saved) return
                 if (discovering) setKeyword('')
                 else setText('')
@@ -153,8 +205,8 @@ export function LibraryActions({
             <textarea rows={discovering ? 1 : 3}
               autoFocus
               value={value}
-              placeholder={t(discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
-              aria-label={t(discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
+              placeholder={t(usingMultiSearch ? 'searchOnlinePlaceholder' : discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
+              aria-label={t(usingMultiSearch ? 'searchOnlinePlaceholder' : discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
               onChange={(event) => {
                 if (discovering) setKeyword(event.target.value)
                 else setText(event.target.value)
@@ -168,7 +220,7 @@ export function LibraryActions({
             </Button>
           </form>
           {pending ? (
-            <p className='m-0 px-1 pt-2 text-caption text-muted-foreground' role='status'>{t(discovering ? 'discovering' : 'importing')}</p>
+            <p className='m-0 px-1 pt-2 text-caption text-muted-foreground' role='status'>{t(usingMultiSearch ? 'searchingOnline' : discovering ? 'discovering' : 'importing')}</p>
           ) : null}
         </LibraryPopoverContent>
       </Popover.Root>

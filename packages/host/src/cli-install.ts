@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmod, stat as fileStat, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, stat as fileStat, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { unzipSync } from 'fflate'
@@ -25,16 +25,33 @@ const USER_AGENT = 'agentero-dsh-plugin'
 const PROBE_TIMEOUT_MS = 5_000
 const probes = new Map<string, { stamp: string, enabled: boolean }>()
 
-export async function supportsExtendedExport(bin: string): Promise<boolean> {
+async function probeHelpFlags(
+  capability: string,
+  bin: string,
+  args: readonly string[],
+  requiredFlags: readonly string[],
+): Promise<boolean> {
   const target = path.isAbsolute(bin) ? bin : await findOnPath(bin) ?? bin
-  const stat = await fileStat(target).catch(() => null)
-  const stamp = stat?.isFile() ? [target, stat.mtimeMs, stat.size, stat.ino].join(':') : ''
-  const cached = probes.get(bin)
+  const resolvedTarget = await realpath(target).catch(() => target)
+  const stat = await fileStat(resolvedTarget).catch(() => null)
+  const stamp = stat?.isFile() ? [resolvedTarget, stat.mtimeMs, stat.size, stat.ino].join(':') : ''
+  const cacheKey = `${capability}\0${bin}`
+  const cached = probes.get(cacheKey)
   if (stamp && cached?.stamp === stamp) return cached.enabled
-  const result = await runAgentero(bin, ['paper', 'export', '--help'], PROBE_TIMEOUT_MS, new Set())
-  const enabled = result.code === 0 && ['--folder','--style','--flat'].every(flag => result.stdout.includes(flag))
-  if (stamp && result.code === 0) probes.set(bin, {stamp, enabled})
+  const result = await runAgentero(bin, args, PROBE_TIMEOUT_MS, new Set())
+  const enabled = result.code === 0 && requiredFlags.every(flag => result.stdout.includes(flag))
+  if (stamp && !result.timedOut && result.spawnError === undefined) {
+    probes.set(cacheKey, { stamp, enabled })
+  }
   return enabled
+}
+
+export async function supportsExtendedExport(bin: string): Promise<boolean> {
+  return probeHelpFlags('extendedExport', bin, ['paper', 'export', '--help'], ['--folder', '--style', '--flat'])
+}
+
+export async function supportsPaperSearch(bin: string): Promise<boolean> {
+  return probeHelpFlags('paperSearch', bin, ['paper', 'search', '--help'], ['--scope', '--limit'])
 }
 const LATEST_TTL_MS = 10 * 60_000
 
@@ -47,8 +64,11 @@ export interface CliStatus {
   supported: boolean
   /** Version reported by the resolved CLI. */
   version: string | null
-  /** Oldest CLI this plugin can drive. */
+  /** True when the CLI supports extended `paper export` (`--folder`, `--style`, `--flat`). */
   extendedExport: boolean
+  /** True when the CLI supports multi-source `paper search` (`--scope`, `--limit`). */
+  paperSearch?: boolean
+  /** Oldest CLI this plugin can drive. */
   minimumVersion: string
   /** Executable the Host runs when `available`. */
   bin: string | null
@@ -531,11 +551,15 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
         ? { version: managedVersion, bin: managedPath, source: 'managed' }
         : null
   const shimPath = managedShimPath()
+  const [extendedExport, paperSearch] = resolved !== null
+    ? await Promise.all([supportsExtendedExport(resolved.bin), supportsPaperSearch(resolved.bin)])
+    : [false, false]
   return {
     available: resolved !== null,
     supported: resolved !== null && isSupportedVersion(resolved.version),
     version: resolved?.version ?? null,
-    extendedExport: resolved !== null && await supportsExtendedExport(resolved.bin),
+    extendedExport,
+    paperSearch,
     minimumVersion: MIN_CLI_VERSION,
     bin: resolved?.bin ?? null,
     source: resolved?.source ?? null,

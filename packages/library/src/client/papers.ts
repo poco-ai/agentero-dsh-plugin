@@ -80,13 +80,35 @@ export interface RelationItem {
   vaultPath: string
 }
 
+export type OnlineSearchScope = 'all' | 'scholarly' | 'open-access' | 'biomedical'
+
+export const ONLINE_SEARCH_SCOPES: readonly OnlineSearchScope[] = [
+  'all',
+  'scholarly',
+  'open-access',
+  'biomedical',
+]
+
+export interface OnlineSearchResult {
+  items: DiscoverItem[]
+  scope?: OnlineSearchScope
+  fallback?: 'discover'
+}
+
+export interface DownloadOutcome {
+  ok: boolean
+  available: string[]
+  unavailable: { id: string, message: string }[]
+  message: string
+  lines: string[]
+}
+
 export interface LibraryFace {
   notifyError(message: string): void
   /** Short success feedback, shown through the same toast as errors. */
   notify(message: string): void
   loadVault(): Promise<VaultInfo>
   loadPapers(): Promise<unknown>
-  thumbnail(ref: string, signal: AbortSignal): Promise<Blob | undefined>
   openCitation(uri: string): Promise<void>
   openPaper(id: string): boolean
   /** Open a vault-relative Markdown note; false when no notes opener is loaded. */
@@ -98,11 +120,13 @@ export interface LibraryFace {
   /** Scoped bibliography / citation export through `POST /agentero/api/export`. */
   exportPapers(request: ExportRequest): Promise<ExportResult>
   discover(keyword: string): Promise<DiscoverItem[]>
+  /** Multi-source online search (`paper search`, CLI v0.20.5+), with automatic fallback to `discover`. */
+  searchOnline?(query: string, scope?: OnlineSearchScope): Promise<OnlineSearchResult>
   addTag(ref: string, tag: string): Promise<void>
   removeTag(ref: string, tag: string): Promise<void>
   /** Delete a paper and return its trash receipt id when available. */
   deletePaper(ref: string): Promise<string>
-  download(ref: string): Promise<void>
+  download(ref: string): Promise<DownloadOutcome | void>
   /** Change the reading state of a row listed at `revision`. */
   setRead(ref: string, read: boolean, revision: string): Promise<void>
   /** Update paper catalog metadata & custom frontmatter properties. */
@@ -141,6 +165,12 @@ export interface DiscoverItem {
   title: string
   authors: string
   year: string
+  venue?: string
+  source?: string
+  citationCount?: number
+  doi?: string
+  arxivId?: string
+  url?: string
 }
 
 export interface PaperTag {
@@ -622,7 +652,7 @@ export async function getJson(url: string, request: Request = fetch): Promise<un
   return parsed
 }
 
-/** Candidates from `paper discover`: each item has an `identifier`, such as an arXiv id. */
+/** Candidates from `paper discover` or `paper search`: each item has an `identifier`, such as an arXiv id or DOI. */
 export function discoverItems(body: unknown): DiscoverItem[] {
   const items = unwrap(body)?.items
   if (!Array.isArray(items)) return []
@@ -631,13 +661,114 @@ export function discoverItems(body: unknown): DiscoverItem[] {
   for (const item of items) {
     const record = recordOf(item)
     if (record === undefined) continue
-    const id = text(record, 'identifier', 'arxivId', 'id')
+    const id = text(record, 'identifier', 'arxivId', 'doi', 'id')
     if (id === '' || seen.has(id)) continue
     seen.add(id)
     const title = text(record, 'title') || id
-    rows.push({ id, title, authors: authorsText(record.authors), year: yearOf(record) })
+    const venue = text(record, 'venue', 'publication', 'journal')
+    const source = text(record, 'source')
+    const doi = text(record, 'doi', 'DOI')
+    const arxivId = text(record, 'arxivId', 'arxiv_id', 'arxiv')
+    const url = text(record, 'url')
+    const citationCount = countOf(record)
+    rows.push({
+      id,
+      title,
+      authors: authorsText(record.authors),
+      year: yearOf(record),
+      ...(venue !== '' ? { venue } : {}),
+      ...(source !== '' ? { source } : {}),
+      ...(citationCount !== null ? { citationCount } : {}),
+      ...(doi !== '' ? { doi } : {}),
+      ...(arxivId !== '' ? { arxivId } : {}),
+      ...(url !== '' ? { url } : {}),
+    })
   }
   return rows
+}
+
+/**
+ * Multi-source online search via `POST /agentero/api/search/online`.
+ * Falls back transparently to arXiv `POST /agentero/api/discover` when the Host or CLI (< 0.20.5) lacks `paper search`.
+ */
+export async function requestOnlineSearch(
+  query: string,
+  scope: OnlineSearchScope = 'all',
+  request: Request = fetch,
+  limit = 15,
+): Promise<OnlineSearchResult> {
+  const response = await request('/agentero/api/search/online', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query, scope, limit }),
+    cache: 'no-store',
+  })
+  const parsed = await readJson(response)
+  const record = recordOf(parsed)
+  if (response.status === 404 || response.status === 501 || record?.code === 'unsupported') {
+    const fallbackBody = await postJson('/agentero/api/discover', { keyword: query }, request)
+    return { items: discoverItems(fallbackBody), fallback: 'discover' }
+  }
+  if (!response.ok) throw new Error(errorText(parsed) ?? '')
+  if (record?.ok === false) throw new Error(errorText(parsed) ?? '')
+  return { items: discoverItems(parsed), scope }
+}
+
+/**
+ * Parse `POST /agentero/api/papers/download` response (including CLI v0.20.5 structured unavailability hints).
+ * Only reports `ok: false` when the PDF asset is unavailable or every returned asset failed.
+ */
+export function parseDownloadOutcome(body: unknown): DownloadOutcome {
+  const record = unwrap(body) ?? {}
+  const summary = recordOf(record.summary)
+  const rawAssets = Array.isArray(record.assets)
+    ? record.assets
+    : Array.isArray(summary?.unavailable)
+      ? summary.unavailable
+      : []
+  const available: string[] = []
+  const unavailable: { id: string, message: string }[] = []
+  for (const item of rawAssets) {
+    const entry = recordOf(item)
+    if (entry === undefined) continue
+    const id = text(entry, 'id') || 'asset'
+    const outcome = text(entry, 'outcome')
+    const msg = text(entry, 'message')
+      || (Array.isArray(entry.lines) ? entry.lines.filter((l): l is string => typeof l === 'string' && l.trim() !== '').join('; ') : '')
+    if (outcome === 'available') {
+      available.push(id)
+    } else if (outcome === 'unavailable') {
+      unavailable.push({ id, message: msg })
+    }
+  }
+  if (available.length === 0 && Array.isArray(summary?.available)) {
+    for (const id of summary.available) {
+      if (typeof id === 'string' && id.trim() !== '') available.push(id.trim())
+    }
+  }
+  const lines = Array.isArray(record.lines)
+    ? record.lines.filter((l): l is string => typeof l === 'string' && l.trim() !== '').map(l => l.trim())
+    : Array.isArray(summary?.lines)
+      ? summary.lines.filter((l): l is string => typeof l === 'string' && l.trim() !== '').map(l => l.trim())
+      : []
+  const unavailableReasons = Array.isArray(record.unavailableReasons)
+    ? record.unavailableReasons.filter((r): r is string => typeof r === 'string' && r.trim() !== '').map(r => r.trim())
+    : Array.isArray(summary?.unavailableReasons)
+      ? summary.unavailableReasons.filter((r): r is string => typeof r === 'string' && r.trim() !== '').map(r => r.trim())
+      : unavailable.map(u => u.message).filter(Boolean)
+
+  const pdfUnavailable = unavailable.find(u => u.id.toLowerCase() === 'pdf')
+  const pdfAvailable = available.some(id => id.toLowerCase() === 'pdf')
+  const allFailed = unavailable.length > 0 && available.length === 0
+  const ok = pdfUnavailable === undefined && (!allFailed || pdfAvailable)
+
+  const message = pdfUnavailable !== undefined && pdfUnavailable.message !== ''
+    ? pdfUnavailable.message
+    : unavailableReasons.length > 0
+      ? unavailableReasons.join('; ')
+      : text(record, 'message') || text(summary ?? {}, 'message') || lines.join('; ')
+
+  return { ok, available, unavailable, message, lines }
 }
 
 /** BibTeX from `paper export`, which keeps the document in `content`. */

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { resolveCliBin, supportsExtendedExport } from './cli-install.js'
+import { resolveCliBin, supportsExtendedExport, supportsPaperSearch } from './cli-install.js'
 import { CLI_PAGE_LIMIT, collectPages, pagedCommand, runCliJson, type CliCall, type CliJson } from './cli-run.js'
+import { hostUserAgent } from './cli-version.js'
 import { within } from './notes-files.js'
 import {
   generateLocalExport,
@@ -17,7 +18,13 @@ import {
   type ExportScope,
 } from './paper-export.js'
 import { invalidatePaperDetailCache, listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
-import { parsePaperFrontmatter, recordPaperReadTimestamp, updatePaperFrontmatter } from './venue-metrics.js'
+import {
+  extractRawFrontmatterBlock,
+  migrateReadingLogPaths,
+  reattachFrontmatterBlock,
+  recordPaperReadTimestamp,
+  updatePaperFrontmatter,
+} from './venue-metrics.js'
 
 /** Network-backed CLI calls: import, download, BibTeX, arXiv discovery. */
 const NETWORK_MS = 120_000
@@ -61,6 +68,7 @@ async function catalogJson(
   label: string,
   children: Set<ChildProcess>,
   stdin?: string,
+  signal?: AbortSignal,
 ): Promise<CatalogResult> {
   const bin = await resolveCliBin(settings.agenteroBin)
   return sent(await runCliJson(bin, [
@@ -68,7 +76,7 @@ async function catalogJson(
     '--json',
     '--no-input',
     ...args,
-  ], timeoutMs, children, label, stdin))
+  ], timeoutMs, children, label, stdin, signal))
 }
 
 /** `paper import id`. `text` is an arXiv id, DOI, or URL. */
@@ -338,7 +346,7 @@ export async function exportPapers(
   if (cliArgs !== null && await supportsExtendedExport(bin)) {
     const cliRes = await runCliJson(
       bin,
-      ['--vault', settings.vault, '--json', ...cliArgs],
+      ['--vault', settings.vault, '--json', '--no-input', ...cliArgs],
       LOCAL_MS,
       children,
       'agentero paper export',
@@ -387,7 +395,7 @@ export async function changeTag(
 ): Promise<CatalogResult> {
   const res = await catalogJson(
     settings,
-    ['paper', 'tag', op === 'add' ? 'add' : 'remove', ref, '--', tag],
+    ['paper', 'tag', op === 'add' ? 'add' : 'remove', '--', ref, tag],
     LOCAL_MS,
     'agentero paper tag',
     children,
@@ -450,13 +458,14 @@ function revisionOf(data: unknown): string | undefined {
 
 export async function updateReadState(call: CliCall, ref: string, read: boolean, revision: string): Promise<CliJson> {
   const update = (token: string): Promise<CliJson> => call([
-    'paper', 'update', ref,
+    'paper', 'update',
     '--state', read ? 'read' : 'unread',
     '--if-revision', token,
+    '--', ref,
   ], 'agentero paper update')
   const first = await update(revision)
   if (first.ok || first.failure.code !== 'revision_conflict') return first
-  const current = await call(['paper', 'get', ref], 'agentero paper get')
+  const current = await call(['paper', 'get', '--', ref], 'agentero paper get')
   const token = current.ok ? revisionOf(current.data) : undefined
   return token === undefined ? first : update(token)
 }
@@ -471,7 +480,7 @@ export async function setRead(
   const bin = await resolveCliBin(settings.agenteroBin)
   const call: CliCall = (args, label) => runCliJson(
     bin,
-    ['--vault', settings.vault, '--json', ...args],
+    ['--vault', settings.vault, '--json', '--no-input', ...args],
     LOCAL_MS,
     children,
     label,
@@ -599,7 +608,7 @@ export async function updatePaperWithCall(
   if (cliFlags.length > 0) {
     let revision = patch.revision?.trim() ?? ''
     if (revision === '') {
-      const current = await call(['paper', 'get', ref], 'agentero paper get')
+      const current = await call(['paper', 'get', '--', ref], 'agentero paper get')
       if (!current.ok) {
         return { status: 502, error: current.failure.message }
       }
@@ -611,7 +620,7 @@ export async function updatePaperWithCall(
     }
 
     const runUpdate = (rev: string): Promise<CliJson> => call(
-      ['paper', 'update', ref, ...cliFlags, '--if-revision', rev],
+      ['paper', 'update', ...cliFlags, '--if-revision', rev, '--', ref],
       'agentero paper update',
     )
     const updated = await runUpdate(revision)
@@ -629,7 +638,7 @@ export async function updatePaperWithCall(
     // Only frontmatter fields (`abstract` / `customProperties`) changed; try resolving paper folder on disk or via `paper get`.
     const onDisk = await resolvePaperFolderOnDisk(vault, ref)
     if (onDisk === null) {
-      const current = await call(['paper', 'get', ref], 'agentero paper get')
+      const current = await call(['paper', 'get', '--', ref], 'agentero paper get')
       if (current.ok) {
         cliPaperData = recordOf(current.data)
         resolvedPaperRel = textOf(cliPaperData?.path)
@@ -788,15 +797,20 @@ export async function managePaperFolder(
     }
 
     await mkdir(toLexical, { recursive: true })
+    const movedPairs: { from: string, to: string }[] = []
     for (const paperPath of affectedPapers) {
       const suffix = paperPath.slice(folderRel.length + 1)
       const destPaperPath = `${toRel}/${suffix}`
       await mkdir(path.join(root, ...path.posix.dirname(destPaperPath).split('/')), { recursive: true })
-      const moved = await call(['file', 'move', paperPath, destPaperPath], 'agentero file move')
+      const moved = await call(['file', 'move', '--', paperPath, destPaperPath], 'agentero file move')
       if (!moved.ok) {
+        await migrateReadingLogPaths(settings.vault, movedPairs)
+        invalidatePaperDetailCache()
         return { status: 502, error: moved.failure.message }
       }
+      movedPairs.push({ from: paperPath, to: destPaperPath })
     }
+    await migrateReadingLogPaths(settings.vault, movedPairs)
     // Remove leftover empty source directory tree best-effort
     await removeEmptyDirTree(folderLexical, papersRoot)
     invalidatePaperDetailCache()
@@ -939,14 +953,16 @@ export async function movePapersToFolder(
       moved.push({ from: ref, to: destination })
       continue
     }
-    const res = await call(['file', 'move', ref, destination], 'agentero file move')
+    const res = await call(['file', 'move', '--', ref, destination], 'agentero file move')
     if (!res.ok) {
+      await migrateReadingLogPaths(settings.vault, moved)
       invalidatePaperDetailCache()
       return { status: 502, error: JSON.stringify({ failed: ref, moved, message: res.failure.message }) }
     }
     moved.push({ from: ref, to: destination })
   }
 
+  await migrateReadingLogPaths(settings.vault, moved)
   invalidatePaperDetailCache()
   return { status: 200, payload: { ok: true, targetFolder, moved } }
 }
@@ -1008,6 +1024,7 @@ export interface PaperRelationItem {
   citationCount: number | null
   inVault: boolean
   vaultPath: string
+  match_by?: string
 }
 
 export function normalizeDoiKey(raw: string): string {
@@ -1094,6 +1111,7 @@ function relationItemFromCli(
 
   const matchedPath = matchVault({ doi, arxivId, title, path: rawVaultPath }) || rawVaultPath
   const inVault = rec.inVault === true || rec.in_vault === true || matchedPath !== ''
+  const matchBy = textOf(rec.match_by ?? rec.matchBy)
   if (title === '' && doi === '' && arxivId === '' && matchedPath === '') return null
   return {
     title: title || doi || arxivId || matchedPath,
@@ -1105,6 +1123,7 @@ function relationItemFromCli(
     citationCount,
     inVault,
     vaultPath: matchedPath,
+    ...(matchBy !== '' ? { match_by: matchBy } : {}),
   }
 }
 
@@ -1147,6 +1166,8 @@ function parseOpenAlexWork(
   }
 }
 
+const RELATIONS_CACHE_TTL_MS = 7 * 86_400_000
+
 async function fetchOpenAlexRelations(
   vault: string,
   seed: { doi: string, arxivId: string },
@@ -1161,17 +1182,33 @@ async function fetchOpenAlexRelations(
   const cacheFile = path.join(cacheDir, `${cacheKey}.json`)
 
   try {
+    const now = Date.now()
     const cached: unknown = JSON.parse(await readFile(cacheFile, 'utf8'))
-    if (Array.isArray(cached)) {
-      return cached
+    const cachedRec = recordOf(cached)
+    if (
+      cachedRec !== undefined
+      && typeof cachedRec.cachedAt === 'number'
+      && cachedRec.cachedAt <= now
+      && now - cachedRec.cachedAt < RELATIONS_CACHE_TTL_MS
+      && Array.isArray(cachedRec.items)
+    ) {
+      return cachedRec.items
         .map(item => relationItemFromCli(item, matchVault))
         .filter((x): x is PaperRelationItem => x !== null)
     }
+    if (Array.isArray(cached)) {
+      const info = await stat(cacheFile)
+      if (info.mtimeMs <= now && now - info.mtimeMs < RELATIONS_CACHE_TTL_MS) {
+        return cached
+          .map(item => relationItemFromCli(item, matchVault))
+          .filter((x): x is PaperRelationItem => x !== null)
+      }
+    }
   } catch {
-    // Cache miss
+    // Cache miss or expired
   }
 
-  const headers = { 'user-agent': 'Agentero-DSH/0.4.0 (https://github.com/poco-ai/Agentero)' }
+  const headers = { 'user-agent': hostUserAgent() }
   const fetchJson = async (url: string): Promise<Record<string, unknown> | undefined> => {
     const response = await fetchImpl(url, {
       headers,
@@ -1228,12 +1265,21 @@ async function fetchOpenAlexRelations(
 
   try {
     await mkdir(cacheDir, { recursive: true })
-    await writeFile(cacheFile, `${JSON.stringify(items, null, 2)}\n`, 'utf8')
+    await writeFile(cacheFile, `${JSON.stringify({ cachedAt: Date.now(), items }, null, 2)}\n`, 'utf8')
   } catch {
     // Non-fatal cache write failure
   }
   return items
 }
+
+export interface PaperRelationsPayload {
+  items: PaperRelationItem[]
+  direction: PaperRelationDirection
+  coverage?: string
+  cache_state?: string
+}
+
+const WARM_RELATION_CACHE_STATES = new Set(['available', 'fresh', 'cached'])
 
 export async function getPaperRelations(
   settings: CatalogSettings,
@@ -1241,7 +1287,7 @@ export async function getPaperRelations(
   direction: PaperRelationDirection,
   children: Set<ChildProcess>,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ status: 200, payload: { items: PaperRelationItem[], direction: PaperRelationDirection } } | { status: 400 | 502, error: string }> {
+): Promise<{ status: 200, payload: PaperRelationsPayload } | { status: 400 | 502, error: string }> {
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
 
@@ -1249,7 +1295,7 @@ export async function getPaperRelations(
   const [cliRes, listed] = await Promise.all([
     pagedCommand(
       bin,
-      ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', cleanRef, '--direction', direction, '--limit', '100'],
+      ['--vault', settings.vault, '--json', '--no-input', 'paper', 'relations', '--direction', direction, '--limit', '100', '--', cleanRef],
       LOCAL_MS,
       children,
       'agentero paper relations',
@@ -1260,10 +1306,17 @@ export async function getPaperRelations(
   const vaultRows = listed.ok ? listed.rows : []
   const matchVault = buildVaultPaperMatcher(vaultRows)
 
+  const cliData = cliRes.ok ? recordOf(cliRes.data) : undefined
+  const coverage = textOf(cliData?.coverage)
+  const cacheState = textOf(cliData?.cache_state ?? cliData?.cacheState)
+  const cliMeta: { coverage?: string, cache_state?: string } = {
+    ...(coverage !== '' ? { coverage } : {}),
+    ...(cacheState !== '' ? { cache_state: cacheState } : {}),
+  }
+
   const cliItems: PaperRelationItem[] = []
   if (cliRes.ok) {
-    const data = recordOf(cliRes.data)
-    const list = Array.isArray(data?.items) ? data.items : []
+    const list = Array.isArray(cliData?.items) ? cliData.items : []
     for (const rawItem of list) {
       const parsed = relationItemFromCli(rawItem, matchVault)
       if (parsed !== null) cliItems.push(parsed)
@@ -1271,10 +1324,15 @@ export async function getPaperRelations(
   }
 
   if (cliItems.length > 0) {
-    return { status: 200, payload: { items: cliItems, direction } }
+    return { status: 200, payload: { items: cliItems, direction, ...cliMeta } }
   }
 
-  // Enrich from OpenAlex if local relation cache is empty/cold and DOI/arXiv is known.
+  // Respect warm/present CLI cache (`available`, `fresh`, `cached`) even when it genuinely holds 0 matches.
+  if (cliRes.ok && cacheState !== '' && WARM_RELATION_CACHE_STATES.has(cacheState.toLowerCase())) {
+    return { status: 200, payload: { items: [], direction, ...cliMeta } }
+  }
+
+  // Enrich from OpenAlex only when local relation cache is missing/cold and DOI/arXiv is known.
   const targetPaper = vaultRows.find(r =>
     r.path === cleanRef || r.id === cleanRef || r.path === `papers/${cleanRef}`)
   let doi = targetPaper?.doi ?? ''
@@ -1282,7 +1340,7 @@ export async function getPaperRelations(
   if (doi === '' && arxivId === '') {
     const getRes = await runCliJson(
       bin,
-      ['--vault', settings.vault, '--json', '--no-input', 'paper', 'get', cleanRef],
+      ['--vault', settings.vault, '--json', '--no-input', 'paper', 'get', '--', cleanRef],
       LOCAL_MS,
       children,
       'agentero paper get',
@@ -1297,17 +1355,25 @@ export async function getPaperRelations(
   if (doi !== '' || arxivId !== '') {
     try {
       const enriched = await fetchOpenAlexRelations(settings.vault, { doi, arxivId }, direction, matchVault, fetchImpl)
-      return { status: 200, payload: { items: enriched, direction } }
+      return {
+        status: 200,
+        payload: {
+          items: enriched,
+          direction,
+          coverage: 'openalex',
+          ...(cacheState !== '' ? { cache_state: cacheState } : {}),
+        },
+      }
     } catch {
       // Offline or timed out; return empty items cleanly rather than failing the dialog.
-      return { status: 200, payload: { items: [], direction } }
+      return { status: 200, payload: { items: [], direction, ...cliMeta } }
     }
   }
 
   if (!cliRes.ok && !listed.ok) {
     return { status: 502, error: cliRes.failure.message }
   }
-  return { status: 200, payload: { items: [], direction } }
+  return { status: 200, payload: { items: [], direction, ...cliMeta } }
 }
 
 // ---------------------------------------------------------------------------
@@ -1318,21 +1384,21 @@ export async function analyzePaperAssets(
   ref: string,
   refresh: boolean,
   children: Set<ChildProcess>,
-): Promise<{ status: 200, payload: { ok: true, assets: unknown, extractError?: string, analyzeError?: string } } | { status: 400 | 502, error: string }> {
+): Promise<{ status: 200, payload: { ok: true, partial?: boolean, assets: unknown, extractError?: string, analyzeError?: string } } | { status: 400 | 502, error: string }> {
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
 
-  // If `PAPER.md` exists with only YAML frontmatter and an empty body, force `--refresh` so CLI extracts the body.
+  // Capture the raw YAML frontmatter block losslessly before `--refresh` can overwrite `PAPER.md`.
   let shouldRefresh = refresh
-  let preservedFrontmatter: Record<string, unknown> | null = null
+  let preservedRawFrontmatter: string | null = null
   const paperDirReal = await resolvePaperFolderOnDisk(settings.vault, cleanRef)
   if (paperDirReal !== null) {
     try {
       const rawMd = await readFile(path.join(paperDirReal, 'PAPER.md'), 'utf8')
-      const parsed = parsePaperFrontmatter(rawMd)
-      if (parsed.hasFrontmatter) {
-        preservedFrontmatter = parsed.fields
-        if (parsed.body.trim() === '') shouldRefresh = true
+      const captured = extractRawFrontmatterBlock(rawMd)
+      if (captured !== null) {
+        preservedRawFrontmatter = captured.rawBlock
+        if (captured.body.trim() === '') shouldRefresh = true
       }
     } catch {
       // No PAPER.md yet
@@ -1340,18 +1406,18 @@ export async function analyzePaperAssets(
   }
 
   const bin = await resolveCliBin(settings.agenteroBin)
-  const extractArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'extract', cleanRef]
+  const extractArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'extract']
   if (shouldRefresh) extractArgs.push('--refresh')
+  extractArgs.push('--', cleanRef)
   const extracted = await runCliJson(bin, extractArgs, NETWORK_MS, children, 'agentero paper extract')
 
-  // Re-attach custom YAML frontmatter if `--refresh` overwrote `PAPER.md` without it.
-  if (extracted.ok && preservedFrontmatter !== null && Object.keys(preservedFrontmatter).length > 0 && paperDirReal !== null) {
+  // Re-attach the exact captured YAML frontmatter block if extraction overwrote `PAPER.md` without it.
+  if (extracted.ok && preservedRawFrontmatter !== null && paperDirReal !== null) {
     try {
       const paperMdFile = path.join(paperDirReal, 'PAPER.md')
       const freshMd = await readFile(paperMdFile, 'utf8')
-      const parsedFresh = parsePaperFrontmatter(freshMd)
-      if (!parsedFresh.hasFrontmatter) {
-        const merged = updatePaperFrontmatter(freshMd, { customProperties: preservedFrontmatter })
+      const merged = reattachFrontmatterBlock(freshMd, preservedRawFrontmatter)
+      if (merged !== freshMd) {
         await writeFile(paperMdFile, merged, 'utf8')
       }
     } catch {
@@ -1359,46 +1425,450 @@ export async function analyzePaperAssets(
     }
   }
 
-  // Try `paper analyze` as well when configured; fall back cleanly to `paper extract` result.
-  const analyzeArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'analyze', cleanRef]
+  // Try `paper analyze` as well when configured; surface partial failure cleanly rather than masking it.
+  const analyzeArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'analyze']
   if (refresh) analyzeArgs.push('--refresh')
+  analyzeArgs.push('--', cleanRef)
   const analyzed = await runCliJson(bin, analyzeArgs, NETWORK_MS, children, 'agentero paper analyze')
 
   if (!extracted.ok && !analyzed.ok) {
-    return { status: 502, error: extracted.failure.message }
+    const extMsg = extracted.failure.message
+    const anaMsg = analyzed.failure.message
+    const combined = anaMsg !== '' && anaMsg !== extMsg
+      ? `Extract: ${extMsg}; Analyze: ${anaMsg}`
+      : extMsg
+    return { status: 502, error: combined }
   }
 
   invalidatePaperDetailCache()
   const extractRec = extracted.ok ? recordOf(extracted.data) : undefined
   const analyzeRec = analyzed.ok ? recordOf(analyzed.data) : undefined
   const assets = analyzeRec?.assets ?? extractRec?.assets ?? analyzeRec ?? extractRec ?? {}
-  return { status: 200, payload: {
-    ok: true, assets,
-    ...(!extracted.ok && { extractError: extracted.failure.message }),
-    ...(!analyzed.ok && { analyzeError: analyzed.failure.message }),
-  } }
+  const partial = !extracted.ok || !analyzed.ok
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      ...(partial ? { partial: true } : {}),
+      assets,
+      ...(!extracted.ok ? { extractError: extracted.failure.message } : {}),
+      ...(!analyzed.ok ? { analyzeError: analyzed.failure.message } : {}),
+    },
+  }
 }
 
-/** Download the missing assets of a paper already in the catalog. */
-export function downloadPaper(
+// ---------------------------------------------------------------------------
+// CLI v0.20.5: Download structured failure hints, Multi-Source Search, Discover, Note Fetch, Vault Health
+
+export interface DownloadAssetOutcome {
+  id: string
+  outcome: string
+  message?: string
+  lines?: string[]
+}
+
+export interface DownloadPaperSummary {
+  paper: string
+  available: string[]
+  unavailable: DownloadAssetOutcome[]
+  unavailableReasons: string[]
+  lines: string[]
+  message: string
+}
+
+export function parseDownloadPayload(data: unknown, fallbackRef: string): {
+  paper: string
+  assets: DownloadAssetOutcome[]
+  lines: string[]
+  summary: DownloadPaperSummary
+} {
+  const rec = recordOf(data)
+  const paper = textOf(rec?.paper) || fallbackRef
+  const topLines = Array.isArray(rec?.lines)
+    ? rec.lines.filter((line): line is string => typeof line === 'string' && line.trim() !== '').map(line => line.trim())
+    : []
+  const rawAssets = Array.isArray(rec?.assets) ? rec.assets : []
+  const assets: DownloadAssetOutcome[] = []
+  for (const item of rawAssets) {
+    const entry = recordOf(item)
+    if (entry === undefined) continue
+    const id = textOf(entry.id)
+    const outcome = textOf(entry.outcome)
+    if (id === '' && outcome === '') continue
+    const msg = textOf(entry.message)
+    const itemLines = Array.isArray(entry.lines)
+      ? entry.lines.filter((line): line is string => typeof line === 'string' && line.trim() !== '').map(line => line.trim())
+      : undefined
+    assets.push({
+      id: id || 'asset',
+      outcome: outcome || 'unknown',
+      ...(msg !== '' ? { message: msg } : {}),
+      ...(itemLines !== undefined && itemLines.length > 0 ? { lines: itemLines } : {}),
+    })
+  }
+
+  const available = assets.filter(a => a.outcome === 'available').map(a => a.id)
+  const unavailable = assets.filter(a => a.outcome === 'unavailable')
+  const unavailableReasons: string[] = []
+  for (const asset of unavailable) {
+    if (asset.message && asset.message !== '') {
+      unavailableReasons.push(asset.message)
+      continue
+    }
+    if (asset.lines && asset.lines.length > 0) {
+      unavailableReasons.push(asset.lines.join('; '))
+      continue
+    }
+    const matchingLine = topLines.find(line => line.toLowerCase().startsWith(`${asset.id.toLowerCase()} `))
+    if (matchingLine !== undefined) {
+      const cleaned = matchingLine.replace(new RegExp(`^${asset.id}\\s+unavailable\\s*(?:[—–:-]+\\s*)?`, 'i'), '').trim()
+      unavailableReasons.push(cleaned || matchingLine)
+      continue
+    }
+    unavailableReasons.push(`${asset.id} unavailable`)
+  }
+
+  const lines = topLines.length > 0
+    ? topLines
+    : assets.map(a => (a.message ? `${a.id}  ${a.outcome} — ${a.message}` : `${a.id}  ${a.outcome}`))
+  const uniqueReasons = [...new Set(unavailableReasons)]
+  const message = uniqueReasons.join('; ')
+
+  return {
+    paper,
+    assets,
+    lines,
+    summary: {
+      paper,
+      available,
+      unavailable,
+      unavailableReasons: uniqueReasons,
+      lines,
+      message,
+    },
+  }
+}
+
+export interface DownloadPaperOptions {
+  asset?: 'pdf' | 'tex'
+  refresh?: boolean
+  signal?: AbortSignal
+}
+
+/** Download the requested or missing assets of a paper and surface v0.20.5 structured unavailability hints. */
+export async function downloadPaperPdf(
   settings: CatalogSettings,
   ref: string,
   children: Set<ChildProcess>,
-): Promise<CatalogResult> {
-  return catalogJson(settings, ['paper', 'download', ref], NETWORK_MS, 'agentero paper download', children)
+  options: DownloadPaperOptions = {},
+): Promise<{ status: 200, payload: Record<string, unknown> & { summary: DownloadPaperSummary, unavailableReasons: string[], message: string, lines: string[] } } | { status: 400 | 502, error: string }> {
+  const cleanRef = ref.trim()
+  if (cleanRef === '') return { status: 400, error: 'ref is required' }
+  const args = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'download']
+  if (options.asset === 'pdf' || options.asset === 'tex') args.push('--asset', options.asset)
+  if (options.refresh === true) args.push('--refresh')
+  args.push('--', cleanRef)
+
+  const bin = await resolveCliBin(settings.agenteroBin)
+  const res = await runCliJson(bin, args, NETWORK_MS, children, 'agentero paper download', undefined, options.signal)
+  if (!res.ok) return { status: 502, error: res.failure.message }
+  invalidatePaperDetailCache()
+
+  const rawRec = recordOf(res.data) ?? {}
+  const parsed = parseDownloadPayload(res.data, cleanRef)
+  return {
+    status: 200,
+    payload: {
+      ...rawRec,
+      paper: parsed.paper,
+      assets: parsed.assets,
+      lines: parsed.lines,
+      summary: parsed.summary,
+      unavailableReasons: parsed.summary.unavailableReasons,
+      message: parsed.summary.message,
+    },
+  }
 }
 
-/** Rank a short arXiv list for one keyword. Already-imported ids are dropped by the CLI. */
+/** Download the missing assets of a paper already in the catalog (raw JSON wrapper around {@link downloadPaperPdf}). */
+export async function downloadPaper(
+  settings: CatalogSettings,
+  ref: string,
+  children: Set<ChildProcess>,
+  options: DownloadPaperOptions = {},
+): Promise<CatalogResult> {
+  const res = await downloadPaperPdf(settings, ref, children, options)
+  if (res.status !== 200) return { status: 502, error: res.error }
+  return { status: 200, raw: JSON.stringify(res.payload) }
+}
+
+export type OnlineSearchScope = 'all' | 'scholarly' | 'open-access' | 'biomedical'
+
+export const ONLINE_SEARCH_SCOPES: readonly OnlineSearchScope[] = [
+  'all',
+  'scholarly',
+  'open-access',
+  'biomedical',
+]
+
+export interface OnlineSearchOptions {
+  query: string
+  scope?: OnlineSearchScope
+  limit?: number
+  signal?: AbortSignal
+}
+
+/** Multi-source concurrent paper search (`agentero paper search`, CLI v0.20.5+). */
+export async function searchOnlinePapers(
+  settings: CatalogSettings,
+  options: OnlineSearchOptions,
+  children: Set<ChildProcess>,
+): Promise<
+  | { status: 200, payload: { items: unknown[], query: string, scope: OnlineSearchScope } }
+  | { status: 400 | 501 | 502, error: string, code?: string }
+> {
+  const query = options.query.trim()
+  if (query === '') return { status: 400, error: 'query is required' }
+  const rawScope = options.scope ?? 'all'
+  if (!(ONLINE_SEARCH_SCOPES as readonly string[]).includes(rawScope)) {
+    return { status: 400, error: `invalid scope: ${String(rawScope)}` }
+  }
+  const scope = rawScope as OnlineSearchScope
+  const rawLimit = options.limit ?? 10
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.trunc(rawLimit))) : 10
+
+  const bin = await resolveCliBin(settings.agenteroBin)
+  if (!await supportsPaperSearch(bin)) {
+    return {
+      status: 501,
+      error: 'paper search requires Agentero CLI 0.20.5 or newer',
+      code: 'unsupported',
+    }
+  }
+
+  const args: string[] = []
+  if (settings.vault.trim() !== '') args.push('--vault', settings.vault)
+  args.push('--json', '--no-input', 'paper', 'search', '--scope', scope, '--limit', String(limit), '--', query)
+
+  const res = await runCliJson(bin, args, NETWORK_MS, children, 'agentero paper search', undefined, options.signal)
+  if (!res.ok) return { status: 502, error: res.failure.message, ...(res.failure.code ? { code: res.failure.code } : {}) }
+  const rec = recordOf(res.data)
+  const items = Array.isArray(rec?.items) ? rec.items : []
+  return { status: 200, payload: { items, query, scope } }
+}
+
+export interface DiscoverArxivOptions {
+  keyword?: string
+  keywords?: readonly string[]
+  categories?: readonly string[]
+  match?: 'all' | 'any'
+  since?: string
+  until?: string
+  limit?: number
+  candidates?: number
+  rank?: 'lexical' | 'hybrid'
+  includeKnown?: boolean
+  signal?: AbortSignal
+}
+
+/** Rank an arXiv list by keywords/categories. Already-imported ids are dropped unless `includeKnown` is true. */
 export function discoverArxiv(
   settings: CatalogSettings,
-  keyword: string,
+  keywordOrOptions: string | DiscoverArxivOptions,
   children: Set<ChildProcess>,
 ): Promise<CatalogResult> {
+  const opts: DiscoverArxivOptions = typeof keywordOrOptions === 'string'
+    ? { keyword: keywordOrOptions }
+    : keywordOrOptions
+  const args: string[] = ['paper', 'discover']
+  const seenKeywords = new Set<string>()
+  const pushKeyword = (raw: string | undefined): void => {
+    const kw = raw?.trim() ?? ''
+    if (kw !== '' && !seenKeywords.has(kw)) {
+      seenKeywords.add(kw)
+      args.push('--keyword', kw)
+    }
+  }
+  pushKeyword(opts.keyword)
+  if (Array.isArray(opts.keywords)) {
+    for (const kw of opts.keywords) pushKeyword(kw)
+  }
+  if (Array.isArray(opts.categories)) {
+    for (const cat of opts.categories) {
+      const cleaned = cat.trim()
+      if (cleaned !== '') args.push('--category', cleaned)
+    }
+  }
+  if (opts.match === 'all' || opts.match === 'any') args.push('--match', opts.match)
+  if (opts.since !== undefined && opts.since.trim() !== '') args.push('--since', opts.since.trim())
+  if (opts.until !== undefined && opts.until.trim() !== '') args.push('--until', opts.until.trim())
+  const limit = opts.limit !== undefined && Number.isFinite(opts.limit)
+    ? Math.max(1, Math.min(100, Math.trunc(opts.limit)))
+    : 8
+  args.push('--limit', String(limit))
+  if (opts.candidates !== undefined && Number.isFinite(opts.candidates)) {
+    const candidates = Math.max(limit, Math.min(500, Math.trunc(opts.candidates)))
+    args.push('--candidates', String(candidates))
+  }
+  if (opts.rank === 'lexical' || opts.rank === 'hybrid') args.push('--rank', opts.rank)
+  if (opts.includeKnown === true) args.push('--include-known')
+
   return catalogJson(
     settings,
-    ['paper', 'discover', '--keyword', keyword, '--limit', '8'],
+    args,
     NETWORK_MS,
     'agentero paper discover',
     children,
+    undefined,
+    opts.signal,
   )
+}
+
+/** Fetch online reading notes (e.g. Cool Papers) into `NOTES.md` via `agentero paper note fetch`. */
+export async function fetchPaperNote(
+  settings: CatalogSettings,
+  ref: string,
+  children: Set<ChildProcess>,
+  signal?: AbortSignal,
+): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 502, error: string }> {
+  const cleanRef = ref.trim()
+  if (cleanRef === '') return { status: 400, error: 'ref is required' }
+  const bin = await resolveCliBin(settings.agenteroBin)
+  const res = await runCliJson(
+    bin,
+    ['--vault', settings.vault, '--json', '--no-input', 'paper', 'note', 'fetch', '--', cleanRef],
+    NETWORK_MS,
+    children,
+    'agentero paper note fetch',
+    undefined,
+    signal,
+  )
+  if (!res.ok) return { status: 502, error: res.failure.message }
+  invalidatePaperDetailCache()
+  const rec = recordOf(res.data) ?? {}
+  return { status: 200, payload: rec }
+}
+
+export type VaultCheckArea = 'catalog' | 'links' | 'aliases' | 'annotations'
+
+export const VAULT_CHECK_AREAS: readonly VaultCheckArea[] = ['catalog', 'links', 'aliases', 'annotations']
+
+export interface VaultCheckOptions {
+  area?: VaultCheckArea | readonly VaultCheckArea[]
+  under?: string
+  signal?: AbortSignal
+}
+
+export interface VaultCheckPayload {
+  ok: boolean
+  findings: unknown[]
+  message?: string
+}
+
+/**
+ * Inspect vault integrity via `agentero vault check`.
+ * Handles exit code 1 with `code: 'doctor_issues'` as structured `{ ok: false, findings }` instead of a 502 error.
+ */
+export async function checkVault(
+  settings: CatalogSettings,
+  options: VaultCheckOptions,
+  children: Set<ChildProcess>,
+): Promise<{ status: 200, payload: VaultCheckPayload } | { status: 400 | 502, error: string }> {
+  const areasRaw = options.area === undefined
+    ? []
+    : Array.isArray(options.area)
+      ? options.area
+      : [options.area]
+  const areas: VaultCheckArea[] = []
+  for (const raw of areasRaw) {
+    const value = typeof raw === 'string' ? raw.trim() : ''
+    if (value === '') continue
+    if (!(VAULT_CHECK_AREAS as readonly string[]).includes(value)) {
+      return { status: 400, error: `invalid check area: ${value}` }
+    }
+    if (!areas.includes(value as VaultCheckArea)) areas.push(value as VaultCheckArea)
+  }
+
+  const under = options.under?.trim() ?? ''
+  if (under !== '') {
+    const normalizedUnder = under.replaceAll('\\', '/')
+    if (path.isAbsolute(under) || normalizedUnder.startsWith('/') || normalizedUnder.split('/').some(s => s === '..')) {
+      return { status: 400, error: 'under must be a safe vault-relative path' }
+    }
+    if (areas.length > 0 && !(areas.length === 1 && areas[0] === 'links')) {
+      return { status: 400, error: '--under requires area=links' }
+    }
+  }
+
+  const args = ['--vault', settings.vault, '--json', '--no-input', 'vault', 'check']
+  for (const area of areas) args.push('--area', area)
+  if (under !== '') args.push('--under', under)
+
+  const bin = await resolveCliBin(settings.agenteroBin)
+  const res = await runCliJson(bin, args, LOCAL_MS, children, 'agentero vault check', undefined, options.signal)
+  if (res.ok) {
+    const rec = recordOf(res.data)
+    const findings = Array.isArray(rec?.findings) ? rec.findings : []
+    const ok = typeof rec?.ok === 'boolean' ? rec.ok : findings.length === 0
+    return { status: 200, payload: { ok, findings } }
+  }
+  if (res.failure.code === 'doctor_issues') {
+    const details = recordOf(res.failure.details)
+    const findings = Array.isArray(details?.findings) ? details.findings : []
+    return {
+      status: 200,
+      payload: {
+        ok: false,
+        findings,
+        ...(res.failure.message !== '' ? { message: res.failure.message } : {}),
+      },
+    }
+  }
+  return { status: 502, error: res.failure.message }
+}
+
+export type VaultRepairArea = 'aliases' | 'annotations' | 'duplicate-records'
+
+export const VAULT_REPAIR_AREAS: readonly VaultRepairArea[] = ['aliases', 'annotations', 'duplicate-records']
+
+export interface VaultRepairOptions {
+  area: VaultRepairArea
+  apply?: boolean
+  dryRun?: boolean
+  signal?: AbortSignal
+}
+
+/** Preview (`--dry-run`, default) or apply (`--apply`) a vault repair via `agentero vault repair`. */
+export async function repairVault(
+  settings: CatalogSettings,
+  options: VaultRepairOptions,
+  children: Set<ChildProcess>,
+): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 502, error: string }> {
+  const area = typeof options.area === 'string' ? options.area.trim() : ''
+  if (!(VAULT_REPAIR_AREAS as readonly string[]).includes(area)) {
+    return { status: 400, error: `invalid repair area: ${area}` }
+  }
+  const shouldApply = options.apply === true && options.dryRun !== true
+  const args = [
+    '--vault', settings.vault,
+    '--json',
+    '--no-input',
+    'vault', 'repair',
+    shouldApply ? '--apply' : '--dry-run',
+    '--', area,
+  ]
+
+  const bin = await resolveCliBin(settings.agenteroBin)
+  const res = await runCliJson(bin, args, LOCAL_MS, children, 'agentero vault repair', undefined, options.signal)
+  if (!res.ok) return { status: 502, error: res.failure.message }
+  if (shouldApply) invalidatePaperDetailCache()
+  const rec = recordOf(res.data) ?? {}
+  return {
+    status: 200,
+    payload: {
+      ...rec,
+      applied: typeof rec.applied === 'boolean' ? rec.applied : shouldApply,
+      items: Array.isArray(rec.items) ? rec.items : [],
+    },
+  }
 }

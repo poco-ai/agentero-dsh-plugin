@@ -318,13 +318,20 @@ const savePapers = (list) => {
 }
 
 if (rest[0] === '--version' || rest[0] === '-V') {
-  console.log('agentero 0.20.3')
+  console.log('agentero 0.20.5')
+  saveState()
+  process.exit(0)
+}
+
+if (rest[0] === 'paper' && rest[1] === 'search' && rest.includes('--help')) {
+  console.log('Usage: agentero paper search [OPTIONS] <query>\\n  --scope <scope>\\n  --limit <limit>')
   saveState()
   process.exit(0)
 }
 
 if (rest[0] === 'vault' && rest[1] === 'create') {
-  const target = rest[2]
+  const sep = rest.indexOf('--')
+  const target = sep >= 0 ? rest[sep + 1] : rest[2]
   fs.mkdirSync(path.join(target, '.agentero'), { recursive: true })
   fs.mkdirSync(path.join(target, 'papers'), { recursive: true })
   fs.mkdirSync(path.join(target, 'notes'), { recursive: true })
@@ -347,7 +354,8 @@ if (rest[0] === 'paper' && rest[1] === 'tag' && rest[2] === 'list') {
 }
 
 if (rest[0] === 'paper' && rest[1] === 'get') {
-  const ref = rest[2]
+  const sep = rest.indexOf('--')
+  const ref = sep >= 0 ? rest[sep + 1] : rest[2]
   const found = loadPapers().find(p => p.path === ref || p.id === ref || p.path === 'papers/' + ref)
   saveState()
   if (!found) {
@@ -404,7 +412,9 @@ if (rest[0] === 'paper' && rest[1] === 'import' && rest[2] === 'pdf') {
 }
 
 if (rest[0] === 'paper' && rest[1] === 'update') {
-  const ref = rest[2]
+  const sep = rest.indexOf('--')
+  const ref = sep >= 0 ? rest[sep + 1] : rest[2]
+  const flagSlice = sep >= 0 ? rest.slice(2, sep) : rest.slice(3)
   const papers = loadPapers()
   const idx = papers.findIndex(p => p.path === ref || p.id === ref)
   if (idx < 0) {
@@ -413,8 +423,8 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
     process.exit(1)
   }
   const row = papers[idx]
-  const revIdx = rest.indexOf('--if-revision')
-  const givenRev = revIdx >= 0 ? rest[revIdx + 1] : ''
+  const revIdx = flagSlice.indexOf('--if-revision')
+  const givenRev = revIdx >= 0 ? flagSlice[revIdx + 1] : ''
   if (givenRev !== row.revision) {
     saveState()
     console.error(JSON.stringify({ error: { code: 'revision_conflict', message: 'conflict' } }))
@@ -422,18 +432,18 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
   }
   const newAuthors = []
   let touchedAuthors = false
-  for (let i = 3; i < rest.length; i += 1) {
-    const flag = rest[i]
-    if (flag === '--title') row.title = rest[++i]
-    else if (flag === '--venue') row.venue = rest[++i]
-    else if (flag === '--date') row.date = rest[++i]
-    else if (flag === '--doi') row.doi = rest[++i]
-    else if (flag === '--arxiv') row.arxiv = rest[++i]
-    else if (flag === '--status') row.status = rest[++i]
-    else if (flag === '--state') row.state = rest[++i]
-    else if (flag === '--author') { touchedAuthors = true; newAuthors.push(rest[++i]) }
+  for (let i = 0; i < flagSlice.length; i += 1) {
+    const flag = flagSlice[i]
+    if (flag === '--title') row.title = flagSlice[++i]
+    else if (flag === '--venue') row.venue = flagSlice[++i]
+    else if (flag === '--date') row.date = flagSlice[++i]
+    else if (flag === '--doi') row.doi = flagSlice[++i]
+    else if (flag === '--arxiv') row.arxiv = flagSlice[++i]
+    else if (flag === '--status') row.status = flagSlice[++i]
+    else if (flag === '--state') row.state = flagSlice[++i]
+    else if (flag === '--author') { touchedAuthors = true; newAuthors.push(flagSlice[++i]) }
     else if (flag === '--clear') {
-      const target = rest[++i]
+      const target = flagSlice[++i]
       if (target === 'authors') { touchedAuthors = true; newAuthors.length = 0 }
       else if (target === 'venue') row.venue = ''
       else if (target === 'doi') row.doi = ''
@@ -448,8 +458,9 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
 }
 
 if (rest[0] === 'file' && rest[1] === 'move') {
-  const from = rest[2]
-  const to = rest[3]
+  const sep = rest.indexOf('--')
+  const from = sep >= 0 ? rest[sep + 1] : rest[2]
+  const to = sep >= 0 ? rest[sep + 2] : rest[3]
   const papers = loadPapers()
   for (const p of papers) {
     if (p.path === from) {
@@ -532,8 +543,10 @@ if (rest[0] === 'paper' && rest[1] === 'relations') {
 }
 
 if (rest[0] === 'paper' && (rest[1] === 'extract' || rest[1] === 'analyze')) {
+  const sep = rest.indexOf('--')
+  const ref = sep >= 0 ? rest[sep + 1] : rest[2]
   saveState()
-  console.log(JSON.stringify({ paper: rest[2], assets: { markdown: 'PAPER.md' } }))
+  console.log(JSON.stringify({ paper: ref, assets: { markdown: 'PAPER.md' } }))
   process.exit(0)
 }
 

@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module'
+
 /**
  * Oldest Agentero CLI this plugin can drive. Release 0.18 replaced every
  * command with a generated catalog (`agentero-core/src/ops/cli.json`), moved
@@ -5,8 +7,29 @@
  */
 export const MIN_CLI_VERSION = '0.18.0'
 
-/** Version is advisory. Probe export flags independently. */
-export const RECOMMENDED_CLI_VERSION = '0.20.3'
+/**
+ * Advisory target version for full feature parity.
+ * Extended `paper export` (`--folder`/`--style`/`--flat`) shipped in 0.20.4;
+ * `paper search`, structured `paper download` failure hints, `--fields`, and
+ * `--dry-run` shipped in 0.20.5. Probe optional capabilities independently.
+ */
+export const RECOMMENDED_CLI_VERSION = '0.20.5'
+
+const require = createRequire(import.meta.url)
+
+/** Version of `agentero-dsh-host` read once from `package.json`. */
+export const HOST_PACKAGE_VERSION: string = (() => {
+  try {
+    const pkg = require('../package.json') as { version?: unknown }
+    return typeof pkg.version === 'string' && pkg.version.trim() !== '' ? pkg.version.trim() : '0.3.0'
+  } catch {
+    return '0.3.0'
+  }
+})()
+
+export function hostUserAgent(contact = 'https://github.com/poco-ai/Agentero'): string {
+  return `Agentero-DSH/${HOST_PACKAGE_VERSION} (${contact})`
+}
 
 export function normalizeVersion(raw: string): string {
   return raw.trim().replace(/^v/, '')

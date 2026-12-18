@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
+import { isMap, parseDocument } from 'yaml'
 
 export type CustomPropertyType = 'text' | 'number' | 'select' | 'checkbox' | 'url'
 
@@ -309,14 +310,57 @@ export interface ParsedPaperFrontmatter {
   body: string
 }
 
-export function parsePaperFrontmatter(markdown: string): ParsedPaperFrontmatter {
+interface SplitFrontmatterResult {
+  hasFrontmatter: boolean
+  rawBlock: string
+  yamlText: string
+  body: string
+  source: string
+}
+
+function splitFrontmatter(markdown: string): SplitFrontmatterResult {
   const source = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(source)
-  if (match === null) {
-    return { hasFrontmatter: false, fields: {}, body: source }
+  const nonEmpty = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(source)
+  if (nonEmpty !== null) {
+    return {
+      hasFrontmatter: true,
+      rawBlock: nonEmpty[0],
+      yamlText: nonEmpty[1] ?? '',
+      body: source.slice(nonEmpty[0].length),
+      source,
+    }
   }
-  const yamlBlock = match[1] ?? ''
-  const body = source.slice(match[0].length)
+  const empty = /^---[ \t]*\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(source)
+  if (empty !== null) {
+    return {
+      hasFrontmatter: true,
+      rawBlock: empty[0],
+      yamlText: '',
+      body: source.slice(empty[0].length),
+      source,
+    }
+  }
+  return { hasFrontmatter: false, rawBlock: '', yamlText: '', body: source, source }
+}
+
+/** Capture the exact opening YAML frontmatter block (BOM stripped) so re-extraction can restore it losslessly. */
+export function extractRawFrontmatterBlock(markdown: string): { rawBlock: string, body: string } | null {
+  const split = splitFrontmatter(markdown)
+  if (!split.hasFrontmatter) return null
+  const rawBlock = split.rawBlock.endsWith('\n') ? split.rawBlock : `${split.rawBlock}\n`
+  return { rawBlock, body: split.body }
+}
+
+/** Re-attach a previously captured raw YAML frontmatter block when fresh markdown lacks frontmatter. */
+export function reattachFrontmatterBlock(freshMarkdown: string, rawBlock: string): string {
+  const split = splitFrontmatter(freshMarkdown)
+  if (split.hasFrontmatter) return split.source
+  const normalizedBlock = rawBlock.charCodeAt(0) === 0xfeff ? rawBlock.slice(1) : rawBlock
+  const prefix = normalizedBlock.endsWith('\n') ? normalizedBlock : `${normalizedBlock}\n`
+  return `${prefix}${split.source}`
+}
+
+function parseFrontmatterFallbackLines(yamlBlock: string): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   const lines = yamlBlock.split(/\r?\n/)
   let i = 0
@@ -363,7 +407,32 @@ export function parsePaperFrontmatter(markdown: string): ParsedPaperFrontmatter 
     fields[key] = parseYamlScalar(rest)
     i += 1
   }
-  return { hasFrontmatter: true, fields, body }
+  return fields
+}
+
+export function parsePaperFrontmatter(markdown: string): ParsedPaperFrontmatter {
+  const split = splitFrontmatter(markdown)
+  if (!split.hasFrontmatter) {
+    return { hasFrontmatter: false, fields: {}, body: split.body }
+  }
+  if (split.yamlText.trim() === '') {
+    return { hasFrontmatter: true, fields: {}, body: split.body }
+  }
+  const doc = parseDocument(split.yamlText)
+  if (doc.errors.length === 0) {
+    const js = doc.toJS() as unknown
+    if (js !== null && typeof js === 'object' && !Array.isArray(js)) {
+      const fields: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(js as Record<string, unknown>)) {
+        fields[key] = value === null || value === undefined ? '' : value
+      }
+      return { hasFrontmatter: true, fields, body: split.body }
+    }
+    if (js === null || js === undefined) {
+      return { hasFrontmatter: true, fields: {}, body: split.body }
+    }
+  }
+  return { hasFrontmatter: true, fields: parseFrontmatterFallbackLines(split.yamlText), body: split.body }
 }
 
 export function extractCustomPropertiesFromFrontmatter(
@@ -388,8 +457,6 @@ export function extractCustomPropertiesFromFrontmatter(
   return out
 }
 
-import { parseDocument } from 'yaml'
-
 export function updatePaperFrontmatter(
   existingMarkdown: string,
   patch: {
@@ -398,21 +465,27 @@ export function updatePaperFrontmatter(
     customProperties?: Record<string, unknown>
   },
 ): string {
-  const parsed = parsePaperFrontmatter(existingMarkdown)
-  const fields: Record<string, unknown> = { ...parsed.fields }
+  const split = splitFrontmatter(existingMarkdown)
+  if (split.source.startsWith('---') && !split.hasFrontmatter) {
+    throw new Error('Invalid frontmatter')
+  }
+  const doc = parseDocument(split.hasFrontmatter ? split.yamlText : '')
+  if (doc.errors.length > 0) {
+    throw new Error('Invalid frontmatter')
+  }
 
   if (patch.abstract !== undefined) {
     const trimmed = patch.abstract.trim()
-    if (trimmed === '') delete fields.abstract
-    else fields.abstract = trimmed
+    if (trimmed === '') doc.delete('abstract')
+    else doc.set('abstract', trimmed)
   }
 
   if (patch.readAt !== undefined) {
     if (patch.readAt === null || patch.readAt.trim() === '') {
-      delete fields.read_at
-      delete fields.readAt
+      doc.delete('read_at')
+      doc.delete('readAt')
     } else {
-      fields.readAt = patch.readAt.trim()
+      doc.set('readAt', patch.readAt.trim())
     }
   }
 
@@ -421,25 +494,19 @@ export function updatePaperFrontmatter(
       const key = rawKey.trim()
       if (!/^[A-Za-z0-9_.-]+$/.test(key)) continue
       if (value === null || value === undefined || value === '') {
-        delete fields[key]
+        doc.delete(key)
       } else {
-        fields[key] = value
+        doc.set(key, value)
       }
     }
   }
 
-  const match = /^---[ \t]*\r?\n([\s\S]*?)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m.exec(existingMarkdown)
-  if (existingMarkdown.startsWith('---') && !parsed.hasFrontmatter) throw new Error('Invalid frontmatter')
-  const doc = parseDocument(parsed.hasFrontmatter && match ? match[1] ?? '' : '')
-  if (doc.errors.length) throw new Error('Invalid frontmatter')
-  for (const key of Object.keys(parsed.fields)) {
-    if (!Object.hasOwn(fields, key)) doc.delete(key)
+  if (!doc.contents || (isMap(doc.contents) && doc.contents.items.length === 0 && !doc.commentBefore && !doc.comment)) {
+    return split.body
   }
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== parsed.fields[key]) doc.set(key, value)
-  }
-  if (!doc.contents) return parsed.body
-  return '---\n' + doc.toString({ lineWidth: 0 }) + '---\n' + parsed.body
+  const serialized = doc.toString({ lineWidth: 0 })
+  const yamlBody = serialized.endsWith('\n') ? serialized : `${serialized}\n`
+  return `---\n${yamlBody}---\n${split.body}`
 }
 
 // ---------------------------------------------------------------------------
@@ -547,13 +614,30 @@ export async function readPaperReadingLog(vault: string): Promise<Record<string,
   }
 }
 
+function normalizeReadingLogKey(raw: string): string {
+  return raw.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+}
+
+async function writePaperReadingLog(vault: string, data: Record<string, string>): Promise<void> {
+  const dir = path.join(vault, '.agentero')
+  await mkdir(dir, { recursive: true })
+  const target = path.join(dir, READING_LOG_FILE)
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+  try {
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+    await rename(tmp, target)
+  } catch {
+    await rm(tmp, { force: true }).catch(() => undefined)
+  }
+}
+
 export async function recordPaperReadTimestamp(
   vault: string,
   paperKey: string,
   read: boolean,
   timestamp = new Date().toISOString(),
 ): Promise<void> {
-  const key = paperKey.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+  const key = normalizeReadingLogKey(paperKey)
   if (vault.trim() === '' || key === '') return
   const current = await readPaperReadingLog(vault)
   if (read) {
@@ -561,14 +645,35 @@ export async function recordPaperReadTimestamp(
   } else {
     delete current[key]
   }
-  const dir = path.join(vault, '.agentero')
-  await mkdir(dir, { recursive: true })
-  const target = path.join(dir, READING_LOG_FILE)
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-  try {
-    await writeFile(tmp, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
-    await rename(tmp, target)
-  } catch {
-    await rm(tmp, { force: true }).catch(() => undefined)
+  await writePaperReadingLog(vault, current)
+}
+
+/**
+ * Preserve recorded `readAt` timestamps when paper folders are moved or parent folders renamed.
+ */
+export async function migrateReadingLogPaths(
+  vault: string,
+  moves: readonly { from: string, to: string }[],
+): Promise<boolean> {
+  if (vault.trim() === '' || moves.length === 0) return false
+  const pairs = moves
+    .map(({ from, to }) => ({ from: normalizeReadingLogKey(from), to: normalizeReadingLogKey(to) }))
+    .filter(({ from, to }) => from !== '' && to !== '' && from !== to)
+  if (pairs.length === 0) return false
+
+  const current = await readPaperReadingLog(vault)
+  const migrated: Array<[string, string]> = []
+  for (const { from, to } of pairs) {
+    if (Object.hasOwn(current, from)) {
+      const ts = current[from]!
+      delete current[from]
+      migrated.push([to, ts])
+    }
   }
+  if (migrated.length === 0) return false
+  for (const [to, ts] of migrated) {
+    current[to] = ts
+  }
+  await writePaperReadingLog(vault, current)
+  return true
 }

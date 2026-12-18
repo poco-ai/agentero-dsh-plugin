@@ -9,6 +9,7 @@ import {
   createPropertyId,
   customPropertiesFrom,
   directChildFolders,
+  discoverItems,
   encodeBase64,
   extractTrashId,
   formatCustomPropertyValue,
@@ -23,9 +24,11 @@ import {
   loadViewMode,
   papersFrom,
   parseAuthorsInput,
+  parseDownloadOutcome,
   parseOptionsInput,
   relationImportId,
   relationItemsFrom,
+  requestOnlineSearch,
   saveColumnWidths,
   saveVenueMetricPrefs,
   saveViewMode,
@@ -228,4 +231,69 @@ test('reading heatmap builds 12x7 grid with accurate read/added counts and inten
   assert.equal(dec12.added, 1)
   assert.equal(dec12.read, 2)
   assert.equal(dec12.level, 4)
+})
+
+test('requestOnlineSearch uses /api/search/online with rich fields and falls back to /api/discover on 501/404', async () => {
+  const calls = []
+  const multiRes = await requestOnlineSearch('attention', 'scholarly', async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) })
+    return Response.json({
+      items: [{
+        identifier: '1706.03762',
+        title: 'Attention Is All You Need',
+        authors: ['Ashish Vaswani'],
+        year: 2017,
+        venue: 'NeurIPS',
+        citationCount: 140000,
+        source: 's2',
+      }],
+    })
+  }, 12)
+  assert.deepEqual(calls[0], { url: '/agentero/api/search/online', body: { query: 'attention', scope: 'scholarly', limit: 12 } })
+  assert.equal(multiRes.fallback, undefined)
+  assert.equal(multiRes.scope, 'scholarly')
+  assert.equal(multiRes.items[0].venue, 'NeurIPS')
+  assert.equal(multiRes.items[0].source, 's2')
+  assert.equal(multiRes.items[0].citationCount, 140000)
+
+  const fallbackCalls = []
+  const fallbackRes = await requestOnlineSearch('diffusion', 'all', async (url, init) => {
+    fallbackCalls.push({ url, body: JSON.parse(init.body) })
+    if (url === '/agentero/api/search/online') {
+      return Response.json({ error: 'paper search requires 0.20.5', code: 'unsupported' }, { status: 501 })
+    }
+    return Response.json({ items: [{ identifier: '2006.11239', title: 'DDPM', authors: ['Ho'] }] })
+  })
+  assert.equal(fallbackCalls.length, 2)
+  assert.equal(fallbackCalls[1].url, '/agentero/api/discover')
+  assert.equal(fallbackRes.fallback, 'discover')
+  assert.equal(fallbackRes.items[0].id, '2006.11239')
+
+  // discoverItems preserves DOI fallback id when identifier absent
+  const doiItems = discoverItems({ items: [{ doi: '10.1038/s41586-021-03819-2', title: 'AlphaFold', source: 'openalex' }] })
+  assert.equal(doiItems[0].id, '10.1038/s41586-021-03819-2')
+  assert.equal(doiItems[0].source, 'openalex')
+})
+
+test('parseDownloadOutcome surfaces v0.20.5 PDF unavailability hints without false-alarming when PDF succeeds and TeX is unavailable', () => {
+  const paywalled = parseDownloadOutcome({
+    paper: 'papers/nature-1',
+    assets: [
+      { id: 'pdf', outcome: 'unavailable', message: 'paywalled; institution proxy not configured' },
+      { id: 'tex', outcome: 'unavailable', message: 'not an arXiv paper' },
+    ],
+    lines: ['pdf  unavailable — paywalled; institution proxy not configured'],
+  })
+  assert.equal(paywalled.ok, false)
+  assert.equal(paywalled.message, 'paywalled; institution proxy not configured')
+
+  const pdfOkTexMissing = parseDownloadOutcome({
+    paper: 'papers/nature-2',
+    assets: [
+      { id: 'pdf', outcome: 'available', message: '' },
+      { id: 'tex', outcome: 'unavailable', message: 'not an arXiv paper' },
+    ],
+  })
+  assert.equal(pdfOkTexMissing.ok, true)
+  assert.deepEqual(pdfOkTexMissing.available, ['pdf'])
 })
