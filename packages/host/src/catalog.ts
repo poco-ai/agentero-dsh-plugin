@@ -79,13 +79,23 @@ async function catalogJson(
   ], timeoutMs, children, label, stdin, signal))
 }
 
+export interface ImportIdOptions {
+  into?: string
+  signal?: AbortSignal
+}
+
 /** `paper import id`. `text` is an arXiv id, DOI, or URL. */
 export async function importId(
   settings: CatalogSettings,
   text: string,
   children: Set<ChildProcess>,
+  options: ImportIdOptions = {},
 ): Promise<CatalogResult> {
-  const result = await catalogJson(settings, ['paper', 'import', 'id', '--', text], NETWORK_MS, 'agentero paper import id', children)
+  const args = ['paper', 'import', 'id']
+  const into = options.into?.trim() ?? ''
+  if (into !== '') args.push('--into', into)
+  args.push('--', text)
+  const result = await catalogJson(settings, args, NETWORK_MS, 'agentero paper import id', children, undefined, options.signal)
   if (result.status === 200) invalidatePaperDetailCache()
   return result
 }
@@ -327,6 +337,7 @@ export async function exportPapers(
   settings: CatalogSettings,
   request: ExportRequestInput,
   children: Set<ChildProcess>,
+  signal?: AbortSignal,
 ): Promise<{ status: 200, payload: ExportPayload } | { status: 400 | 502, error: string }> {
   let normalized: ReturnType<typeof normalizeExportFormatAndStyle>
   try {
@@ -350,6 +361,8 @@ export async function exportPapers(
       LOCAL_MS,
       children,
       'agentero paper export',
+      undefined,
+      signal,
     )
     if (!cliRes.ok) return { status: 502, error: cliRes.failure.message }
     if (cliRes.ok && cliRes.data !== null && typeof cliRes.data === 'object' && !Array.isArray(cliRes.data)) {
@@ -377,7 +390,7 @@ export async function exportPapers(
     return { status: 502, error: 'Invalid CLI export response' }
   }
 
-  const listed = await listEnrichedPapers(settings, children)
+  const listed = await listEnrichedPapers(settings, children, { signal })
   if (!listed.ok) {
     return { status: 502, error: listed.failure.message }
   }
@@ -1550,7 +1563,7 @@ export function parseDownloadPayload(data: unknown, fallbackRef: string): {
 }
 
 export interface DownloadPaperOptions {
-  asset?: 'pdf' | 'tex'
+  asset?: 'pdf' | 'tex' | readonly ('pdf' | 'tex')[]
   refresh?: boolean
   signal?: AbortSignal
 }
@@ -1565,7 +1578,18 @@ export async function downloadPaperPdf(
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
   const args = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'download']
-  if (options.asset === 'pdf' || options.asset === 'tex') args.push('--asset', options.asset)
+  const assetsRaw = options.asset === undefined
+    ? []
+    : Array.isArray(options.asset)
+      ? options.asset
+      : [options.asset]
+  const seenAssets = new Set<string>()
+  for (const item of assetsRaw) {
+    if ((item === 'pdf' || item === 'tex') && !seenAssets.has(item)) {
+      seenAssets.add(item)
+      args.push('--asset', item)
+    }
+  }
   if (options.refresh === true) args.push('--refresh')
   args.push('--', cleanRef)
 

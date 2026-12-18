@@ -3031,7 +3031,31 @@ export function apply(ctx: Context, config?: Config): void {
       return fallback.path
     }
 
-    const disposeTools = registerTools(ctx, settings, children, resolveToolVault)
+    const translateForTool = async (
+      text: string,
+      opts: { to?: string, from?: string, noCache?: boolean },
+      exec?: ToolExecutionContext,
+    ): Promise<{ text: string, from: string, to: string, provider?: string, model?: string, cached?: boolean }> => {
+      const resolvedVault = await resolveToolVault(exec)
+      const effective = resolvedVault !== '' ? withResolvedVault(settings, resolvedVault) : settings
+      const sessionId = exec?.agent?.id ?? ''
+      const translator = makeTranslator(effective, sessionId)
+      const signal = exec?.signal ?? lifetime.signal
+      const target = translationTarget(opts.to, effective.translationTargetLang)
+      const res = await translator(text, { target, noCache: opts.noCache === true }, signal)
+      return {
+        text: res.text,
+        from: opts.from ?? res.sourceLang,
+        to: res.targetLang,
+        provider: res.provider,
+        model: res.model,
+        cached: res.cached,
+      }
+    }
+
+    const disposeTools = registerTools(ctx, settings, children, resolveToolVault, {
+      translate: translateForTool,
+    })
     const dispose = ctx.webServer.register(route)
     return () => {
       lifetime.abort()

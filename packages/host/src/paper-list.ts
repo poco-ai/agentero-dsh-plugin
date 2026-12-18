@@ -96,6 +96,10 @@ export type EnrichedPaperList =
 export interface PaperListOptions {
   /** Substring the CLI matches against titles, authors, identifiers, paths, and tags. */
   query?: string
+  /** Optional paper tag filter forwarded as `--tag`. */
+  tag?: string
+  /** Optional reading state filter forwarded as `--state`. */
+  state?: 'read' | 'unread'
   /** Stop after this many rows, newest first. */
   limit?: number
   /** Optional cancellation signal forwarded to CLI subprocesses. */
@@ -547,6 +551,9 @@ export async function queryPapers(call: CliCall, options: PaperListOptions = {})
   const args = ['paper', 'list', '--limit', String(CLI_PAGE_LIMIT)]
   const query = options.query?.trim() ?? ''
   if (query !== '') args.push('--query', query)
+  const tag = options.tag?.trim() ?? ''
+  if (tag !== '') args.push('--tag', tag)
+  if (options.state === 'read' || options.state === 'unread') args.push('--state', options.state)
   const limit = options.limit ?? Number.POSITIVE_INFINITY
   const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit, options.signal)
   if (!listed.ok) return listed
@@ -580,6 +587,9 @@ export async function queryEnrichedPapers(
   const args = ['paper', 'list', '--limit', String(CLI_PAGE_LIMIT)]
   const query = options.query?.trim() ?? ''
   if (query !== '') args.push('--query', query)
+  const tag = options.tag?.trim() ?? ''
+  if (tag !== '') args.push('--tag', tag)
+  if (options.state === 'read' || options.state === 'unread') args.push('--state', options.state)
   const limit = options.limit ?? Number.POSITIVE_INFINITY
   const listed = await collectPages(call, args, 'agentero paper list', (count) => count >= limit, options.signal)
   if (!listed.ok) return listed
