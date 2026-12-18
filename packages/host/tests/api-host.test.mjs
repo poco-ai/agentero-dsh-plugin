@@ -30,14 +30,14 @@ async function loadHostModule() {
   return hostModulePromise
 }
 
-function sendHttpRequest(port, reqPath, headers = {}) {
+function sendHttpRequest(port, reqPath, headers = {}, options = {}) {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
         host: '127.0.0.1',
         port,
         path: reqPath,
-        method: 'GET',
+        method: options.method ?? 'GET',
         headers,
       },
       (res) => {
@@ -52,6 +52,7 @@ function sendHttpRequest(port, reqPath, headers = {}) {
       },
     )
     req.on('error', reject)
+    if (options.body !== undefined) req.write(options.body)
     req.end()
   })
 }
@@ -517,6 +518,136 @@ process.exit(1);
     assert.equal(res.json?.source, 'workspace')
     assert.equal('workspaceInitError' in (res.json ?? {}), false)
     assert.equal(await readFile(path.join(wsDir, 'README.md'), 'utf8'), '# Existing Project\n')
+  } finally {
+    cleanup?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('GET /agentero/api/vault exposes all CLI vaults and PUT switches cleanly without corrupting followWorkspace', async () => {
+  const { apply } = await loadHostModule()
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-host-cli-vaults-')))
+  const vaultA = path.join(root, 'vault-a')
+  const vaultB = path.join(root, 'vault-b')
+  const fakeBin = path.join(root, 'fake-agentero.mjs')
+
+  for (const dir of [vaultA, vaultB]) {
+    await mkdir(path.join(dir, '.agentero'), { recursive: true })
+    await writeFile(path.join(dir, '.agentero', 'catalog.sqlite'), '')
+  }
+
+  const cliScript = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  process.stdout.write('agentero 0.20.5\\n');
+  process.exit(0);
+}
+if (args.includes('vault') && args.includes('list')) {
+  process.stdout.write(JSON.stringify({
+    items: [
+      { id: ${JSON.stringify(vaultA)}, path: ${JSON.stringify(vaultA)}, name: 'Workspace Alpha', current: true },
+      { id: ${JSON.stringify(vaultB)}, path: ${JSON.stringify(vaultB)}, name: 'Second Vault', current: false }
+    ]
+  }) + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`
+  await writeFile(fakeBin, cliScript, 'utf8')
+  await chmod(fakeBin, 0o755)
+
+  let registeredRoute = null
+  let cleanup = null
+  const fakeCtx = {
+    webServer: {
+      host: '127.0.0.1',
+      register(route) {
+        registeredRoute = route
+        return () => {}
+      },
+    },
+    agents: { get: () => undefined },
+    tools: { register: () => () => {} },
+    settings: { mutate: async () => {} },
+    get: () => undefined,
+    effect(fn) {
+      cleanup = fn()
+    },
+  }
+
+  apply(fakeCtx, { followWorkspace: true, vault: '', agenteroBin: fakeBin })
+  const server = createServer((req, res) => registeredRoute.handler(req, res, { principal: { kind: 'owner' } }))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  const wsQuery = `workspace=${encodeURIComponent(vaultA)}`
+
+  try {
+    const initial = await sendHttpRequest(port, `/agentero/api/vault?${wsQuery}`, { host: `127.0.0.1:${port}` })
+    assert.equal(initial.status, 200)
+    assert.equal(initial.json?.path, vaultA)
+    const available = initial.json?.availableVaults ?? []
+    assert.ok(available.some(v => v.path === vaultA && v.name === 'Workspace Alpha'))
+    assert.ok(available.some(v => v.path === vaultB && v.name === 'Second Vault'))
+
+    const scopeA = initial.json.scope
+
+    // Invalid path with followWorkspace: false must reject 400 and preserve followWorkspace: true.
+    const invalidPut = await sendHttpRequest(
+      port,
+      `/agentero/api/vault?${wsQuery}`,
+      {
+        host: `127.0.0.1:${port}`,
+        'content-type': 'application/json',
+        'x-agentero-vault': scopeA,
+      },
+      {
+        method: 'PUT',
+        body: JSON.stringify({ path: path.join(root, 'does-not-exist'), followWorkspace: false }),
+      },
+    )
+    assert.equal(invalidPut.status, 400)
+    const afterInvalid = await sendHttpRequest(port, `/agentero/api/vault?${wsQuery}`, { host: `127.0.0.1:${port}` })
+    assert.equal(afterInvalid.json?.followWorkspace, true)
+    assert.equal(afterInvalid.json?.path, vaultA)
+
+    // Switch to vaultB and disable followWorkspace.
+    const switched = await sendHttpRequest(
+      port,
+      `/agentero/api/vault?${wsQuery}`,
+      {
+        host: `127.0.0.1:${port}`,
+        'content-type': 'application/json',
+        'x-agentero-vault': scopeA,
+      },
+      {
+        method: 'PUT',
+        body: JSON.stringify({ path: vaultB, followWorkspace: false }),
+      },
+    )
+    assert.equal(switched.status, 200)
+    assert.equal(switched.json?.path, vaultB)
+    assert.equal(switched.json?.source, 'configured')
+    assert.equal(switched.json?.followWorkspace, false)
+
+    // Restore followWorkspace: true -> resolves back to workspace vaultA.
+    const restored = await sendHttpRequest(
+      port,
+      `/agentero/api/vault?${wsQuery}`,
+      {
+        host: `127.0.0.1:${port}`,
+        'content-type': 'application/json',
+        'x-agentero-vault': switched.json.scope,
+      },
+      {
+        method: 'PUT',
+        body: JSON.stringify({ followWorkspace: true }),
+      },
+    )
+    assert.equal(restored.status, 200)
+    assert.equal(restored.json?.path, vaultA)
+    assert.equal(restored.json?.source, 'workspace')
+    assert.equal(restored.json?.followWorkspace, true)
   } finally {
     cleanup?.()
     await new Promise(resolve => server.close(resolve))

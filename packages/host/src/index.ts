@@ -76,10 +76,13 @@ import {
 import {
   createWorkspaceVaultResolver,
   decodeWorkspaceHeader,
+  discoverCliVaults,
   selectVault,
   vaultInfo,
   vaultScope,
+  type VaultEntry,
   type WorkspaceVaultResolver,
+  type WorkspaceVaultResolution,
 } from './vault.js'
 import { buildVaultGraphSnapshot } from './vault-graph.js'
 import { readCustomPropertiesSchema, writeCustomPropertiesSchema } from './venue-metrics.js'
@@ -276,6 +279,10 @@ function settingsFrom(config: unknown, overrides: Map<string, unknown>): HostSet
     return fallback
   }
   const strings = (key: string): string[] => {
+    const overridden = overrides.get(key)
+    if (Array.isArray(overridden)) {
+      return overridden.filter((item): item is string => typeof item === 'string')
+    }
     const value = liveValue(raw[key])
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
   }
@@ -326,6 +333,45 @@ function withResolvedVault(base: HostSettings, resolvedVault: string): HostSetti
     get translationUserPrompt() { return base.translationUserPrompt },
   }
 }
+
+const CLI_VAULT_LIST_TIMEOUT_MS = 5_000
+const VAULT_DISCOVERY_TTL_MS = 5_000
+
+async function listCliVaults(
+  settings: HostSettings,
+  children: Set<ChildProcess>,
+): Promise<{ path: string, name?: string }[]> {
+  try {
+    const cliBin = await resolveCliBin(settings.agenteroBin)
+    const result = await runCliJson(
+      cliBin,
+      ['--json', '--no-input', 'vault', 'list'],
+      CLI_VAULT_LIST_TIMEOUT_MS,
+      children,
+      'agentero vault list',
+    )
+    if (!result.ok || result.data === null || typeof result.data !== 'object') return []
+    const items = (result.data as { items?: unknown }).items
+    if (!Array.isArray(items)) return []
+    const out: { path: string, name?: string }[] = []
+    for (const item of items) {
+      if (item === null || typeof item !== 'object') continue
+      const rec = item as { path?: unknown, name?: unknown }
+      const rawPath = typeof rec.path === 'string' ? rec.path.trim() : ''
+      if (rawPath === '') continue
+      const rawName = typeof rec.name === 'string' ? rec.name.trim() : ''
+      out.push(rawName !== '' ? { path: rawPath, name: rawName } : { path: rawPath })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+type VaultDiscoveryLoader = (
+  effective: HostSettings,
+  resolved: WorkspaceVaultResolution,
+) => Promise<VaultEntry[]>
 
 interface VaultHost {
   canPick(): boolean
@@ -2022,12 +2068,15 @@ async function handleCliInstall(
   res: ServerResponse,
   persistBin: (bin: string) => Promise<void>,
   state: CliInstallState,
+  invalidateVaultDiscovery?: () => void,
 ): Promise<void> {
   if (!requirePost(req, res) || !trustedJsonRequest(req, res)) return
   if (!state.running) {
     state.running = true
     state.error = null
-    void installManagedCli(settings, persistBin).catch((error: unknown) => {
+    void installManagedCli(settings, persistBin).then(() => {
+      invalidateVaultDiscovery?.()
+    }).catch((error: unknown) => {
       state.error = error instanceof Error && error.message !== '' ? error.message : String(error)
     }).finally(() => {
       state.running = false
@@ -2042,6 +2091,8 @@ async function handleVaultCreate(
   res: ServerResponse,
   children: Set<ChildProcess>,
   vaultHost: VaultHost,
+  loadAvailableVaults?: VaultDiscoveryLoader,
+  invalidateVaultDiscovery?: () => void,
 ): Promise<void> {
   if (!requirePost(req, res) || !trustedJsonRequest(req, res)) return
   const body = await readObject(req, res)
@@ -2065,7 +2116,18 @@ async function handleVaultCreate(
   const record = created.data
   const createdPath = record !== null && typeof record === 'object' ? (record as { path?: unknown }).path : undefined
   try {
-    sendJson(res, 200, await vaultHost.save(typeof createdPath === 'string' && createdPath !== '' ? createdPath : input))
+    invalidateVaultDiscovery?.()
+    const saved = await vaultHost.save(typeof createdPath === 'string' && createdPath !== '' ? createdPath : input)
+    if (loadAvailableVaults !== undefined) {
+      const availableVaults = await loadAvailableVaults(settings, {
+        path: saved.path,
+        source: saved.source,
+        workspacePath: saved.workspacePath,
+      })
+      sendJson(res, 200, { ...saved, availableVaults })
+    } else {
+      sendJson(res, 200, saved)
+    }
   } catch (error) {
     if (error instanceof Error && error.message === 'invalid vault') sendJson(res, 400, { error: 'invalid vault' })
     else throw error
@@ -2345,6 +2407,8 @@ async function handleApi(
   bindHost: string | undefined,
   peer?: unknown,
   connection?: ConnectionAdmissionLike,
+  loadAvailableVaults?: VaultDiscoveryLoader,
+  invalidateVaultDiscovery?: () => void,
 ): Promise<void> {
   if (peer === undefined || peer === null) {
     if (typeof connection?.requestRejection === 'function') {
@@ -2398,7 +2462,13 @@ async function handleApi(
   const settings = withResolvedVault(baseSettings, resolved.path)
 
   if (pathname === VAULT_PATH && req.method === 'GET') {
-    sendJson(res, 200, info)
+    const availableVaults = loadAvailableVaults !== undefined
+      ? await loadAvailableVaults(baseSettings, resolved)
+      : undefined
+    sendJson(res, 200, {
+      ...info,
+      ...(availableVaults !== undefined ? { availableVaults } : {}),
+    })
     return
   }
 
@@ -2429,11 +2499,11 @@ async function handleApi(
     return
   }
   if (pathname === CLI_INSTALL_PATH) {
-    await handleCliInstall(settings, req, res, persistBin, cliState)
+    await handleCliInstall(settings, req, res, persistBin, cliState, invalidateVaultDiscovery)
     return
   }
   if (pathname === VAULT_CREATE_PATH) {
-    await handleVaultCreate(baseSettings, req, res, children, vaultHost)
+    await handleVaultCreate(baseSettings, req, res, children, vaultHost, loadAvailableVaults, invalidateVaultDiscovery)
     return
   }
   if (pathname === VAULT_PATH || pathname === VAULT_PICK_PATH) {
@@ -2462,9 +2532,7 @@ async function handleApi(
       sendJson(res, 400, { error: 'invalid vault' })
       return
     }
-    if (hasFollow) {
-      await vaultHost.setFollowWorkspace(body.followWorkspace as boolean)
-    }
+    // Validate and save `path` before toggling `followWorkspace` so an invalid path never disables workspace following.
     if (hasPath) {
       const trimmedPath = (body.path as string).trim()
       if (trimmedPath === '') {
@@ -2481,12 +2549,20 @@ async function handleApi(
         }
       }
     }
+    if (hasFollow) {
+      await vaultHost.setFollowWorkspace(body.followWorkspace as boolean)
+    }
+    invalidateVaultDiscovery?.()
     const updatedResolved = await workspaceResolver.resolve(baseSettings, reqWorkspace)
+    const availableVaults = loadAvailableVaults !== undefined
+      ? await loadAvailableVaults(baseSettings, updatedResolved)
+      : undefined
     sendJson(res, 200, vaultInfo(baseSettings, vaultHost.canPick(), {
       resolvedVault: updatedResolved.path,
       source: updatedResolved.source,
       workspacePath: updatedResolved.workspacePath,
       ...(updatedResolved.workspaceInitError !== undefined ? { workspaceInitError: updatedResolved.workspaceInitError } : {}),
+      ...(availableVaults !== undefined ? { availableVaults } : {}),
     }))
     return
   }
@@ -2691,13 +2767,18 @@ export function apply(ctx: Context, config?: Config): void {
       const canPick = vaultHost.canPick()
       const next = await selectVault(settings, input, async (value) => {
         runtimeOverrides.set('vault', value.vault)
+        runtimeOverrides.set('recentVaults', value.recentVaults)
         const writer = ctx.get('settings') as SettingsLike | undefined
         if (writer !== undefined) {
           await writer.mutate('agentero-host', [
             { op: 'set', path: ['vault'], value: value.vault },
             { op: 'set', path: ['recentVaults'], value: value.recentVaults },
-          ])
-          runtimeOverrides.delete('vault')
+          ]).then(() => {
+            runtimeOverrides.delete('vault')
+            runtimeOverrides.delete('recentVaults')
+          }).catch(() => {
+            // Keep runtimeOverrides active so current session still honors the user's switch.
+          })
         }
       })
       return vaultInfo(next, canPick)
@@ -2864,6 +2945,28 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
 
+    let discoveryCache: { at: number, cliVaults: { path: string, name?: string }[] } | undefined
+    const invalidateVaultDiscovery = (): void => {
+      discoveryCache = undefined
+    }
+    const loadAvailableVaults: VaultDiscoveryLoader = async (effective, resolved) => {
+      const now = Date.now()
+      let cliVaults = discoveryCache !== undefined && now - discoveryCache.at < VAULT_DISCOVERY_TTL_MS
+        ? discoveryCache.cliVaults
+        : undefined
+      if (cliVaults === undefined) {
+        cliVaults = await listCliVaults(effective, children)
+        discoveryCache = { at: Date.now(), cliVaults }
+      }
+      return discoverCliVaults({
+        activeVault: resolved.path,
+        workspaceVault: resolved.workspacePath,
+        configuredVault: effective.vault,
+        recentVaults: effective.recentVaults,
+        cliVaults,
+      })
+    }
+
     const route: WebRoute = {
       kind: 'prefix',
       path: API_PREFIX,
@@ -2884,6 +2987,8 @@ export function apply(ctx: Context, config?: Config): void {
         ctx.webServer.host,
         peer,
         getConnection(),
+        loadAvailableVaults,
+        invalidateVaultDiscovery,
       ).catch((error: unknown) => {
         if (res.headersSent) return
         const message = error instanceof Error ? error.message : String(error)

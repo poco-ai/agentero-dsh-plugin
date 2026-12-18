@@ -19,10 +19,13 @@ export interface VaultInfo {
   name: string
   scope: string
   source?: 'workspace' | 'configured' | 'none'
+  configuredPath?: string
   workspacePath?: string
+  workspaceName?: string
   followWorkspace?: boolean
   workspaceInitError?: string
   recentVaults: { path: string, name: string }[]
+  availableVaults?: { path: string, name: string, source?: string }[]
   canPick: boolean
 }
 
@@ -36,6 +39,8 @@ export type AgenteroOpener = (id: string) => void
 export interface AgenteroClient {
   getVault(): Promise<VaultInfo>
   getVaultForSession?(sessionId?: string): Promise<VaultInfo>
+  selectVault?(input: { path?: string, followWorkspace?: boolean }): Promise<VaultInfo>
+  subscribeVaultChange?(listener: () => void): () => void
   getActiveWorkspace(): string
   subscribeActiveWorkspace(listener: (cwd: string) => void): () => void
   /** Requests remain tied to the workspace/vault resolved for the active or specified session. */
@@ -248,6 +253,18 @@ export function apply(ctx: Context): void {
   }
 
   const vaultByWorkspace = new Map<string, Promise<VaultInfo>>()
+  const vaultChangeListeners = new Set<() => void>()
+
+  const notifyVaultChanged = (): void => {
+    vaultByWorkspace.clear()
+    for (const listener of vaultChangeListeners) {
+      try {
+        listener()
+      } catch {
+        // Ignore subscriber errors.
+      }
+    }
+  }
 
   const fetchVaultForTarget = (
     target: { sessionId: string, cwd: string },
@@ -389,9 +406,32 @@ export function apply(ctx: Context): void {
   }
 
   const openers = new Map<AgenteroOpenerKind, AgenteroOpener>()
+  const selectVault = async (input: { path?: string, followWorkspace?: boolean }): Promise<VaultInfo> => {
+    const response = await requestForSession(undefined, '/agentero/api/vault', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    const body = await bodyOf(response)
+    if (!response.ok || body === null || typeof body !== 'object' || !('path' in body) || !('scope' in body)) {
+      throw new Error(failureText(body) ?? 'invalid vault')
+    }
+    notifyVaultChanged()
+    return body as VaultInfo
+  }
+
+  const subscribeVaultChange = (listener: () => void): (() => void) => {
+    vaultChangeListeners.add(listener)
+    return () => {
+      vaultChangeListeners.delete(listener)
+    }
+  }
+
   const agentero: AgenteroClient = {
     getVault,
     getVaultForSession,
+    selectVault,
+    subscribeVaultChange,
     getActiveWorkspace,
     subscribeActiveWorkspace,
     request(url, init) {
@@ -424,6 +464,7 @@ export function apply(ctx: Context): void {
         source: vault.source ?? (vault.path !== '' ? 'configured' : 'none'),
         workspacePath: vault.workspacePath ?? '',
         ...(vault.workspaceInitError !== undefined ? { workspaceInitError: vault.workspaceInitError } : {}),
+        availableVaults: vault.availableVaults ?? vault.recentVaults,
       }
     },
     async pickVault() {
@@ -440,7 +481,7 @@ export function apply(ctx: Context): void {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
       })
       if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'invalid vault')
-      vaultByWorkspace.clear()
+      notifyVaultChanged()
     },
     async setFollowWorkspace(followWorkspace) {
       const response = await agentero.request('/agentero/api/vault', {
@@ -449,14 +490,17 @@ export function apply(ctx: Context): void {
         body: JSON.stringify({ followWorkspace }),
       })
       if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'invalid vault')
-      vaultByWorkspace.clear()
+      notifyVaultChanged()
+    },
+    async selectVault(input) {
+      await selectVault(input)
     },
     async createVault(path) {
       const response = await agentero.request('/agentero/api/vault/create', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
       })
       if (!response.ok) throw new Error(failureText(await bodyOf(response)) ?? 'could not create vault')
-      vaultByWorkspace.clear()
+      notifyVaultChanged()
     },
     async loadCli() {
       const response = await agentero.request('/agentero/api/cli', { cache: 'no-store' })

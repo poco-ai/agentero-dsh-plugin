@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 export interface VaultSettings {
   vault: string
@@ -9,6 +11,14 @@ export interface VaultSettings {
 }
 
 export type VaultSource = 'workspace' | 'configured' | 'none'
+
+export type VaultEntrySource = 'workspace' | 'cli' | 'usage' | 'sync' | 'recent'
+
+export interface VaultEntry {
+  path: string
+  name: string
+  source?: VaultEntrySource
+}
 
 export interface VaultInfo {
   path: string
@@ -22,6 +32,7 @@ export interface VaultInfo {
   followWorkspace: boolean
   workspaceInitError?: string
   recentVaults: { path: string, name: string }[]
+  availableVaults: VaultEntry[]
   canPick: boolean
 }
 
@@ -57,6 +68,7 @@ export function vaultInfo(
     workspacePath?: string
     canInitWorkspace?: boolean
     workspaceInitError?: string
+    availableVaults?: VaultEntry[]
   } = {},
 ): VaultInfo {
   const activeVault = extra.resolvedVault !== undefined ? extra.resolvedVault : settings.vault
@@ -90,6 +102,7 @@ export function vaultInfo(
     followWorkspace,
     ...(initError !== undefined ? { workspaceInitError: initError } : {}),
     recentVaults,
+    availableVaults: extra.availableVaults ?? recentVaults,
     canPick,
   }
 }
@@ -381,4 +394,140 @@ export async function selectVault(
   }
   await persist(next)
   return next
+}
+
+function xdgDir(envVar: string, winFallbackEnv: string | undefined, winSubdir: string, unixSubdir: string): string {
+  const fromEnv = process.env[envVar]?.trim() ?? ''
+  if (fromEnv !== '') return fromEnv
+  if (process.platform === 'win32') {
+    const winBase = (winFallbackEnv !== undefined ? process.env[winFallbackEnv]?.trim() : '') || path.join(homedir(), 'AppData', winSubdir)
+    return winBase
+  }
+  return path.join(homedir(), unixSubdir)
+}
+
+/** Mirror `agentero_core::paths::agentero_config_dir`. */
+export function agenteroConfigDir(): string {
+  return path.join(xdgDir('XDG_CONFIG_HOME', 'APPDATA', 'Roaming', '.config'), 'agentero')
+}
+
+/** Mirror `agentero_core::paths::agentero_data_dir`. */
+export function agenteroDataDir(): string {
+  return path.join(xdgDir('XDG_DATA_HOME', 'LOCALAPPDATA', 'Local', '.local/share'), 'agentero')
+}
+
+export interface DiscoverCliVaultsOptions {
+  activeVault?: string
+  workspaceVault?: string
+  configuredVault?: string
+  recentVaults?: readonly string[]
+  cliVaults?: readonly { path: string, name?: string }[]
+  envVault?: string
+  usageDbPath?: string
+  syncJsonPath?: string
+}
+
+function readUsageVaultPaths(usageDbPath: string): string[] {
+  let db: DatabaseSync | undefined
+  try {
+    db = new DatabaseSync(usageDbPath, { readOnly: true })
+    const rows = db.prepare('SELECT path FROM usage_vaults ORDER BY last_seen DESC').all() as Array<{ path?: unknown }>
+    return rows
+      .map(row => (typeof row.path === 'string' ? row.path.trim() : ''))
+      .filter(value => value !== '')
+  } catch {
+    return []
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // Ignore close errors on read-only handles.
+    }
+  }
+}
+
+async function readSyncVaultPaths(syncJsonPath: string): Promise<string[]> {
+  try {
+    const raw = await readFile(syncJsonPath, 'utf8')
+    const parsed = JSON.parse(raw) as { vaults?: unknown } | null
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+    const vaults = parsed.vaults
+    if (vaults === null || typeof vaults !== 'object' || Array.isArray(vaults)) return []
+    return Object.keys(vaults).map(key => key.trim()).filter(key => key !== '')
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Discover all local vaults readable by the Agentero CLI and desktop stores:
+ * active/workspace/configured paths, `agentero vault list`, `AGENTERO_VAULT`,
+ * `usage.sqlite` (`usage_vaults`), `sync.json`, and configured `recentVaults`.
+ */
+export async function discoverCliVaults(options: DiscoverCliVaultsOptions = {}): Promise<VaultEntry[]> {
+  const usageDbPath = options.usageDbPath ?? path.join(agenteroDataDir(), 'usage.sqlite')
+  const syncJsonPath = options.syncJsonPath ?? path.join(agenteroConfigDir(), 'sync.json')
+  const envVault = options.envVault ?? (process.env.AGENTERO_VAULT ?? '')
+
+  const [usagePaths, syncPaths] = await Promise.all([
+    Promise.resolve().then(() => readUsageVaultPaths(usageDbPath)),
+    readSyncVaultPaths(syncJsonPath),
+  ])
+
+  const cliCustomNames = new Map<string, string>()
+  for (const item of options.cliVaults ?? []) {
+    const rawPath = item.path.trim()
+    const customName = item.name?.trim() ?? ''
+    if (!isValidAbsoluteInput(rawPath) || customName === '') continue
+    try {
+      const real = await realpath(rawPath)
+      cliCustomNames.set(pathKey(real), customName)
+    } catch {
+      cliCustomNames.set(pathKey(rawPath), customName)
+    }
+  }
+
+  const candidates: Array<{ path: string, name?: string, source: VaultEntrySource }> = []
+  const pushCandidate = (rawPath: string | undefined, source: VaultEntrySource, name?: string): void => {
+    const trimmed = rawPath?.trim() ?? ''
+    if (trimmed === '') return
+    candidates.push({ path: trimmed, ...(name !== undefined && name.trim() !== '' ? { name: name.trim() } : {}), source })
+  }
+
+  pushCandidate(options.activeVault, 'workspace')
+  pushCandidate(options.workspaceVault, 'workspace')
+  pushCandidate(options.configuredVault, 'recent')
+  for (const item of options.cliVaults ?? []) {
+    pushCandidate(item.path, 'cli', item.name)
+  }
+  pushCandidate(envVault, 'cli')
+  for (const p of usagePaths) pushCandidate(p, 'usage')
+  for (const p of syncPaths) pushCandidate(p, 'sync')
+  for (const p of options.recentVaults ?? []) pushCandidate(p, 'recent')
+
+  const seen = new Set<string>()
+  const entries: VaultEntry[] = []
+
+  for (const candidate of candidates) {
+    if (!isValidAbsoluteInput(candidate.path)) continue
+    let realPath: string
+    try {
+      realPath = await realpath(candidate.path)
+    } catch {
+      continue
+    }
+    const key = pathKey(realPath)
+    if (seen.has(key)) continue
+    if (!await isExistingVaultRoot(realPath)) continue
+    seen.add(key)
+    const fallbackName = path.basename(path.normalize(realPath)) || realPath
+    const resolvedName = cliCustomNames.get(key) ?? candidate.name ?? fallbackName
+    entries.push({
+      path: realPath,
+      name: resolvedName,
+      source: candidate.source,
+    })
+  }
+
+  return entries
 }

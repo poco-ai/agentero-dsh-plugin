@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import {
   createWorkspaceVaultResolver,
   decodeWorkspaceHeader,
+  discoverCliVaults,
   findWorkspaceVault,
   resolveVaultForWorkspace,
   selectVault,
@@ -212,6 +214,83 @@ test('propagates workspaceInitError when initVault fails and recovers cleanly on
     assert.equal(recovered.source, 'workspace')
     assert.equal(recovered.workspacePath, plainWs)
     assert.equal('workspaceInitError' in recovered, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('discoverCliVaults merges CLI, env, usage.sqlite, sync.json, and recent vaults without cap', async () => {
+  const root = await makeTempDir('agentero-discover-vaults-')
+  try {
+    const cliVault = path.join(root, 'cli-vault')
+    const cliAliasLink = path.join(root, 'cli-vault-link')
+    const envVault = path.join(root, 'env-vault')
+    const usageOnlyVaults = []
+    for (let i = 0; i < 8; i += 1) {
+      const dir = path.join(root, `usage-vault-${i}`)
+      await seedVault(dir)
+      usageOnlyVaults.push(dir)
+    }
+    const syncVault = path.join(root, 'sync-vault')
+    const recentVault = path.join(root, 'recent-vault')
+    const invalidDir = path.join(root, 'not-a-vault')
+    const missingDir = path.join(root, 'does-not-exist')
+
+    await Promise.all([
+      seedVault(cliVault),
+      seedVault(envVault),
+      seedVault(syncVault),
+      seedVault(recentVault),
+      mkdir(invalidDir, { recursive: true }),
+    ])
+    await symlink(cliVault, cliAliasLink)
+
+    const usageDbPath = path.join(root, 'usage.sqlite')
+    const db = new DatabaseSync(usageDbPath)
+    db.exec('CREATE TABLE usage_vaults (path TEXT PRIMARY KEY, created_at TEXT NOT NULL, last_seen TEXT NOT NULL)')
+    const insert = db.prepare('INSERT INTO usage_vaults (path, created_at, last_seen) VALUES (?, ?, ?)')
+    usageOnlyVaults.forEach((dir, idx) => {
+      insert.run(dir, '2026-12-01T00:00:00Z', `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00Z`)
+    })
+    insert.run(cliVault, '2026-12-01T00:00:00Z', '2026-12-20T00:00:00Z')
+    db.close()
+
+    const syncJsonPath = path.join(root, 'sync.json')
+    await writeFile(syncJsonPath, JSON.stringify({
+      vaults: {
+        [syncVault]: { vaultId: 'v1' },
+        [invalidDir]: { vaultId: 'bad' },
+      },
+    }))
+
+    const found = await discoverCliVaults({
+      activeVault: cliAliasLink,
+      workspaceVault: cliAliasLink,
+      cliVaults: [
+        { path: cliVault, name: 'My CLI Research Vault' },
+        { path: missingDir, name: 'Missing' },
+      ],
+      envVault,
+      recentVaults: ['remote://ssh/lab/vault', recentVault, invalidDir],
+      usageDbPath,
+      syncJsonPath,
+    })
+
+    // 1 (cliVault) + 1 (envVault) + 8 (usageOnlyVaults) + 1 (syncVault) + 1 (recentVault) = 12 (>8 uncapped)
+    assert.equal(found.length, 12)
+    assert.equal(found[0].path, cliVault)
+    assert.equal(found[0].name, 'My CLI Research Vault')
+    assert.ok(found.some(item => item.path === envVault && item.source === 'cli'))
+    assert.ok(found.some(item => item.path === syncVault && item.source === 'sync'))
+    assert.ok(found.some(item => item.path === recentVault && item.source === 'recent'))
+    assert.equal(found.some(item => item.path === invalidDir), false)
+    assert.equal(found.some(item => item.path === missingDir), false)
+    assert.equal(found.some(item => item.path.startsWith('remote://')), false)
+
+    // usage_vaults rows sorted descending by last_seen (usage-vault-7 before usage-vault-0)
+    const idx7 = found.findIndex(item => item.path === usageOnlyVaults[7])
+    const idx0 = found.findIndex(item => item.path === usageOnlyVaults[0])
+    assert.ok(idx7 >= 0 && idx0 > idx7)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
