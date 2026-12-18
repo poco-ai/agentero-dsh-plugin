@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import type { ChildProcess } from 'node:child_process'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -2784,13 +2784,25 @@ export function apply(ctx: Context, config?: Config): void {
 
     const workspaceResolver = createWorkspaceVaultResolver({
       async initVault(realDir) {
-        const created = await runCliJson(
-          await resolveCliBin(settings.agenteroBin),
+        const cliBin = await resolveCliBin(settings.agenteroBin)
+        const runCreate = () => runCliJson(
+          cliBin,
           ['--json', '--no-input', 'vault', 'create', realDir],
           VAULT_CREATE_TIMEOUT_MS,
           children,
           'agentero vault create',
         )
+        let created = await runCreate()
+        if (
+          !created.ok
+          && (created.failure.code === 'already_exists'
+            || /empty directory or an existing vault/i.test(created.failure.message))
+        ) {
+          await Promise.all(
+            ['.agentero', 'papers', 'notes'].map(dir => mkdir(path.join(realDir, dir), { recursive: true })),
+          )
+          created = await runCreate()
+        }
         if (!created.ok) {
           throw new Error(created.failure.message)
         }

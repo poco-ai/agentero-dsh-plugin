@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -445,5 +445,81 @@ test('client resolves active workspace without sidebarRight, subscribes to switc
   } finally {
     globalThis.fetch = origFetch
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('host scaffolds marker directories and retries vault create for non-empty session workspaces', async () => {
+  if (process.platform === 'win32') return
+  const { apply } = await loadHostModule()
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-nonempty-ws-test-')))
+  const wsDir = path.join(root, 'existing-project')
+  const fakeBin = path.join(root, 'fake-agentero')
+  await mkdir(wsDir, { recursive: true })
+  await writeFile(path.join(wsDir, 'README.md'), '# Existing Project\n', 'utf8')
+
+  const cliScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  process.stdout.write('agentero 0.20.0\\n');
+  process.exit(0);
+}
+const createIdx = args.indexOf('create');
+if (createIdx >= 0) {
+  const target = args[createIdx + 1];
+  const hasMarkers = ['.agentero', 'papers', 'notes'].every(d => fs.existsSync(path.join(target, d)));
+  if (!hasMarkers) {
+    process.stderr.write(JSON.stringify({ error: { code: 'already_exists', message: 'choose an empty directory or an existing vault' } }) + '\\n');
+    process.exit(1);
+  }
+  fs.writeFileSync(path.join(target, '.agentero', 'catalog.sqlite'), '');
+  process.stdout.write(JSON.stringify({ path: target }) + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`
+  await writeFile(fakeBin, cliScript, 'utf8')
+  await chmod(fakeBin, 0o755)
+
+  let registeredRoute = null
+  let cleanup = null
+  const fakeCtx = {
+    webServer: {
+      host: '127.0.0.1',
+      register(route) {
+        registeredRoute = route
+        return () => {}
+      },
+    },
+    agents: { get: () => undefined },
+    tools: { register: () => () => {} },
+    settings: { mutate: async () => {} },
+    get: () => undefined,
+    effect(fn) {
+      cleanup = fn()
+    },
+  }
+
+  apply(fakeCtx, { followWorkspace: true, vault: '', agenteroBin: fakeBin })
+  const server = createServer((req, res) => registeredRoute.handler(req, res, { principal: { kind: 'owner' } }))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  try {
+    const res = await sendHttpRequest(
+      port,
+      `/agentero/api/vault?workspace=${encodeURIComponent(wsDir)}`,
+      { host: `127.0.0.1:${port}` },
+    )
+    assert.equal(res.status, 200)
+    assert.equal(res.json?.path, wsDir)
+    assert.equal(res.json?.source, 'workspace')
+    assert.equal('workspaceInitError' in (res.json ?? {}), false)
+    assert.equal(await readFile(path.join(wsDir, 'README.md'), 'utf8'), '# Existing Project\n')
+  } finally {
+    cleanup?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
   }
 })
