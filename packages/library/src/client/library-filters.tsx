@@ -1,38 +1,25 @@
 import {
-  Check,
-  ChevronDown,
   ChevronRight,
-  Folder,
-  FolderOpen,
-  FolderPlus,
   LayoutGrid,
-  Pencil,
+  LibraryBig,
   Search,
   Share2,
   Table2,
-  Tags,
-  Trash2,
   X,
 } from 'lucide-react'
-import { DropdownMenu } from 'radix-ui'
 import { useState, type DragEvent, type ReactNode } from 'react'
 import { Input } from './input'
-import { LibraryMenuContent } from './library-controls'
 import { readDraggedPaperRefs } from './library-paper-row'
 import { PaperTagChip } from './paper-tag-chip'
 import {
   folderCrumbs,
   type LibraryFilter,
-  type LibraryFolder,
   type LibraryT,
   type LibraryViewMode,
-  type PaperRow,
   type PaperTag,
   type ReadFilter,
   type VaultInfo,
 } from './papers'
-import { ReadingHeatmapPopover } from './reading-heatmap'
-import { TagSwatch } from './tag-composer'
 import { cn, controlReset } from './utils'
 import { VaultSwitcher } from './vault-switcher'
 
@@ -42,11 +29,7 @@ type LibraryFiltersProps = {
   vault: VaultInfo | null
   workspaceCwd: string
   filter: LibraryFilter
-  folders: LibraryFolder[]
   tags: PaperTag[]
-  allPapers: readonly PaperRow[]
-  /** Papers in the whole library, for the «all folders» count. */
-  total: number
   active: boolean
   busy: boolean
   viewMode: LibraryViewMode
@@ -55,21 +38,15 @@ type LibraryFiltersProps = {
   onChangeViewMode: (mode: LibraryViewMode) => void
   onChange: (patch: Partial<LibraryFilter>) => void
   onClear: () => void
-  onNewFolder: (parentFolder: string | null) => void
-  onRenameFolder: (path: string, currentName: string) => void
-  onDeleteFolder: (path: string, currentName: string) => void
   onDropPapersToFolder: (refs: string[], targetFolder: string) => void
   onSelectVault?: (input: { path?: string, followWorkspace?: boolean }) => void | Promise<void>
 }
 
 const pill = cn(
   controlReset,
-  'inline-flex h-6 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground',
+  'inline-flex h-6 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors',
   'hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-  'data-[state=open]:bg-muted/60 data-[state=open]:text-foreground',
 )
-
-const item = 'flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-none data-highlighted:bg-accent data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0'
 
 const READ_OPTIONS: { value: ReadFilter, label: 'allPapers' | 'unreadOnly' | 'readOnly' }[] = [
   { value: 'all', label: 'allPapers' },
@@ -77,17 +54,14 @@ const READ_OPTIONS: { value: ReadFilter, label: 'allPapers' | 'unreadOnly' | 're
   { value: 'read', label: 'readOnly' },
 ]
 
-/** Folder scope, workspace badge, reading status, tag filters, heatmap, and view mode toggle. */
+/** View mode switcher, optional subfolder breadcrumbs, reading status filter, and search bar matching Motif's toolbar. */
 export function LibraryFilters({
   t,
   surface = 'sidebar',
   vault,
   workspaceCwd,
   filter,
-  folders,
   tags,
-  allPapers,
-  total,
   active,
   busy,
   viewMode,
@@ -96,9 +70,6 @@ export function LibraryFilters({
   onChangeViewMode,
   onChange,
   onClear,
-  onNewFolder,
-  onRenameFolder,
-  onDeleteFolder,
   onDropPapersToFolder,
   onSelectVault,
 }: LibraryFiltersProps): ReactNode {
@@ -114,8 +85,6 @@ export function LibraryFilters({
         : [...selectedTags, name],
     })
   }
-
-  const currentFolderName = crumbs.length > 0 ? crumbs[crumbs.length - 1].name : ''
 
   const dropHandlers = (targetFolder: string) => ({
     onDragOver: (event: DragEvent<HTMLElement>) => {
@@ -144,12 +113,23 @@ export function LibraryFilters({
     <div
       data-library-toolbar
       className={cn(
-        'flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/40 py-1.5',
-        isMain ? 'min-h-10 px-3' : 'px-2',
+        'flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border/40 bg-background/60',
+        isMain ? 'min-h-10 px-3.5 py-1' : 'px-2.5 py-1.5',
       )}
       role='toolbar'
-      aria-label={t('folderLabel')}
+      aria-label={t('viewModeLabel')}
     >
+      {!isMain && vault !== null && (vault.path !== '' || onSelectVault !== undefined) ? (
+        <VaultSwitcher
+          t={t}
+          vault={vault}
+          workspaceCwd={workspaceCwd}
+          busy={busy}
+          compact
+          onSelectVault={onSelectVault}
+        />
+      ) : null}
+
       <div
         data-library-view-toggle
         className={cn(
@@ -170,7 +150,7 @@ export function LibraryFilters({
             controlReset,
             'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
-            viewMode === 'table' && 'bg-background text-foreground shadow-sm',
+            viewMode === 'table' && 'bg-background text-foreground shadow-xs',
           )}
         >
           <Table2 className='size-3.5 shrink-0' aria-hidden />
@@ -187,7 +167,7 @@ export function LibraryFilters({
             controlReset,
             'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
-            viewMode === 'card' && 'bg-background text-foreground shadow-sm',
+            viewMode === 'card' && 'bg-background text-foreground shadow-xs',
           )}
         >
           <LayoutGrid className='size-3.5 shrink-0' aria-hidden />
@@ -204,7 +184,7 @@ export function LibraryFilters({
             controlReset,
             'flex cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             isMain ? 'h-6 gap-1.5 px-2.5 font-medium' : 'size-5',
-            viewMode === 'graph' && 'bg-background text-foreground shadow-sm',
+            viewMode === 'graph' && 'bg-background text-foreground shadow-xs',
           )}
         >
           <Share2 className='size-3.5 shrink-0' aria-hidden />
@@ -212,103 +192,33 @@ export function LibraryFilters({
         </button>
       </div>
 
-      {!isMain && vault !== null && (vault.path !== '' || onSelectVault !== undefined) ? (
-        <>
-          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-          <VaultSwitcher
-            t={t}
-            vault={vault}
-            workspaceCwd={workspaceCwd}
-            busy={busy}
-            compact
-            onSelectVault={onSelectVault}
-          />
-        </>
-      ) : null}
-
-      {isGraph ? null : (
-        <>
-          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-
-          <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <button type='button' className={cn(pill, filter.folder !== null && 'text-foreground')} aria-label={t('folderLabel')} title={t('folderLabel')}>
-            {filter.folder === null ? <Folder className='size-3.5' aria-hidden /> : <FolderOpen className='size-3.5' aria-hidden />}
-            {crumbs.length === 0 ? <span>{t('folderAll')}</span> : null}
-            <ChevronDown className='size-3 opacity-60' aria-hidden />
-          </button>
-        </DropdownMenu.Trigger>
-        <LibraryMenuContent align='start' className='max-h-80 w-64 overflow-y-auto'>
-          <DropdownMenu.Item className={item} onSelect={() => { onChange({ folder: null }) }}>
-            {filter.folder === null ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
-            <span className='min-w-0 flex-1 truncate'>{t('folderAll')}</span>
-            <span className='tabular-nums text-muted-foreground'>{total}</span>
-          </DropdownMenu.Item>
-          {folders.length === 0 ? null : <DropdownMenu.Separator className='my-1 h-px bg-border' />}
-          {folders.map(folder => (
-            <DropdownMenu.Item key={folder.path} className={item} onSelect={() => { onChange({ folder: folder.path }) }} title={folder.path}>
-              {filter.folder?.toLowerCase() === folder.path.toLowerCase() ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
-              <span className='flex min-w-0 flex-1 items-center gap-1.5' style={{ paddingLeft: `${folder.depth * 0.75}rem` }}>
-                <Folder className='text-muted-foreground' aria-hidden />
-                <span className='min-w-0 truncate'>{folder.name}</span>
-              </span>
-              <span className='tabular-nums text-muted-foreground'>{folder.count}</span>
-            </DropdownMenu.Item>
-          ))}
-          {filter.folder === null ? null : (
-            <>
-              <DropdownMenu.Separator className='my-1 h-px bg-border' />
-              <DropdownMenu.CheckboxItem className={item} checked={filter.recursive} onCheckedChange={(checked) => { onChange({ recursive: checked === true }) }} onSelect={(event) => { event.preventDefault() }}>
-                {filter.recursive ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
-                {t('includeSubfolders')}
-              </DropdownMenu.CheckboxItem>
-            </>
-          )}
-          <DropdownMenu.Separator className='my-1 h-px bg-border' />
-          <DropdownMenu.Item className={item} disabled={busy} onSelect={() => { onNewFolder(filter.folder) }}>
-            <FolderPlus aria-hidden />
-            <span className='truncate'>{t('newFolder')}</span>
-          </DropdownMenu.Item>
-          {filter.folder !== null ? (
-            <>
-              <DropdownMenu.Item className={item} disabled={busy} onSelect={() => { onRenameFolder(filter.folder!, currentFolderName) }}>
-                <Pencil aria-hidden />
-                <span className='truncate'>{t('renameFolder')}</span>
-              </DropdownMenu.Item>
-              <DropdownMenu.Item className={cn(item, 'text-destructive')} disabled={busy} onSelect={() => { onDeleteFolder(filter.folder!, currentFolderName) }}>
-                <Trash2 aria-hidden />
-                <span className='truncate'>{t('deleteFolder')}</span>
-              </DropdownMenu.Item>
-            </>
-          ) : null}
-        </LibraryMenuContent>
-      </DropdownMenu.Root>
-
-      {crumbs.length === 0 ? null : (
+      {crumbs.length > 0 ? (
         <nav className='flex min-w-0 items-center gap-0.5 text-xs' aria-label={t('folderLabel')}>
           <button
             type='button'
-            {...dropHandlers('papers')}
+            {...(!isGraph ? dropHandlers('papers') : {})}
+            title={t('libraryRoot')}
+            aria-label={t('libraryRoot')}
             className={cn(
               controlReset,
-              'cursor-pointer rounded px-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-              dropTarget === 'papers' && 'bg-primary/15 text-primary ring-1 ring-primary/40',
+              'inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              !isGraph && dropTarget === 'papers' && 'bg-primary/15 text-primary ring-1 ring-primary/40',
             )}
             onClick={() => { onChange({ folder: null }) }}
           >
-            {t('libraryRoot')}
+            <LibraryBig className='size-3.5' aria-hidden />
           </button>
           {crumbs.map((crumb, index) => (
             <span key={crumb.path} className='flex min-w-0 items-center gap-0.5'>
               <ChevronRight className='size-3 shrink-0 text-muted-foreground/60' aria-hidden />
               <button
                 type='button'
-                {...dropHandlers(crumb.path)}
+                {...(!isGraph ? dropHandlers(crumb.path) : {})}
                 className={cn(
                   controlReset,
-                  'min-w-0 max-w-[10rem] cursor-pointer truncate rounded px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                  'min-w-0 max-w-[10rem] cursor-pointer truncate rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                   index === crumbs.length - 1 ? 'font-medium text-foreground' : 'text-muted-foreground',
-                  dropTarget === crumb.path && 'bg-primary/15 text-primary ring-1 ring-primary/40',
+                  !isGraph && dropTarget === crumb.path && 'bg-primary/15 text-primary ring-1 ring-primary/40',
                 )}
                 aria-current={index === crumbs.length - 1 ? 'location' : undefined}
                 title={crumb.path}
@@ -318,102 +228,52 @@ export function LibraryFilters({
               </button>
             </span>
           ))}
-          {filter.recursive ? null : <span className='ml-1 text-caption text-muted-foreground'>· {t('flatScope')}</span>}
         </nav>
-      )}
-        </>
-      )}
+      ) : null}
 
-      {isGraph ? (
-        crumbs.length === 0 ? null : (
-          <nav className='flex min-w-0 items-center gap-0.5 text-xs' aria-label={t('folderLabel')}>
+      {!isGraph ? (
+        <div
+          className={cn(
+            'inline-flex shrink-0 items-center rounded-lg bg-muted/50 p-0.5',
+            isMain ? 'h-7' : 'h-6',
+          )}
+          role='radiogroup'
+          aria-label={t('readFilter')}
+        >
+          {READ_OPTIONS.map(option => (
             <button
+              key={option.value}
               type='button'
+              role='radio'
+              aria-checked={filter.read === option.value}
               className={cn(
                 controlReset,
-                'cursor-pointer rounded px-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                'cursor-pointer rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                isMain ? 'h-6 px-2.5' : 'h-5 px-1.5',
+                filter.read === option.value && 'bg-background font-medium text-foreground shadow-xs',
               )}
-              onClick={() => { onChange({ folder: null }) }}
+              onClick={() => { onChange({ read: option.value }) }}
             >
-              {t('libraryRoot')}
+              {t(option.label)}
             </button>
-            {crumbs.map((crumb, index) => (
-              <span key={crumb.path} className='flex min-w-0 items-center gap-0.5'>
-                <ChevronRight className='size-3 shrink-0 text-muted-foreground/60' aria-hidden />
-                <button
-                  type='button'
-                  className={cn(
-                    controlReset,
-                    'min-w-0 max-w-[10rem] cursor-pointer truncate rounded px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                    index === crumbs.length - 1 ? 'font-medium text-foreground' : 'text-muted-foreground',
-                  )}
-                  title={crumb.path}
-                  onClick={() => { onChange({ folder: crumb.path }) }}
-                >
-                  {crumb.name}
-                </button>
-              </span>
-            ))}
-          </nav>
-        )
-      ) : (
-        <>
-          <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-
-          <div className='inline-flex h-6 shrink-0 items-center rounded-md bg-muted/60 p-0.5' role='radiogroup' aria-label={t('readFilter')}>
-            {READ_OPTIONS.map(option => (
-              <button
-                key={option.value}
-                type='button'
-                role='radio'
-                aria-checked={filter.read === option.value}
-                className={cn(controlReset, 'h-5 cursor-pointer rounded px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', filter.read === option.value && 'bg-background text-foreground shadow-sm')}
-                onClick={() => { onChange({ read: option.value }) }}
-              >
-                {t(option.label)}
-              </button>
-            ))}
-          </div>
-
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <button type='button' className={cn(pill, selectedTags.length !== 0 && 'text-foreground')} aria-label={t('tagFilter')} title={t('tagFilter')} disabled={tags.length === 0}>
-                <Tags className='size-3.5' aria-hidden />
-                {selectedTags.length === 0 ? null : <span className='tabular-nums'>{selectedTags.length}</span>}
-                <ChevronDown className='size-3 opacity-60' aria-hidden />
-              </button>
-            </DropdownMenu.Trigger>
-            <LibraryMenuContent align='start' className='max-h-80 w-56 overflow-y-auto'>
-              {tags.map(tag => {
-                const checked = selectedTags.some(name => name.toLowerCase() === tag.name.toLowerCase())
-                return (
-                  <DropdownMenu.CheckboxItem key={tag.name} className={item} checked={checked} onCheckedChange={() => { toggleTag(tag.name) }} onSelect={(event) => { event.preventDefault() }}>
-                    {checked ? <Check aria-hidden /> : <span className='size-3.5' aria-hidden />}
-                    <TagSwatch color={tag.color} />
-                    <span className='min-w-0 flex-1 truncate'>{tag.name}</span>
-                    {tag.count === undefined ? null : <span className='tabular-nums text-muted-foreground'>{tag.count}</span>}
-                  </DropdownMenu.CheckboxItem>
-                )
-              })}
-            </LibraryMenuContent>
-          </DropdownMenu.Root>
-
-          {selectedTags.map(name => (
-            <PaperTagChip
-              key={name}
-              tag={tagByName.get(name.toLowerCase()) ?? { name }}
-              className='max-w-[8rem]'
-              trailing={(
-                <button type='button' className={cn(controlReset, 'cursor-pointer rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring')} aria-label={`${t('removeTag')} ${name}`} onClick={() => { toggleTag(name) }}>
-                  <X className='size-2.5' aria-hidden />
-                </button>
-              )}
-            />
           ))}
-        </>
-      )}
+        </div>
+      ) : null}
 
       <div className='ml-auto flex min-w-0 items-center gap-1.5'>
+        {!isGraph && selectedTags.map(name => (
+          <PaperTagChip
+            key={name}
+            tag={tagByName.get(name.toLowerCase()) ?? { name }}
+            className='max-w-[8rem]'
+            trailing={(
+              <button type='button' className={cn(controlReset, 'cursor-pointer rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring')} aria-label={`${t('removeTag')} ${name}`} onClick={() => { toggleTag(name) }}>
+                <X className='size-2.5' aria-hidden />
+              </button>
+            )}
+          />
+        ))}
+
         {active ? (
           <button type='button' className={pill} onClick={onClear} title={t('clearFilters')}>
             <X className='size-3' aria-hidden />{t('clearFilters')}
@@ -422,19 +282,17 @@ export function LibraryFilters({
 
         {viewMode !== 'table' && onSearchChange !== undefined ? (
           <div className={cn('relative min-w-0', isMain ? 'w-56 max-w-[40vw]' : 'w-36')}>
-            <Search className='pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground' aria-hidden />
+            <Search className='pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground' aria-hidden />
             <Input
               type='search'
               value={searchQuery ?? ''}
               onChange={(event) => { onSearchChange(event.target.value) }}
               aria-label={t('filter')}
               placeholder={t('filter')}
-              className='h-7 border-border/60 bg-muted/50 pr-2 pl-7 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:bg-background'
+              className='h-7 rounded-lg border-border/60 bg-muted/50 pr-2.5 pl-8 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:bg-background'
             />
           </div>
         ) : null}
-
-        {!isMain ? <ReadingHeatmapPopover t={t} papers={allPapers} /> : null}
       </div>
     </div>
   )

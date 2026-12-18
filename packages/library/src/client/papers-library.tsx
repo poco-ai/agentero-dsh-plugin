@@ -1,5 +1,5 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { LibraryBig, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from './button'
@@ -78,7 +78,6 @@ import {
   type VaultInfo,
   type VenueMetricPrefs,
 } from './papers'
-import { ReadingHeatmapPopover } from './reading-heatmap'
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
 import { VaultSwitcher } from './vault-switcher'
@@ -756,27 +755,20 @@ export function LibraryPanel({
         {surface === 'main' ? (
           <div
             data-library-page-header
-            className='flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3'
-            style={{ paddingLeft: 'max(0.75rem, var(--dsh-frame-leading-clearance, 0px))' }}
+            className='flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/40 bg-background/80 px-3.5 backdrop-blur-md'
+            style={{ paddingLeft: 'max(0.875rem, var(--dsh-frame-leading-clearance, 0px))' }}
           >
-            <div className='flex min-w-0 items-center gap-2'>
-              <LibraryBig className='size-4 shrink-0 text-primary' aria-hidden />
-              <span className='truncate text-sm font-semibold text-foreground'>{t('title')}</span>
-              {vault !== null ? (
-                <VaultSwitcher
-                  t={t}
-                  vault={vault}
-                  workspaceCwd={workspaceCwd}
-                  busy={busy || loading}
-                  onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
-                />
-              ) : null}
-              <span className='hidden text-xs tabular-nums text-muted-foreground sm:inline'>
-                {t(active ? 'filteredCount' : 'paperCount', { count: filtered.length, total: papers.length })}
-              </span>
+            <div className='flex min-w-0 items-center'>
+              <VaultSwitcher
+                variant='title'
+                t={t}
+                vault={vault}
+                workspaceCwd={workspaceCwd}
+                busy={busy || loading}
+                onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
+              />
             </div>
             <div className='flex shrink-0 items-center gap-1'>
-              <ReadingHeatmapPopover t={t} papers={papers} />
               {actions}
             </div>
           </div>
@@ -787,10 +779,7 @@ export function LibraryPanel({
           vault={vault}
           workspaceCwd={workspaceCwd}
           filter={filter}
-          folders={folders}
           tags={tags}
-          allPapers={papers}
-          total={papers.length}
           active={active}
           busy={busy || loading}
           viewMode={viewMode}
@@ -802,14 +791,6 @@ export function LibraryPanel({
           onChangeViewMode={(next) => { setViewMode(saveViewMode(next)) }}
           onChange={(patch) => { setFilter(current => ({ ...current, ...patch })) }}
           onClear={() => { setFilter(EMPTY_FILTER) }}
-          onNewFolder={(parentFolder) => {
-            setPendingMoveRefs(null)
-            setFolderDraft({ kind: 'create', parentFolder })
-          }}
-          onRenameFolder={(path, currentName) => {
-            setFolderDraft({ kind: 'rename', path, name: currentName })
-          }}
-          onDeleteFolder={handleDeleteFolder}
           onDropPapersToFolder={handleMovePapers}
           onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
         />
@@ -948,7 +929,7 @@ export function LibraryPanel({
                   canSelect={visibleSelectable.length !== 0}
                   onSelectAll={toggleSelectAll}
                   columnSettings={columnSettings}
-                  actions={actions}
+                  actions={surface === 'main' ? null : actions}
                 />
                 <tbody>
                   {filtered.map(paper => (
@@ -1055,15 +1036,6 @@ export function LibraryPanel({
           onDelete={batchDelete}
           onClear={() => { setSelected(new Set()) }}
         />
-      </div>
-
-      <div className='flex shrink-0 items-center justify-between border-t border-border/40 px-3 py-1.5 text-caption tabular-nums text-muted-foreground' role='status'>
-        <span>{t(active ? 'filteredCount' : 'paperCount', { count: filtered.length, total: papers.length })}</span>
-        {vault !== null && vault.path !== '' ? (
-          <span className='max-w-[55%] truncate opacity-80' title={vault.path}>
-            {vault.path}
-          </span>
-        ) : null}
       </div>
 
       <ExportDialog

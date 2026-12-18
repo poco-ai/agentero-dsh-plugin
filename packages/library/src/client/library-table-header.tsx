@@ -29,7 +29,7 @@ type LibraryTableHeaderProps = {
   canSelect: boolean
   onSelectAll: (selected: boolean) => void
   columnSettings?: ReactNode
-  actions: ReactNode
+  actions?: ReactNode
 }
 
 export function LibraryTableHeader({
