@@ -309,6 +309,53 @@ test('main panel inject face falls back to uiSession and sessions.list priority 
   unsub()
 })
 
+test('main panel inject face exposes selectVault and subscribeVaultChange cleanly', async () => {
+  const mod = await loadLibraryClient()
+  const uiCurrent = createSnapshotStore({ key: 's1' })
+  const sessionsList = createSnapshotStore({
+    ids: ['s1'],
+    byId: { s1: { cwd: '/ws/one' } },
+  })
+  const listeners = new Set()
+  const selectedInputs = []
+  const agentero = {
+    open: () => true,
+    getVault: async () => ({ path: '/ws/one', name: 'one', scope: 's1', recentVaults: [], availableVaults: [], canPick: false }),
+    selectVault: async (input) => {
+      selectedInputs.push(input)
+      return { path: input.path ?? '/ws/one', name: 'two', scope: 's2', recentVaults: [], availableVaults: [], canPick: false }
+    },
+    subscribeVaultChange: (listener) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    requestForSession: async () => new Response('{}', { status: 200 }),
+    request: async () => new Response('{}', { status: 200 }),
+  }
+
+  const { ctx, registeredSlots } = createHarnessContext({
+    agentero,
+    uiSession: { adapter: { current: uiCurrent } },
+    sessions: { list: sessionsList },
+  })
+  mod.apply(ctx)
+
+  const mainEntry = registeredSlots.find(entry => entry.options.name === 'main')
+  const face = mainEntry.options.inject()
+  assert.equal(typeof face.selectVault, 'function')
+  assert.equal(typeof face.subscribeVaultChange, 'function')
+
+  let changed = 0
+  const unsub = face.subscribeVaultChange(() => { changed += 1 })
+  const res = await face.selectVault({ path: '/ws/two', followWorkspace: false })
+  assert.equal(res.path, '/ws/two')
+  assert.deepEqual(selectedInputs, [{ path: '/ws/two', followWorkspace: false }])
+  for (const l of listeners) l()
+  assert.equal(changed, 1)
+  unsub()
+  assert.equal(listeners.size, 0)
+})
+
 test('zh and en locale dictionaries include synced non-empty left-sidebar and workspace empty-state keys', () => {
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort())
   for (const key of ['workspaceInitTitle', 'workspaceInitHint', 'workspaceSelectTitle', 'workspaceSelectHint']) {

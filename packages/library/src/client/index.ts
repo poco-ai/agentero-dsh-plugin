@@ -68,6 +68,8 @@ interface AgenteroLike {
   open(kind: 'paper' | 'note', id: string): boolean
   getVault(): Promise<HostVaultInfo>
   getVaultForSession?(sessionId?: string): Promise<HostVaultInfo>
+  selectVault?(input: { path?: string, followWorkspace?: boolean }): Promise<HostVaultInfo>
+  subscribeVaultChange?(listener: () => void): () => void
   getActiveWorkspace?(): string
   subscribeActiveWorkspace?(listener: (cwd: string) => void): () => void
   request(url: string, init?: RequestInit): Promise<Response>
@@ -365,6 +367,25 @@ export function apply(ctx: Context): void {
           return service.getVaultForSession(sid || undefined)
         }
         return service.getVault()
+      },
+      async selectVault(input) {
+        const service = agentero()
+        if (typeof service.selectVault === 'function') {
+          return service.selectVault(input)
+        }
+        const response = await request('/agentero/api/vault', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(input),
+        })
+        const body = await readJson(response)
+        if (!response.ok || body === null || typeof body !== 'object' || !('path' in body) || !('scope' in body)) {
+          throw new Error(errorText(body) ?? 'invalid vault')
+        }
+        return body as HostVaultInfo
+      },
+      subscribeVaultChange(listener) {
+        return agenteroOptional()?.subscribeVaultChange?.(listener) ?? (() => {})
       },
       async loadPapers() {
         const response = await request('/agentero/api/papers', { cache: 'no-store' })

@@ -1,5 +1,5 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { FolderGit2, HardDrive, LibraryBig, Search } from 'lucide-react'
+import { LibraryBig, Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from './button'
@@ -81,6 +81,7 @@ import {
 import { ReadingHeatmapPopover } from './reading-heatmap'
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
+import { VaultSwitcher } from './vault-switcher'
 
 type LibraryVaultInfo = VaultInfo & {
   workspaceInitError?: string
@@ -153,6 +154,8 @@ export function LibraryPanel({
   notify,
   notifyError,
   loadVault,
+  selectVault,
+  subscribeVaultChange,
   loadThumbnail,
   loadGraph,
   translateText,
@@ -299,6 +302,40 @@ export function LibraryPanel({
   }, [notifyError, t])
 
   const reload = useCallback((): void => { setRevision(value => value + 1) }, [])
+
+  useEffect(() => {
+    if (!subscribeVaultChange) return undefined
+    return subscribeVaultChange(() => {
+      loadVault()
+        .then((value) => {
+          setVault(value)
+          setRevision(current => current + 1)
+        })
+        .catch(() => {
+          // Keep current vault state; explicit user actions surface errors.
+        })
+    })
+  }, [loadVault, subscribeVaultChange])
+
+  const handleSelectVault = useCallback(async (input: { path?: string, followWorkspace?: boolean }): Promise<void> => {
+    if (!selectVault) return
+    await run(async () => {
+      const next = await selectVault(input)
+      setVault((prev) => {
+        if (prev?.path !== next.path) {
+          setFilter(EMPTY_FILTER)
+          setSelected(new Set())
+          setFound(null)
+        }
+        return next
+      })
+      const nextName = vaultDisplayName(next, workspaceCwd)
+      if (nextName !== '') {
+        notify(t('vaultSwitched', { name: nextName }))
+      }
+      setRevision(current => current + 1)
+    })
+  }, [notify, run, selectVault, t, workspaceCwd])
 
   /** Local echo of a tag change, so the picker's checkmark flips before the reload lands. */
   const patchTags = useCallback((refs: string[], name: string, add: boolean): void => {
@@ -670,12 +707,6 @@ export function LibraryPanel({
   const isEmptyView = viewMode === 'card'
     ? (cardPapers.length === 0 && cardChildFolders.length === 0)
     : filtered.length === 0
-  const vaultName = vaultDisplayName(vault, workspaceCwd)
-  const isFollowingWorkspace = vault?.source === 'workspace'
-    || (vault?.source !== 'configured' && vault?.followWorkspace !== false && workspaceCwd !== '')
-  const vaultTooltip = vault !== null && vault.path !== ''
-    ? t(isFollowingWorkspace ? 'workspaceFollowing' : 'workspaceConfigured', { path: vault.path })
-    : ''
 
   const toggleSelectAll = (value: boolean): void => {
     setSelected((current) => {
@@ -731,24 +762,14 @@ export function LibraryPanel({
             <div className='flex min-w-0 items-center gap-2'>
               <LibraryBig className='size-4 shrink-0 text-primary' aria-hidden />
               <span className='truncate text-sm font-semibold text-foreground'>{t('title')}</span>
-              {vault !== null && vault.path !== '' && vaultName !== '' ? (
-                <span
-                  data-library-workspace-badge
-                  data-workspace-source={isFollowingWorkspace ? 'workspace' : 'configured'}
-                  title={vaultTooltip}
-                  aria-label={t('workspaceBadgeLabel', { name: vaultName })}
-                  className={cn(
-                    'inline-flex h-6 max-w-[14rem] shrink-0 items-center gap-1 rounded-md border px-2 text-xs',
-                    isFollowingWorkspace
-                      ? 'border-primary/25 bg-primary/8 text-foreground'
-                      : 'border-border/60 bg-muted/40 text-muted-foreground',
-                  )}
-                >
-                  {isFollowingWorkspace
-                    ? <FolderGit2 className='size-3.5 shrink-0 text-primary' aria-hidden />
-                    : <HardDrive className='size-3.5 shrink-0 text-muted-foreground' aria-hidden />}
-                  <span className='truncate font-medium'>{vaultName}</span>
-                </span>
+              {vault !== null ? (
+                <VaultSwitcher
+                  t={t}
+                  vault={vault}
+                  workspaceCwd={workspaceCwd}
+                  busy={busy || loading}
+                  onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
+                />
               ) : null}
               <span className='hidden text-xs tabular-nums text-muted-foreground sm:inline'>
                 {t(active ? 'filteredCount' : 'paperCount', { count: filtered.length, total: papers.length })}
@@ -790,6 +811,7 @@ export function LibraryPanel({
           }}
           onDeleteFolder={handleDeleteFolder}
           onDropPapersToFolder={handleMovePapers}
+          onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
         />
       </div>
 

@@ -10,9 +10,12 @@ export interface VaultInfo {
   name: string
   scope: string
   source?: 'workspace' | 'configured' | 'none'
+  configuredPath?: string
   workspacePath?: string
+  workspaceName?: string
   followWorkspace?: boolean
   recentVaults: { path: string, name: string }[]
+  availableVaults?: { path: string, name: string, source?: string }[]
   canPick: boolean
 }
 
@@ -109,6 +112,8 @@ export interface LibraryFace {
   /** Short success feedback, shown through the same toast as errors. */
   notify(message: string): void
   loadVault(): Promise<VaultInfo>
+  selectVault?(input: { path?: string, followWorkspace?: boolean }): Promise<VaultInfo>
+  subscribeVaultChange?(listener: () => void): () => void
   loadPapers(): Promise<unknown>
   openCitation(uri: string): Promise<void>
   openPaper(id: string): boolean

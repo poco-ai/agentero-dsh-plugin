@@ -3,10 +3,8 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderGit2,
   FolderOpen,
   FolderPlus,
-  HardDrive,
   LayoutGrid,
   Pencil,
   Search,
@@ -24,7 +22,6 @@ import { readDraggedPaperRefs } from './library-paper-row'
 import { PaperTagChip } from './paper-tag-chip'
 import {
   folderCrumbs,
-  vaultDisplayName,
   type LibraryFilter,
   type LibraryFolder,
   type LibraryT,
@@ -37,6 +34,7 @@ import {
 import { ReadingHeatmapPopover } from './reading-heatmap'
 import { TagSwatch } from './tag-composer'
 import { cn, controlReset } from './utils'
+import { VaultSwitcher } from './vault-switcher'
 
 type LibraryFiltersProps = {
   t: LibraryT
@@ -61,6 +59,7 @@ type LibraryFiltersProps = {
   onRenameFolder: (path: string, currentName: string) => void
   onDeleteFolder: (path: string, currentName: string) => void
   onDropPapersToFolder: (refs: string[], targetFolder: string) => void
+  onSelectVault?: (input: { path?: string, followWorkspace?: boolean }) => void | Promise<void>
 }
 
 const pill = cn(
@@ -101,6 +100,7 @@ export function LibraryFilters({
   onRenameFolder,
   onDeleteFolder,
   onDropPapersToFolder,
+  onSelectVault,
 }: LibraryFiltersProps): ReactNode {
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const crumbs = folderCrumbs(filter.folder)
@@ -114,13 +114,6 @@ export function LibraryFilters({
         : [...selectedTags, name],
     })
   }
-
-  const vaultName = vaultDisplayName(vault, workspaceCwd)
-  const isFollowingWorkspace = vault?.source === 'workspace'
-    || (vault?.source !== 'configured' && vault?.followWorkspace !== false && workspaceCwd !== '')
-  const vaultTooltip = vault !== null && vault.path !== ''
-    ? t(isFollowingWorkspace ? 'workspaceFollowing' : 'workspaceConfigured', { path: vault.path })
-    : ''
 
   const currentFolderName = crumbs.length > 0 ? crumbs[crumbs.length - 1].name : ''
 
@@ -219,26 +212,17 @@ export function LibraryFilters({
         </button>
       </div>
 
-      {!isMain && vault !== null && vault.path !== '' && vaultName !== '' ? (
+      {!isMain && vault !== null && (vault.path !== '' || onSelectVault !== undefined) ? (
         <>
           <div className='mx-0.5 h-4 w-px shrink-0 bg-border/70' aria-hidden />
-          <span
-            data-library-workspace-badge
-            data-workspace-source={isFollowingWorkspace ? 'workspace' : 'configured'}
-            title={vaultTooltip}
-            aria-label={t('workspaceBadgeLabel', { name: vaultName })}
-            className={cn(
-              'inline-flex h-6 max-w-[9.5rem] shrink-0 items-center gap-1 rounded-md border px-1.5 text-xs',
-              isFollowingWorkspace
-                ? 'border-primary/25 bg-primary/8 text-foreground'
-                : 'border-border/60 bg-muted/40 text-muted-foreground',
-            )}
-          >
-            {isFollowingWorkspace
-              ? <FolderGit2 className='size-3.5 shrink-0 text-primary' aria-hidden />
-              : <HardDrive className='size-3.5 shrink-0 text-muted-foreground' aria-hidden />}
-            <span className='truncate font-medium'>{vaultName}</span>
-          </span>
+          <VaultSwitcher
+            t={t}
+            vault={vault}
+            workspaceCwd={workspaceCwd}
+            busy={busy}
+            compact
+            onSelectVault={onSelectVault}
+          />
         </>
       ) : null}
 
