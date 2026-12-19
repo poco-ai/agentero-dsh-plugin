@@ -115,7 +115,7 @@ export interface LibraryFace {
   selectVault?(input: { path?: string, followWorkspace?: boolean }): Promise<VaultInfo>
   subscribeVaultChange?(listener: () => void): () => void
   loadPapers(): Promise<unknown>
-  openCitation(uri: string): Promise<void>
+  openCitation?(uri: string): Promise<void>
   openPaper(id: string): boolean
   /** Open a vault-relative Markdown note; false when no notes opener is loaded. */
   openNote(path: string): boolean
@@ -155,7 +155,7 @@ export interface LibraryFace {
   /** Re-run PDF text extraction and layout analysis. */
   analyzePaper(ref: string): Promise<string | undefined>
   /** Queue text as context on this tab's session without sending a turn. */
-  activeSession(): string
+  activeSession?(): string
   addToChat(text: string, target?: string, scope?: string): Promise<void>
   copyText(text: string): Promise<void>
   /** Fetch a rendered PNG cover thumbnail for a paper's main PDF, or null if unavailable. */
