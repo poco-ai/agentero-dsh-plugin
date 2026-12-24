@@ -47,12 +47,6 @@ const EXPECTED_TOOLS = [
   'agentero_table_patch',
   'agentero_analytics_query',
   'agentero_analytics_export',
-  // Feeds (5)
-  'agentero_feed_list',
-  'agentero_feed_add',
-  'agentero_feed_refresh',
-  'agentero_feed_items',
-  'agentero_feed_mark',
   // Vault Diagnostics & Translate (4)
   'agentero_vault_info',
   'agentero_vault_check',
@@ -222,13 +216,12 @@ console.log(JSON.stringify({ ok: true, cmd: rest, stdin }))
   return { cliPath, readLog, clearLog }
 }
 
-test('registers all 45 tools with unique names, valid JSON schemas, alias export, and clean disposal', () => {
+test('registers all expected tools with unique names, valid JSON schemas, alias export, and clean disposal', () => {
   assert.equal(registerAgenteroTools, registerTools)
   const { ctx, registered } = createRegistryCtx()
   const dispose = registerAgenteroTools(ctx, { vault: '/tmp/vault', agenteroBin: 'agentero' }, new Set())
 
   assert.equal(registered.size, EXPECTED_TOOLS.length)
-  assert.equal(registered.size, 45)
   for (const name of EXPECTED_TOOLS) {
     assert.ok(registered.has(name), `missing expected tool: ${name}`)
     const def = registered.get(name)
@@ -666,7 +659,7 @@ test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-lo
       dispose()
     }
 
-    // Vault-free tools: `agentero_paper_search`, `agentero_feed_*`, and `agentero_translate` (CLI fallback + host translator)
+    // Vault-free tools: `agentero_paper_search` and `agentero_translate` (CLI fallback + host translator)
     const { ctx: noVaultCtx, registered: noVaultTools } = createRegistryCtx()
     const disposeNoVault = registerAgenteroTools(noVaultCtx, { vault: '', agenteroBin: cliPath }, new Set())
     try {
@@ -676,22 +669,6 @@ test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-lo
       const psCall = searchLog.find((c) => c.args.includes('paper') && c.args.includes('search') && !c.args.includes('--help'))
       assert.ok(!psCall.args.includes('--vault'), 'vault-free paper search must not pass --vault')
       assert.deepEqual(psCall.args, ['--json', '--no-input', 'paper', 'search', '--scope', 'scholarly', '--limit', '15', '--', 'attention'])
-
-      await clearLog()
-      await noVaultTools.get('agentero_feed_list').execute({ limit: 20 })
-      await noVaultTools.get('agentero_feed_add').execute({ url: 'https://export.arxiv.org/rss/cs.CL', title: 'arXiv CL' })
-      await noVaultTools.get('agentero_feed_refresh').execute({ feed: 'f1', stale: true })
-      await noVaultTools.get('agentero_feed_items').execute({ feed: 'f1', state: 'unread', kind: 'paper', full: true, limit: 10 })
-      await noVaultTools.get('agentero_feed_mark').execute({ id: 'i3', state: 'read' })
-      const feedCalls = await readLog()
-      for (const call of feedCalls) {
-        assert.ok(!call.args.includes('--vault'), 'vault-free feed calls must not pass --vault')
-      }
-      assert.deepEqual(feedCalls[0].args, ['--json', '--no-input', 'feed', 'list', '--limit', '20'])
-      assert.deepEqual(feedCalls[1].args, ['--json', '--no-input', 'feed', 'add', '--title', 'arXiv CL', '--', 'https://export.arxiv.org/rss/cs.CL'])
-      assert.deepEqual(feedCalls[2].args, ['--json', '--no-input', 'feed', 'refresh', '--feed', 'f1', '--stale'])
-      assert.deepEqual(feedCalls[3].args, ['--json', '--no-input', 'feed', 'item', 'list', '--feed', 'f1', '--state', 'unread', '--kind', 'paper', '--full', '--limit', '10'])
-      assert.deepEqual(feedCalls[4].args, ['--json', '--no-input', 'feed', 'item', 'mark', '--', 'i3', 'read'])
 
       // agentero_translate CLI fallback (when no host translator is supplied)
       await clearLog()

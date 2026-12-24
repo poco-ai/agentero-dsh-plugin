@@ -6,7 +6,7 @@ import { runCliJson } from './cli-run.js'
 /** Local CLI command timeout (search, read, annotations, files, tables, vault). */
 export const TOOL_CLI_MS = 30_000
 
-/** Network-backed or heavy CLI command timeout (import, download, extract, analyze, feeds, online search). */
+/** Network-backed or heavy CLI command timeout (import, download, extract, analyze, online search). */
 export const TOOL_NETWORK_MS = 120_000
 
 export interface ToolExecutionContext {
@@ -166,7 +166,7 @@ export async function runVaultCli(
 }
 
 /**
- * Run an `agentero` command that works even without a configured vault (e.g. `paper search`, `feed *`, `translate`).
+ * Run an `agentero` command that works even without a configured vault (e.g. `paper search`, `translate`).
  * Passes `--vault <path>` only when a vault is resolved.
  */
 export async function runOptionalVaultCli(
