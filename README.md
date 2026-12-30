@@ -29,7 +29,7 @@
 
 ## 安装
 
-需要 dsh 0.4.x（`engines.dsh`: `^0.4.0-rc.2`）、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
+需要 dsh 0.4.x（`engines.dsh`: `^0.4.0-rc.1`）、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
 
 插件已发布到 npm，直接安装：
 

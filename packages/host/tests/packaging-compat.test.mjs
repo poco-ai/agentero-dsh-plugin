@@ -81,10 +81,10 @@ test('engines.dsh accepts DSH 0.4.x and rejects 0.3.x and 0.5.0', () => {
   const dshRange = rootPkg.engines?.dsh
   assert.equal(typeof dshRange, 'string')
 
-  for (const accepted of ['0.4.0-rc.2', '0.4.0-rc.3', '0.4.0', '0.4.9']) {
+  for (const accepted of ['0.4.0-rc.1', '0.4.0-rc.2', '0.4.0-rc.3', '0.4.0', '0.4.9']) {
     assert.equal(satisfiesRange(accepted, dshRange), true, `Expected engines.dsh (${dshRange}) to accept ${accepted}`)
   }
-  for (const rejected of ['0.2.1-rc.5', '0.3.0', '0.3.9', '0.4.0-rc.1', '0.5.0']) {
+  for (const rejected of ['0.2.1-rc.5', '0.3.0', '0.3.9', '0.4.0-alpha.3', '0.5.0']) {
     assert.equal(satisfiesRange(rejected, dshRange), false, `Expected engines.dsh (${dshRange}) to reject ${rejected}`)
   }
 })
