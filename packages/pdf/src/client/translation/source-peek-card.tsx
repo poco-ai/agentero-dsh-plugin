@@ -1,4 +1,4 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Languages } from 'lucide-react'
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { cn } from '../cn'

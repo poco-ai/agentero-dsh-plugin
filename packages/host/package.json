@@ -29,7 +29,7 @@
         "@deepseek-ai/dsh-client-ui-settings"
       ],
       "external": [
-        "@deepseek-ai/dsh-client-ui-primitives"
+        "@deepseek-ai/dsh-client-ui-primitives/client"
       ]
     }
   },

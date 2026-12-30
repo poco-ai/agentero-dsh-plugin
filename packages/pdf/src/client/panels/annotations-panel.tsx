@@ -1,4 +1,4 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Check, Copy, Highlighter, MessageCircle, MessageSquareText, Pencil, ScanSearch, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '../button'

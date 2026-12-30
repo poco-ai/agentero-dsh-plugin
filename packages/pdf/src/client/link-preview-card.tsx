@@ -1,4 +1,4 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { CornerDownRight, Loader2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from './button'

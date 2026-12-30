@@ -1,4 +1,4 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createContext, useContext } from 'react'
 import type { AssetUploadResult, WikiResolveResult, WikiTargetItem } from './types'
 

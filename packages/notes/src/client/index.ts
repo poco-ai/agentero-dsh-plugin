@@ -371,7 +371,7 @@ const en: typeof zh = {
   untitled: 'Untitled',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Notes panel copy. */
     'agentero.notes': keyof typeof zh

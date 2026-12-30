@@ -1,4 +1,4 @@
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -279,7 +279,7 @@ export function ReferencesPanel({
             variant="secondary"
             data-check-citations-btn
             disabled={checking}
-            onClick={onRunCheck}
+            onClick={() => onRunCheck()}
             className="shrink-0 gap-1 focus-visible:ring-1 focus-visible:ring-ring"
           >
             {checking ? (

@@ -8,7 +8,7 @@ import {
   type SettingsFormActions,
   type SettingsFormScope,
   type SettingsFormShell,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Fields this page edits; the knowledge base persists through its own validated route. */
 export interface AgenteroCliSettings {

@@ -36,7 +36,7 @@ import {
   ZoomMode,
   ZoomPluginPackage,
 } from '@embedpdf/plugin-zoom/react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { EditableBookmark } from './bookmark'
 import type { PdfCitationCheckResult, PdfReferenceItem } from './citations'

@@ -53,6 +53,13 @@ function satisfiesRange(version, range) {
     const tokens = orClause.trim().split(/\s+/).filter(Boolean)
     if (tokens.length === 0) return false
     return tokens.every((token) => {
+      if (token.startsWith('^')) {
+        const base = parseSemver(token.slice(1))
+        if (compareSemver(parsed, base) < 0) return false
+        return base.major > 0
+          ? parsed.major === base.major
+          : parsed.major === 0 && parsed.minor === base.minor
+      }
       const m = /^(>=|<=|>|<|=)?(.+)$/.exec(token)
       assert.ok(m, `Unsupported comparator: ${token}`)
       const op = m[1] ?? '='
@@ -69,15 +76,15 @@ function satisfiesRange(version, range) {
   })
 }
 
-test('engines.dsh accepts DSH 0.2.x and 0.3.x and rejects 0.4.0', () => {
+test('engines.dsh accepts DSH 0.4.x and rejects 0.3.x and 0.5.0', () => {
   const rootPkg = readJson(join(repoRoot, 'package.json'))
   const dshRange = rootPkg.engines?.dsh
   assert.equal(typeof dshRange, 'string')
 
-  for (const accepted of ['0.2.1-rc.5', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.4', '0.3.0', '0.3.9']) {
+  for (const accepted of ['0.4.0-rc.1', '0.4.0-rc.2', '0.4.0-rc.3', '0.4.0', '0.4.9']) {
     assert.equal(satisfiesRange(accepted, dshRange), true, `Expected engines.dsh (${dshRange}) to accept ${accepted}`)
   }
-  for (const rejected of ['0.2.0', '0.2.1-rc.4', '0.4.0-alpha.1', '0.4.0']) {
+  for (const rejected of ['0.2.1-rc.5', '0.3.0', '0.3.9', '0.4.0-alpha.3', '0.5.0']) {
     assert.equal(satisfiesRange(rejected, dshRange), false, `Expected engines.dsh (${dshRange}) to reject ${rejected}`)
   }
 })
@@ -101,7 +108,7 @@ test('client-only subpackages have zero runtime dependencies and host has zero c
 
   const hostPkg = readJson(join(repoRoot, 'packages/host/package.json'))
   const hostDeps = Object.keys(hostPkg.dependencies ?? {})
-  assert.deepEqual(hostDeps.sort(), ['@embedpdf/pdfium', 'fflate', 'pdf-lib', 'tar'])
+  assert.deepEqual(hostDeps.sort(), ['@embedpdf/pdfium', 'fflate', 'pdf-lib', 'tar', 'yaml'])
 
   for (const forbidden of ['@embedpdf/core', 'lucide-react', 'radix-ui', 'motion', 'mermaid']) {
     assert.equal(hostDeps.includes(forbidden), false, `host dependencies must not include ${forbidden}`)
@@ -160,7 +167,7 @@ test('DSH Market metadata, icon, locale files, and client externals are valid', 
   }
 
   const hostPkg = readJson(join(repoRoot, 'packages/host/package.json'))
-  assert.ok(hostPkg.dsh?.client?.external?.includes('@deepseek-ai/dsh-client-ui-primitives'))
+  assert.ok(hostPkg.dsh?.client?.external?.includes('@deepseek-ai/dsh-client-ui-primitives/client'))
 
   const libPkg = readJson(join(repoRoot, 'packages/library/package.json'))
   assert.deepEqual(libPkg.dsh?.client?.inject, [
@@ -171,6 +178,6 @@ test('DSH Market metadata, icon, locale files, and client externals are valid', 
   ])
   assert.deepEqual(libPkg.dsh?.client?.external, [
     '@deepseek-ai/dsh-client-store',
-    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-primitives/client',
   ])
 })

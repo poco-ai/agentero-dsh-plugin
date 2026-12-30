@@ -173,6 +173,7 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
   let cleanup
   let scListImpl = async () => ({ sessions: [{ sessionId: 's1', cwd: wsSessionsObj, running: true, updatedAt: 10 }] })
   let registryEntries = []
+  const registryEnvironments = new Map([['env-s4', wsRegistryFallback]])
 
   const fakeCtx = {
     agents: { get: () => undefined },
@@ -186,7 +187,12 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
     },
     get(service) {
       if (service === 'sessionController') return { list: () => scListImpl() }
-      if (service === 'workspaceRegistry') return { list: () => registryEntries }
+      if (service === 'workspaceRegistry') {
+        return {
+          list: () => registryEntries,
+          environments: { mainDirectory: id => registryEnvironments.get(id) },
+        }
+      }
       return undefined
     },
     effect(fn) {
@@ -218,6 +224,13 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
     const res3 = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
     assert.equal(res3.status, 200)
     assert.equal(res3.json?.path, wsRegistryFallback)
+
+    // 3b. DSH 0.4 workspaces have no `path`; resolve the default environment's main directory
+    scListImpl = async () => ({ items: [{ id: 's4' }] })
+    registryEntries = [{ defaultEnvironmentId: 'env-s4', sessionIds: ['s4'] }]
+    const res3b = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
+    assert.equal(res3b.status, 200)
+    assert.equal(res3b.json?.path, wsRegistryFallback)
 
     // 4. `workspaceInitError` surfaced on GET /agentero/api/vault when initVault fails
     const res4 = await sendHttpRequest(
