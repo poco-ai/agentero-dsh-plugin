@@ -1,4 +1,4 @@
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** PDF panel copy, Chinese source. */
 export const zh = {
@@ -350,7 +350,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   linkPreviewJump: 'Jump',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** PDF panel copy. */
     'agentero.pdf': keyof typeof zh

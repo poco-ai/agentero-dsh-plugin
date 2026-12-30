@@ -44,7 +44,7 @@ const TAB_KIND = 'agentero.pdf'
 
 const NS = 'agentero.pdf'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     'agentero.pdf.notes': {
       kind: 'single'

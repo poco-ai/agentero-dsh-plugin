@@ -1,4 +1,4 @@
-import type { InjectFace, PropsLocale, PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { EditableBookmark } from './bookmark'
 import {
@@ -1294,7 +1294,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
                     verdicts={verdicts}
                     checking={checkingCitations}
                     checkError={citationCheckError}
-                    onRunCheck={handleRunCitationCheck}
+                    onRunCheck={() => handleRunCitationCheck(false)}
                     onImportReference={handleImportReference}
                     onOpenPaper={openPaper}
                     onJumpToReference={jumpToReference}

@@ -21,7 +21,7 @@ import type {
 import { useDocumentState } from '@embedpdf/core/react'
 import { useAnnotation } from '@embedpdf/plugin-annotation/react'
 import { useScroll } from '@embedpdf/plugin-scroll/react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { CitationHoverCard } from './citation-hover-card'
 import {

@@ -1,5 +1,5 @@
 import type { PdfDocumentObject, PdfEngine } from '@embedpdf/models'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { BookmarkPlus, Check, Copy, Crop, Loader2, MessageSquarePlus, Send, X } from 'lucide-react'
 import {
   useCallback,

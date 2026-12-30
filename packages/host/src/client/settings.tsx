@@ -1,6 +1,6 @@
 /** Shared Agentero settings for the Settings dialog and Plugins page. */
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   AlertCircle, BookOpen, Check, ChevronDown, ChevronRight, Download, ExternalLink,
   Eye, EyeOff, FolderOpen, FolderPlus, Github, Languages, LoaderCircle, Sparkles,
@@ -293,7 +293,7 @@ export const zh: Record<SettingsLocaleKey, string> = {
   unavailable: '当前部署不提供这项设置。',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'agentero.settings': SettingsLocaleKey
   }

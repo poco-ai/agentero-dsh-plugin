@@ -419,11 +419,39 @@ function extractSessionSummaries(listed: unknown): SessionSummaryLike[] {
 interface WorkspaceRegistryEntryLike {
   readonly path?: unknown
   readonly cwd?: unknown
+  readonly defaultEnvironmentId?: unknown
   readonly sessionIds?: readonly unknown[]
 }
 
 interface WorkspaceRegistryLike {
   list?(): readonly WorkspaceRegistryEntryLike[]
+  environments?: {
+    mainDirectory?(id: unknown): unknown
+  }
+}
+
+/** Resolve a workspace's directory from the DSH 0.4 environment record, with legacy path fields as fallback. */
+function workspaceEntryDirectory(
+  registry: WorkspaceRegistryLike | undefined,
+  entry: WorkspaceRegistryEntryLike,
+): string | undefined {
+  if (entry.defaultEnvironmentId !== undefined && entry.defaultEnvironmentId !== null) {
+    try {
+      const directory = registry?.environments?.mainDirectory?.(entry.defaultEnvironmentId)
+      if (typeof directory === 'string' && directory.trim() !== '') {
+        return directory.trim()
+      }
+    } catch {
+      // Fall through to legacy fields
+    }
+  }
+  if (typeof entry.path === 'string' && entry.path.trim() !== '') {
+    return entry.path.trim()
+  }
+  if (typeof entry.cwd === 'string' && entry.cwd.trim() !== '') {
+    return entry.cwd.trim()
+  }
+  return undefined
 }
 
 interface ObservedSessionHandleLike {
@@ -443,7 +471,7 @@ export interface SessionServiceLookupLike {
 /**
  * Resolve a DSH session's workspace `cwd` across:
  * 1. Live in-memory `agents.get(sessionId)?.session?.header?.cwd`
- * 2. `ctx.get('workspaceRegistry')?.list()` (`sessionIds` -> `path`)
+ * 2. `ctx.get('workspaceRegistry')?.list()` (`sessionIds` -> default environment's main directory, or legacy `path`)
  * 3. Cold `ctx.get('sessionQuery')?.observeSession(sessionId)` (disposing handle)
  * 4. `ctx.get('sessionController')?.list(...)` fallback
  */
@@ -479,12 +507,11 @@ export async function resolveSessionWorkspaceCwd(
     if (Array.isArray(entries)) {
       for (const entry of entries) {
         if (
-          typeof entry?.path === 'string'
-          && entry.path.trim() !== ''
-          && Array.isArray(entry.sessionIds)
+          Array.isArray(entry.sessionIds)
           && entry.sessionIds.includes(id)
         ) {
-          return entry.path.trim()
+          const directory = workspaceEntryDirectory(registry, entry)
+          if (directory !== undefined) return directory
         }
       }
     }
@@ -2849,11 +2876,7 @@ export function apply(ctx: Context, config?: Config): void {
         const entries = registry?.list?.()
         if (Array.isArray(entries)) {
           for (const entry of entries) {
-            const candidate = typeof entry?.path === 'string' && entry.path.trim() !== ''
-              ? entry.path.trim()
-              : typeof entry?.cwd === 'string' && entry.cwd.trim() !== ''
-                ? entry.cwd.trim()
-                : ''
+            const candidate = workspaceEntryDirectory(registry, entry) ?? ''
             if (candidate !== '') return candidate
           }
         }

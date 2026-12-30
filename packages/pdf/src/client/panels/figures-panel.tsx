@@ -1,5 +1,5 @@
 import type { PdfDocumentObject, PdfEngine } from '@embedpdf/models'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ChevronRight, ImageIcon, Loader2, MessageSquarePlus } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '../button'

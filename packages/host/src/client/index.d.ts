@@ -46,7 +46,7 @@ export interface PdfNotesOwner {
     /** Vault-relative paper directory, for example `papers/1706.03762`. */
     paperPath: string;
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     interface SlotMap {
         /**
          * Single notes column declared by the PDF panel.
