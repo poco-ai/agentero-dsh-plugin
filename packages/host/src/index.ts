@@ -36,7 +36,6 @@ import {
   movePapersToFolder,
   purgeTrash,
   restoreTrash,
-  searchOnlinePapers,
   setRead,
   updatePaperMetadata,
   type PaperRelationDirection,
