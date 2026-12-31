@@ -44,6 +44,8 @@ import {
   deleteVaultNote,
   listPaperNotes,
   listVaultNoteTree,
+  noteRevision,
+  saveAtRevision,
   locateVaultPath,
   readVaultFile,
   renameVaultNote,
@@ -919,7 +921,12 @@ async function handleNotesList(settings: HostSettings, req: IncomingMessage, res
   sendJson(res, 200, { notes: tree.notes, folders: tree.folders })
 }
 
-async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse, children: Set<ChildProcess>): Promise<void> {
+  const trash = async (file: string) => {
+    const removed = await deletePaper(settings, file, children)
+    if (removed.status !== 200) return { status: 409 as const, error: removed.error }
+    return { status: 200 as const, path: file }
+  }
   if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
     res.statusCode = 405
     res.setHeader('allow', 'GET, PUT, POST, DELETE')
@@ -936,7 +943,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
     }
     const result = await readVaultFile(settings.vault, rawPath)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path, text: result.text })
+      sendJson(res, 200, { path: result.path, text: result.text, revision: noteRevision(settings.vault, result.text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -960,9 +967,12 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
-    const result = await writeVaultNote(settings.vault, rawPath, text)
+    const expected = req.headers['if-match']
+    const result = typeof expected === 'string'
+      ? await saveAtRevision(settings.vault, rawPath, text, expected)
+      : await writeVaultNote(settings.vault, rawPath, text)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path })
+      sendJson(res, 200, { path: result.path, revision: noteRevision(settings.vault, text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -980,7 +990,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath.trim())
+    const deleted = await deleteVaultNote(settings.vault, targetPath.trim(), trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -1043,7 +1053,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath)
+    const deleted = await deleteVaultNote(settings.vault, targetPath, trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -2649,7 +2659,7 @@ async function handleApi(
     return
   }
   if (pathname === NOTES_FILE_PATH) {
-    await handleNotesFile(settings, req, res)
+    await handleNotesFile(settings, req, res, children)
     return
   }
   if (pathname === NOTES_ASSET_PATH) {

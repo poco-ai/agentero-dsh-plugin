@@ -405,6 +405,18 @@ test('HTTP routes serve translate/config, pdf/variants and multi-note CRUD end-t
     assert.equal(paperNotes.notes[1].name, 'idea.md')
     assert.equal(paperNotes.notes[1].title, 'New Idea')
 
+    const noteUrl = base + '/agentero/api/notes/file?path=papers/1706.03762/idea.md'
+    const before = await (await fetch(noteUrl, { headers })).json()
+    assert.ok(before.revision)
+    const edit = (text, revision) => fetch(noteUrl, {
+      method: 'PUT', headers: { ...headers, 'if-match': revision }, body: JSON.stringify({ text }),
+    })
+    const updated = await (await edit('new text', before.revision)).json()
+    assert.ok(updated.revision && updated.revision !== before.revision)
+    assert.equal((await edit('stale text', before.revision)).status, 409)
+    assert.equal((await (await fetch(noteUrl, { headers })).json()).text, 'new text')
+    assert.equal((await edit(before.text, updated.revision)).status, 200)
+
     const renameRes = await fetch(`${base}/agentero/api/notes/file`, {
       method: 'POST',
       headers,
