@@ -129,6 +129,7 @@ export interface Config {
   /** Custom translation prompt overrides. */
   translationSystemPrompt: Volatile<string>
   translationUserPrompt: Volatile<string>
+  translationGlossary: Volatile<string>
 }
 
 export const Config = z.object({
@@ -147,6 +148,7 @@ export const Config = z.object({
   translationExtraBody: z.string().default('').volatile(),
   translationSystemPrompt: z.string().default('').volatile(),
   translationUserPrompt: z.string().default('').volatile(),
+  translationGlossary: z.string().default('').volatile(),
 })
 
 /** Plain values every handler reads; live fields delegate to their references + runtime quick-switch overlay. */
@@ -166,6 +168,7 @@ interface HostSettings {
   readonly translationExtraBody: string
   readonly translationSystemPrompt: string
   readonly translationUserPrompt: string
+  readonly translationGlossary: string
 }
 
 /** Prefix owned by this plugin. Longer paths under it are answered here. */
@@ -316,6 +319,7 @@ function settingsFrom(config: unknown, overrides: Map<string, unknown>): HostSet
     get translationExtraBody() { return text('translationExtraBody', '') },
     get translationSystemPrompt() { return text('translationSystemPrompt', '') },
     get translationUserPrompt() { return text('translationUserPrompt', '') },
+    get translationGlossary() { return text('translationGlossary', '') },
   }
 }
 
@@ -336,6 +340,7 @@ function withResolvedVault(base: HostSettings, resolvedVault: string): HostSetti
     get translationExtraBody() { return base.translationExtraBody },
     get translationSystemPrompt() { return base.translationSystemPrompt },
     get translationUserPrompt() { return base.translationUserPrompt },
+    get translationGlossary() { return base.translationGlossary },
   }
 }
 
