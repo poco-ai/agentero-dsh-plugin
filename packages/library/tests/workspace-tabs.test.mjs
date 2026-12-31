@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { closePaper, INITIAL_TABS, openResource, restoreTabs } from '../src/client/workspace-tabs.ts'
+import { closePaper, INITIAL_TABS, openResource, remapPapers, restoreTabs } from '../src/client/workspace-tabs.ts'
 
 test('a linked note and a page jump reuse the open paper and keep its notes visible', () => {
   const path = 'papers/Methods/Survey'
@@ -32,4 +32,18 @@ test('restoring a session opens the library, deduplicates papers and ignores mal
     { path: 'papers/A', notesOpen: true }, { path: 'papers/A' },
   ]))
   assert.deepEqual(tabs, { active: 'library', papers: [{ path: 'papers/A', target: 'papers/A', notesOpen: true }] })
+})
+
+test('moving an open paper preserves its sub-note and anchor, and trash removes only its own tab', () => {
+  const source = 'papers/Research/A'
+  const dest = 'papers/Archive/A'
+  const other = openResource(INITIAL_TABS, 'paper', 'papers/Research/AB')
+  const note = openResource(other, 'note', source + '/Methods.md')
+  const before = openResource(note, 'paper', source + '#page=2')
+  const moved = remapPapers(before, new Map([[source, dest]]))
+  assert.equal(moved.active, dest)
+  assert.equal(moved.papers[1].notePath, dest + '/Methods.md')
+  assert.equal(moved.papers[1].target, dest + '#page=2')
+  assert.equal(moved.papers[1].notesOpen, true)
+  assert.deepEqual(remapPapers(moved, new Map([[dest, null]])), { ...other, active: 'library' })
 })

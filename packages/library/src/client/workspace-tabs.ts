@@ -59,3 +59,22 @@ export function restoreTabs(raw: string | null): WorkspaceTabs {
     return INITIAL_TABS
   }
 }
+
+/** A successful catalog move also moves the paper's note. A trashed paper loses its tab. */
+export function remapPapers(tabs: WorkspaceTabs, changes: ReadonlyMap<string, string | null>): WorkspaceTabs {
+  const papers: PaperTab[] = []
+  for (const tab of tabs.papers) {
+    const next = changes.get(tab.path)
+    if (next === null) continue
+    if (!next || next === tab.path) {
+      papers.push(tab)
+      continue
+    }
+    papers.push({
+      ...tab, path: next, target: next + tab.target.slice(tab.path.length),
+      ...(tab.notePath && { notePath: next + tab.notePath.slice(tab.path.length) }),
+    })
+  }
+  const active = changes.has(tabs.active) ? changes.get(tabs.active) ?? 'library' : tabs.active
+  return { ...tabs, active, papers }
+}

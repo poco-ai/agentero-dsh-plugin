@@ -20,6 +20,8 @@ export function useReadingTabs(scope: string) {
     catch { return INITIAL_TABS }
   }, [key])
   const [state, setState] = useState(() => ({ scope, tabs: saved }))
+  const currentScope = useRef(scope)
+  currentScope.current = scope
   // Never render a previous vault's document against a new workspace, even for one frame.
   const tabs = state.scope === scope ? state.tabs : saved
   useEffect(() => {
@@ -29,6 +31,7 @@ export function useReadingTabs(scope: string) {
     } catch { /* Session storage is optional. */ }
   }, [key, tabs.papers])
   const change = useCallback((update: (current: WorkspaceTabs) => WorkspaceTabs) => {
+    if (currentScope.current !== scope) return
     setState(prev => ({ scope, tabs: update(prev.scope === scope ? prev.tabs : saved) }))
   }, [scope, saved])
   const openTarget = useCallback((kind: 'paper' | 'note', id: string) => {

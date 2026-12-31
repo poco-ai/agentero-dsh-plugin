@@ -81,6 +81,7 @@ import {
 } from './papers'
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
+import { remapPapers } from './workspace-tabs'
 import { ResearchWorkspace, useReadingTabs, type ResearchSlots } from './research-workspace'
 import { VaultSwitcher } from './vault-switcher'
 
@@ -473,16 +474,27 @@ export function LibraryPanel({
     })
   }, [notify, reload, restoreTrash, run, t])
 
+  const updatePaths = useCallback((changes: Map<string, string | null>) => {
+    reading.change(tabs => remapPapers(tabs, changes))
+    setSelected(current => new Set([...current].flatMap(id => changes.has(id) ? changes.get(id) ?? [] : id)))
+    if (anchor.current && changes.has(anchor.current)) anchor.current = changes.get(anchor.current) ?? null
+  }, [reading.change])
+
+  const moveIntoFolder = useCallback(async (refs: string[], folder: string) => {
+    await movePapers(refs, folder)
+    updatePaths(new Map(refs.map(ref => [ref, folder + '/' + ref.split('/').pop()])))
+  }, [movePapers, updatePaths])
+
   const handleMovePapers = useCallback((refs: string[], targetFolder: string): void => {
     const uniqueRefs = [...new Set(refs.filter(Boolean))]
     if (uniqueRefs.length === 0) return
     void run(async () => {
-      await movePapers(uniqueRefs, targetFolder)
+      await moveIntoFolder(uniqueRefs, targetFolder)
       const folderDisplay = targetFolder === 'papers' ? t('libraryRoot') : targetFolder.replace(/^papers\//, '')
       notify(t('movedToFolder', { count: uniqueRefs.length, folder: folderDisplay }))
       reload()
     })
-  }, [movePapers, notify, reload, run, t])
+  }, [moveIntoFolder, notify, reload, run, t])
 
   const handleDeleteFolder = useCallback((path: string, folderName: string): void => {
     if (!window.confirm(t('confirmDeleteFolder', { name: folderName }))) return
@@ -576,6 +588,7 @@ export function LibraryPanel({
     onDelete(ref) {
       void run(async () => {
         const trashId = await deletePaper(ref)
+        updatePaths(new Map([[ref, null]]))
         pushTrashUndo(trashId ? [trashId] : [], 1)
         reload()
       })
@@ -625,6 +638,7 @@ export function LibraryPanel({
     run,
     select,
     sendToChat,
+    updatePaths,
     setRead,
     t,
   ])
@@ -673,12 +687,12 @@ export function LibraryPanel({
         const trashId = await deletePaper(row.openId)
         if (trashId) trashIds.push(trashId)
       }, 2)
-      setSelected(new Set(outcome.failed.map(({ item }) => item.openId)))
+      updatePaths(new Map(outcome.done.map(row => [row.openId, null])))
       if (trashIds.length > 0) pushTrashUndo(trashIds, outcome.done.length)
       reload()
       if (outcome.failed.length !== 0) reportBatch(selectedRows.length, outcome.failed)
     })
-  }, [deletePaper, pushTrashUndo, reload, reportBatch, run, selectedRows, t])
+  }, [deletePaper, pushTrashUndo, reload, reportBatch, run, selectedRows, t, updatePaths])
 
   const onSort = (key: ColumnKey): void => {
     if (key === sortKey) {
@@ -1141,7 +1155,7 @@ export function LibraryPanel({
             folders: prev.folders.includes(path) ? prev.folders : [...prev.folders, path],
           }))
           if (pendingMoveRefs !== null && pendingMoveRefs.length > 0) {
-            await movePapers(pendingMoveRefs, path)
+            await moveIntoFolder(pendingMoveRefs, path)
             notify(t('movedToFolder', { count: pendingMoveRefs.length, folder: name }))
             setPendingMoveRefs(null)
           } else {
@@ -1151,6 +1165,8 @@ export function LibraryPanel({
         })}
         onRename={(oldPath, newPath, newName) => run(async () => {
           await renameFolder(oldPath, newPath)
+          const affected = papers.filter(row => row.openId.startsWith(oldPath + '/'))
+          updatePaths(new Map(affected.map(row => [row.openId, newPath + row.openId.slice(oldPath.length)])))
           if (filter.folder !== null) {
             const lowerOld = oldPath.toLowerCase()
             const lowerCur = filter.folder.toLowerCase()
