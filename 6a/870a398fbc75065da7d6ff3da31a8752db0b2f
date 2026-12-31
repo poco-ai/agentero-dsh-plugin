@@ -1,0 +1,27 @@
+packages/host/package.json
+  s_0c1a92dda6780e::t_1f0ee099390d33 3
+packages/library/package.json
+  s_0c1a92dda6780e::t_1f0ee099390d33 3
+packages/notes/package.json
+  s_0c1a92dda6780e::t_1f0ee099390d33 3
+package.json
+  s_0c1a92dda6780e::t_1f0ee099390d33 3
+packages/pdf/package.json
+  s_0c1a92dda6780e::t_1f0ee099390d33 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "6a870a398fbc75065da7d6ff3da31a8752db0b2f",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  }
+}
