@@ -1,4 +1,5 @@
 import type { AppendExcerpt, RegisterExcerpt } from '../../../workspace-slots'
+import { Download, FileQuestion, RefreshCw } from 'lucide-react'
 import { NotesDivider, useNotesWidth } from './notes-divider'
 import type { InjectFace, PropsLocale, PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -237,6 +238,7 @@ export function WorkspaceReader(props: WorkspaceReaderProps): ReactNode {
       {...face}
       address={paperAddress(target)}
       onJumpHandled={props.onJumpHandled}
+      downloadPdf={props.downloadPdf}
       sessionId={activeSession || undefined}
       openPaper={id => { openTarget('paper', id) }}
       notesOpen={props.notesOpen}
@@ -253,6 +255,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   sessionId?: string
   address: string
   onJumpHandled?(): void
+  downloadPdf?(): Promise<void>
   notesOpen?: boolean
   onNotesOpen?(open: boolean): void
   renderNotes(paperPath: string, registerExcerpt: RegisterExcerpt): ReactNode
@@ -299,6 +302,8 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   const notesOpen = props.notesOpen ?? localNotesOpen
   const setNotesOpen = props.onNotesOpen ?? setLocalNotesOpen
   const [activeLeftPanel, setActiveLeftPanel] = useState<PdfLeftPanel | null>(null)
+  const [reload, setReload] = useState(0)
+  const [downloading, setDownloading] = useState(false)
   const [status, setStatus] = useState<'empty' | 'loading' | 'missing' | 'error' | 'ready'>('empty')
   const [message, setMessage] = useState('')
   const [bytes, setBytes] = useState<ArrayBuffer | undefined>(undefined)
@@ -549,7 +554,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
       setMessage(text === '' ? t('loadFailed') : text)
     })
     return () => { cancelled = true }
-  }, [paperPath, workspaceCwd, loadPdf, loadMarks, t])
+  }, [paperPath, workspaceCwd, loadPdf, loadMarks, reload, t])
 
   // Load bibliography references (host API + PDFium page text-run location enrichment).
   useEffect(() => {
@@ -1243,158 +1248,194 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   let body: ReactNode
   if (status === 'empty') body = <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{t('empty')}</p>
   else if (status === 'loading') body = <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{t('loading')}</p>
-  else if (status === 'missing') body = <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{t('missing')}</p>
-  else if (status === 'error') body = <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{message}</p>
-  else {
+  else if (status === 'missing' || status === 'error') {
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto px-5 py-4 text-center text-sm">
+        <FileQuestion className="size-7 shrink-0 text-muted-foreground" />
+        <strong>{status === 'missing' ? t('missing') : t('loadFailed')}</strong>
+        <span className="max-w-full break-words text-muted-foreground" role="status">
+          {status === 'missing' ? banner || lastSegment(paperPath) : message}
+        </span>
+        <div className="flex flex-wrap justify-center gap-2">
+          {status === 'missing' && props.downloadPdf && (
+            <button type="button" className="reader-recover" disabled={downloading} onClick={async () => {
+              setDownloading(true)
+              setBanner('')
+              try {
+                await props.downloadPdf?.()
+                setReload(n => n + 1)
+              } catch (error) {
+                setBanner(error instanceof Error && error.message || t('loadFailed'))
+              } finally {
+                setDownloading(false)
+              }
+            }}><Download />{t(downloading ? 'loading' : 'downloadPdf')}</button>
+          )}
+          <button type="button" className="reader-recover" disabled={downloading} onClick={() => setReload(n => n + 1)}>
+            <RefreshCw />{t('translationRetry')}
+          </button>
+          {hasNotes && notesPath && (
+            <button type="button" className="reader-recover" aria-pressed={notesOpen} onClick={handleToggleNotes}>{t('notes')}</button>
+          )}
+        </div>
+      </div>
+    )
+  } else {
     const compare = mode === 'compare'
     body = bytes === undefined ? null : (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[700px]/pdf:flex-row">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {banner === '' ? null : (
-            <p className={cn('m-3 whitespace-pre-wrap px-3 py-2 text-sm', PDF_FLOAT_CARD)}>{banner}</p>
-          )}
-          <div ref={areaRef} className="relative min-h-0 flex-1">
-            <div className={cn('flex h-full min-h-0 min-w-0', compare && orientation === 'vertical' ? 'flex-col' : 'flex-row')}>
-              <div className="relative min-h-0 min-w-0 flex-1">
-                <EmbedReader
-                  key={docScope}
-                  role="source"
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {banner === '' ? null : (
+          <p className={cn('m-3 whitespace-pre-wrap px-3 py-2 text-sm', PDF_FLOAT_CARD)}>{banner}</p>
+        )}
+        <div ref={areaRef} className="relative min-h-0 flex-1">
+          <div className={cn('flex h-full min-h-0 min-w-0', compare && orientation === 'vertical' ? 'flex-col' : 'flex-row')}>
+            <div className="relative min-h-0 min-w-0 flex-1">
+              <EmbedReader
+                key={docScope}
+                role="source"
+                bytes={bytes}
+                docId={docScope}
+                paperRef={paperPath}
+                marks={marks}
+                pdfTone={pdfTone}
+                onSetPdfTone={setPdfTone}
+                onSelect={onSelect}
+                onDeselect={onDeselect}
+                selectionClearVersion={selectionClearVersion}
+                saveBookmarks={(nodes) => saveBookmarks(paperPath, nodes)}
+                outlineOpen={activeLeftPanel === 'outline'}
+                translate={translateText}
+                loadLayout={loadLayout}
+                translationIdentity={identity}
+                runTranslation={mode === 'translated' || (compare && liveCompare)}
+                showTranslation={mode === 'translated'}
+                sentenceHoverBus={mode === 'translated' || (compare && liveCompare) ? sentenceHoverBus : undefined}
+                sync={compare ? sync : undefined}
+                paneLabel={compare ? t('viewOriginal') : undefined}
+                jump={jump}
+                regionSelectActive={regionSelectActive}
+                onToggleRegionSelect={handleToggleRegionSelect}
+                onExitRegionSelect={() => {
+                  setRegionSelectActive(false)
+                  setRegionDraft(undefined)
+                }}
+                regionDraft={regionDraft}
+                onRegionDraftChange={setRegionDraft}
+                references={references}
+                verdicts={verdicts}
+                onImportReference={handleImportReference}
+                onOpenPaper={openPaper}
+                onUpdateMark={handleUpdateMark}
+                onDeleteMark={handleDeleteMark}
+                translatePin={translateCard === undefined || !translateCard.pinned
+                  ? undefined
+                  : {
+                      page: translateCard.page,
+                      rects: translateCard.rects,
+                      pageSize: translateCard.pageSize,
+                      onOpen: (screen) => {
+                        setTranslateCard(prev => prev === undefined ? prev : { ...prev, anchor: screen, visible: true })
+                      },
+                    }}
+                menu={selectionMenu}
+                t={t}
+              />
+            </div>
+            {compare ? (
+              <div
+                data-pdf-compare-pane
+                className={cn('relative min-h-0 min-w-0 flex-1 border-border', orientation === 'vertical' ? 'border-t' : 'border-l')}
+              >
+                {comparePane()}
+              </div>
+            ) : null}
+          </div>
+          <PdfLeftToolbar
+            activePanel={activeLeftPanel}
+            onTogglePanel={handleToggleLeftPanel}
+            showOutline
+            showPaperPanels={paperPath !== ''}
+            marksCount={marks.length}
+            t={t}
+          />
+          {activeLeftPanel === 'figures' || activeLeftPanel === 'references' || activeLeftPanel === 'annotations' ? (
+            <ReaderSideDrawer
+              activeTab={activeLeftPanel}
+              onClose={() => setActiveLeftPanel(null)}
+              marksCount={marks.length}
+              referencesCount={references.length}
+              t={t}
+            >
+              {activeLeftPanel === 'figures' ? (
+                <FiguresPanel
+                  paperPath={paperPath}
                   bytes={bytes}
-                  docId={docScope}
-                  paperRef={paperPath}
-                  marks={marks}
-                  pdfTone={pdfTone}
-                  onSetPdfTone={setPdfTone}
-                  onSelect={onSelect}
-                  onDeselect={onDeselect}
-                  selectionClearVersion={selectionClearVersion}
-                  saveBookmarks={(nodes) => saveBookmarks(paperPath, nodes)}
-                  outlineOpen={activeLeftPanel === 'outline'}
-                  translate={translateText}
+                  loadRegions={loadRegions}
                   loadLayout={loadLayout}
-                  translationIdentity={identity}
-                  runTranslation={mode === 'translated' || (compare && liveCompare)}
-                  showTranslation={mode === 'translated'}
-                  sentenceHoverBus={mode === 'translated' || (compare && liveCompare) ? sentenceHoverBus : undefined}
-                  sync={compare ? sync : undefined}
-                  paneLabel={compare ? t('viewOriginal') : undefined}
-                  jump={jump}
-                  regionSelectActive={regionSelectActive}
-                  onToggleRegionSelect={handleToggleRegionSelect}
-                  onExitRegionSelect={() => {
-                    setRegionSelectActive(false)
-                    setRegionDraft(undefined)
-                  }}
-                  regionDraft={regionDraft}
-                  onRegionDraftChange={setRegionDraft}
-                  references={references}
-                  verdicts={verdicts}
-                  onImportReference={handleImportReference}
-                  onOpenPaper={openPaper}
-                  onUpdateMark={handleUpdateMark}
-                  onDeleteMark={handleDeleteMark}
-                  translatePin={translateCard === undefined || !translateCard.pinned
-                    ? undefined
-                    : {
-                        page: translateCard.page,
-                        rects: translateCard.rects,
-                        pageSize: translateCard.pageSize,
-                        onOpen: (screen) => {
-                          setTranslateCard(prev => prev === undefined ? prev : { ...prev, anchor: screen, visible: true })
-                        },
-                      }}
-                  menu={selectionMenu}
+                  onJumpToRegion={jumpToNormalizedRegion}
+                  onAskRegion={handleAskFigureRegion}
                   t={t}
                 />
-              </div>
-              {compare ? (
-                <div
-                  data-pdf-compare-pane
-                  className={cn('relative min-h-0 min-w-0 flex-1 border-border', orientation === 'vertical' ? 'border-t' : 'border-l')}
-                >
-                  {comparePane()}
-                </div>
-              ) : null}
-            </div>
-            <PdfLeftToolbar
-              activePanel={activeLeftPanel}
-              onTogglePanel={handleToggleLeftPanel}
-              showOutline
-              showPaperPanels={paperPath !== ''}
-              marksCount={marks.length}
-              t={t}
-            />
-            {activeLeftPanel === 'figures' || activeLeftPanel === 'references' || activeLeftPanel === 'annotations' ? (
-              <ReaderSideDrawer
-                activeTab={activeLeftPanel}
-                onClose={() => setActiveLeftPanel(null)}
-                marksCount={marks.length}
-                referencesCount={references.length}
-                t={t}
-              >
-                {activeLeftPanel === 'figures' ? (
-                  <FiguresPanel
-                    paperPath={paperPath}
-                    bytes={bytes}
-                    loadRegions={loadRegions}
-                    loadLayout={loadLayout}
-                    onJumpToRegion={jumpToNormalizedRegion}
-                    onAskRegion={handleAskFigureRegion}
-                    t={t}
-                  />
-                ) : activeLeftPanel === 'references' ? (
-                  <ReferencesPanel
-                    references={references}
-                    loading={refsLoading}
-                    verdicts={verdicts}
-                    checking={checkingCitations}
-                    checkError={citationCheckError}
-                    onRunCheck={handleRunCitationCheck}
-                    onImportReference={handleImportReference}
-                    onOpenPaper={openPaper}
-                    onJumpToReference={jumpToReference}
-                    t={t}
-                  />
-                ) : (
-                  <AnnotationsPanel
-                    key={docScope}
-                    paperPath={paperPath}
-                    marks={marks}
-                    onJumpToMark={jumpToMark}
-                    onUpdateMark={handleUpdateMark}
-                    onDeleteMark={handleDeleteMark}
-                    t={t}
-                  />
-                )}
-              </ReaderSideDrawer>
-            ) : null}
-            <PdfToolbar
-              notesOpen={notesOpen}
-              onToggleNotes={hasNotes && notesPath !== undefined ? handleToggleNotes : undefined}
-              translation={{
-                mode,
-                onSelectMode: selectMode,
-                snapshot,
-                live: mode === 'translated' || liveCompare,
-                onPause: () => { snapshot.run?.pause() },
-                onRetry: () => { snapshot.run?.retry() },
-                config,
-                configError,
-                onPatchConfig: patchConfig,
-                variants,
-                compareSource,
-                onCompareSource: selectCompareSource,
-                sourcePeekEnabled,
-                onToggleSourcePeek: handleToggleSourcePeek,
-                exportStatus,
-                onExportTranslatedPdf: handleExportTranslatedPdf,
-                onCancelExport: handleCancelExport,
-                onDownloadExportedPdf: handleDownloadExportedPdf,
-              }}
-              t={t}
-            />
-          </div>
+              ) : activeLeftPanel === 'references' ? (
+                <ReferencesPanel
+                  references={references}
+                  loading={refsLoading}
+                  verdicts={verdicts}
+                  checking={checkingCitations}
+                  checkError={citationCheckError}
+                  onRunCheck={handleRunCitationCheck}
+                  onImportReference={handleImportReference}
+                  onOpenPaper={openPaper}
+                  onJumpToReference={jumpToReference}
+                  t={t}
+                />
+              ) : (
+                <AnnotationsPanel
+                  key={docScope}
+                  paperPath={paperPath}
+                  marks={marks}
+                  onJumpToMark={jumpToMark}
+                  onUpdateMark={handleUpdateMark}
+                  onDeleteMark={handleDeleteMark}
+                  t={t}
+                />
+              )}
+            </ReaderSideDrawer>
+          ) : null}
+          <PdfToolbar
+            notesOpen={notesOpen}
+            onToggleNotes={hasNotes && notesPath !== undefined ? handleToggleNotes : undefined}
+            translation={{
+              mode,
+              onSelectMode: selectMode,
+              snapshot,
+              live: mode === 'translated' || liveCompare,
+              onPause: () => { snapshot.run?.pause() },
+              onRetry: () => { snapshot.run?.retry() },
+              config,
+              configError,
+              onPatchConfig: patchConfig,
+              variants,
+              compareSource,
+              onCompareSource: selectCompareSource,
+              sourcePeekEnabled,
+              onToggleSourcePeek: handleToggleSourcePeek,
+              exportStatus,
+              onExportTranslatedPdf: handleExportTranslatedPdf,
+              onCancelExport: handleCancelExport,
+              onDownloadExportedPdf: handleDownloadExportedPdf,
+            }}
+            t={t}
+          />
         </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="@container/pdf agentero-pdf agentero-surface flex h-full min-h-0 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[700px]/pdf:flex-row">
+        {body}
 
         {hasNotes && notesPath && notesOpen && <NotesDivider {...notesWidth} label={t('resizeNotes')} />}
         {hasNotes && notesPath !== undefined ? (
@@ -1409,12 +1450,6 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
           </aside>
         ) : null}
       </div>
-    )
-  }
-
-  return (
-    <div className="@container/pdf agentero-pdf agentero-surface flex h-full min-h-0 flex-col">
-      {body}
       <SourcePeekCard
         bus={sentenceHoverBus}
         enabled={status === 'ready' && mode === 'translated' && sourcePeekEnabled}

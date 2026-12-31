@@ -13,7 +13,7 @@ const modes = [
 
 export function LibraryFilters({
   t, surface, filter, active, viewMode, searchQuery, onSearchChange, onChangeViewMode, onChange, onClear,
-  showNav, onToggleNav, compactNav, count, actions, vaultSwitcher,
+  showNav, onToggleNav, compactNav, count, actions, vaultSwitcher, onOpenFirst,
 }: {
   t: LibraryT
   surface: 'sidebar' | 'main'
@@ -22,6 +22,7 @@ export function LibraryFilters({
   viewMode: LibraryViewMode
   searchQuery: string
   onSearchChange(query: string): void
+  onOpenFirst?(): void
   onChangeViewMode(mode: LibraryViewMode): void
   onChange(patch: Partial<LibraryFilter>): void
   onClear(): void
@@ -68,7 +69,14 @@ export function LibraryFilters({
           <Search aria-hidden />
           <Input ref={input} type="search" value={searchQuery} onChange={event => onSearchChange(event.target.value)}
             aria-label={t('filter')} placeholder={t('filter')} onKeyDown={event => {
-              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+              if (event.key === 'Enter' && onOpenFirst && searchQuery.trim()) {
+                event.preventDefault()
+                onOpenFirst()
+              } else if (event.key === 'ArrowDown' && viewMode === 'table') {
+                const first = event.currentTarget.closest('.desk-catalog')?.querySelector<HTMLElement>('[data-library-row]')
+                if (first) { event.preventDefault(); first.focus() }
+              } else if (event.key === 'Escape') {
                 event.preventDefault()
                 if (searchQuery) onSearchChange('')
                 else event.currentTarget.blur()

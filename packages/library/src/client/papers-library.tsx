@@ -552,6 +552,12 @@ export function LibraryPanel({
   const selectedRef = useRef(selected)
   selectedRef.current = selected
 
+  const downloadPdf = useCallback(async (ref: string) => {
+    const outcome = await download(ref)
+    if (outcome && !outcome.ok) throw new Error(outcome.message || t('downloadUnavailable'))
+    reload()
+  }, [download, reload, t])
+
   const rowActions = useMemo<RowActions>(() => ({
     onOpen: openFor,
     onOpenNotes(paper) {
@@ -560,10 +566,8 @@ export function LibraryPanel({
     },
     onDownload(ref) {
       void run(async () => {
-        const outcome = await download(ref)
-        if (outcome && !outcome.ok) throw new Error(outcome.message || t('downloadUnavailable'))
+        await downloadPdf(ref)
         notify(t('downloadStarted'))
-        reload()
       })
     },
     onDelete(ref) {
@@ -607,7 +611,7 @@ export function LibraryPanel({
     analyzePaper,
     copyCitation,
     deletePaper,
-    download,
+    downloadPdf,
     filter.folder,
     handleMovePapers,
     notify,
@@ -808,6 +812,8 @@ export function LibraryPanel({
             onToggleNav={() => setCollapsed(value => !value)}
             compactNav={compact || (!papers.length && !folders.length) || !vault?.path ? navigation : undefined}
             searchQuery={viewMode === 'graph' ? graphSearchQuery : filter.query}
+            onOpenFirst={viewMode !== 'graph' && visibleSelectable.length && !found
+              ? () => openFor(visibleSelectable[0]!.openId) : undefined}
             onSearchChange={query => {
               if (viewMode === 'graph') setGraphSearchQuery(query)
               else setFilter(current => ({ ...current, query }))
@@ -936,7 +942,7 @@ export function LibraryPanel({
                         const width = columnWidths[key] ?? defaultColumnWidthRem(key)
                         return <col key={key} style={{ width: `${width ?? 8}rem` }} />
                       })}
-                      <col style={{ width: '5rem' }} />
+                      <col style={{ width: '6rem' }} />
                     </colgroup>
                     <LibraryTableHeader
                       t={t}
@@ -1184,7 +1190,7 @@ export function LibraryPanel({
   if (!research) return catalog
   return (
     <ResearchWorkspace {...reading} {...research} t={t} byId={byId} activeSession={getActiveSession?.() ?? ''}
-      openInChat={openInChat} notifyError={notifyError} ready={Boolean(vault?.path)}
+      downloadPdf={downloadPdf} openInChat={openInChat} notifyError={notifyError} ready={Boolean(vault?.path)}
       vaultSwitcher={<VaultSwitcher variant="title" t={t} vault={vault} workspaceCwd={workspaceCwd}
         busy={busy || loading} onSelectVault={selectVault ? handleSelectVault : undefined} />}
     >

@@ -583,7 +583,19 @@ export function apply(ctx: Context): void {
       'agentero.workspace.reader': { kind: 'single', scope: 'root' },
       'agentero.workspace.notes': { kind: 'single', scope: 'root' },
     },
-    inject: () => ({ ...createRootFace(), getActiveSession: resolveActiveSessionId }),
+    inject: () => ({
+      ...createRootFace(),
+      getActiveSession: resolveActiveSessionId,
+      panels: {
+        reader: () => ctx.slots.entries('agentero.workspace.reader').length > 0,
+        notes: () => ctx.slots.entries('agentero.workspace.notes').length > 0,
+        subscribe(listener: () => void) {
+          const reader = ctx.slots.subscribe('agentero.workspace.reader', listener)
+          const notes = ctx.slots.subscribe('agentero.workspace.notes', listener)
+          return () => { reader(); notes() }
+        },
+      },
+    }),
   }, LibraryMainPanel)))
 
   ctx.effect(() => ctx.sidebarRightTabs.register({

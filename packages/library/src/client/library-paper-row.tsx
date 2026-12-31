@@ -242,7 +242,13 @@ export const LibraryPaperRow = memo(function LibraryPaperRow({
       }}
       onKeyDown={(event: KeyboardEvent<HTMLTableRowElement>) => {
         if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter') {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          const row = event.currentTarget
+          const next = event.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling
+          if (next instanceof HTMLElement && next.hasAttribute('data-library-row')) next.focus()
+          else if (event.key === 'ArrowUp') row.closest('.desk-catalog')?.querySelector<HTMLInputElement>('.desk-search input')?.focus()
+        } else if (event.key === 'Enter') {
           event.preventDefault()
           open()
         } else if (event.key === ' ') {
@@ -267,8 +273,18 @@ export const LibraryPaperRow = memo(function LibraryPaperRow({
       {customProperties.map(prop => (
         <CustomPropertyCell key={prop.id} paper={paper} property={prop} ctx={ctx} />
       ))}
-      <td className='w-20 min-w-20 px-2 py-2'>
+      <td className='w-24 min-w-24 px-2 py-2'>
         <div className='flex items-center justify-end gap-0.5'>
+          <button
+            type='button'
+            className={cn(controlButtonClass(), 'row-notes opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100')}
+            aria-label={t('openNotes') + ' · ' + paper.title}
+            title={t('openNotes')}
+            disabled={paper.openId === ''}
+            onClick={() => actions.onOpenNotes(paper)}
+          >
+            <NotebookPen className='size-3.5' aria-hidden />
+          </button>
           <button
             type='button'
             className={cn(controlButtonClass(), 'opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100')}

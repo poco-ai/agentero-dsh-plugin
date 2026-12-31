@@ -17,6 +17,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       owner: WorkspaceOwner & {
         target: string
         onJumpHandled(): void
+        downloadPdf(): Promise<void>
         notePath?: string
         notesOpen: boolean
         onNotesOpen(open: boolean): void

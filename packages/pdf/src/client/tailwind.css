@@ -139,3 +139,16 @@
   .reader-notes { width: 100% !important; }
   .notes-divider { display: none; }
 }
+
+.reader-recover {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.reader-recover svg { width: 15px; height: 15px; }
+.reader-recover:hover, .reader-recover[aria-pressed="true"] { background: var(--accent); }
+.reader-recover:disabled { opacity: .6; cursor: wait; }
