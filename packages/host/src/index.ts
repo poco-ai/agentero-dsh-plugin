@@ -1396,7 +1396,7 @@ async function handlePdfCitationCheck(
           : {}),
     })
   }
-  const checked = await checkPaperCitations(settings, items, children)
+  const checked = await checkPaperCitations(settings, items, children, fetch, body.online === true)
   sendJson(res, 200, checked)
 }
 

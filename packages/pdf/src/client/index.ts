@@ -11,6 +11,7 @@ import { pdfChatActions } from './chat-actions'
 import {
   parseCitationCheckResults,
   parsePdfReferences,
+  parseImportedVaultPath,
   referenceFallbackBibtex,
   referenceImportIdentifier,
 } from './citations'
@@ -546,11 +547,11 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parsePdfReferences(parsed)
       },
-      async checkCitations(items, signal) {
+      async checkCitations(items, signal, online = false) {
         const response = await req('/agentero/api/pdf/citation-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ items }),
+          body: JSON.stringify({ items, online }),
           signal,
           cache: 'no-store',
         })
@@ -567,7 +568,7 @@ export function apply(ctx: Context): void {
             body: JSON.stringify({ text: identifier }),
             cache: 'no-store',
           })
-          if (response.ok) return
+          if (response.ok) return { vaultPath: parseImportedVaultPath(await parseBody(response)) }
         }
         const bibResponse = await req('/agentero/api/import/bib', {
           method: 'POST',
@@ -577,6 +578,7 @@ export function apply(ctx: Context): void {
         })
         const parsed = await parseBody(bibResponse)
         if (!bibResponse.ok) throw new Error(errorText(parsed) ?? '')
+        return { vaultPath: parseImportedVaultPath(parsed) }
       },
       async loadCjkFont(signal) {
         const response = await req('/agentero/api/pdf/cjk-font', { signal, cache: 'no-store' })

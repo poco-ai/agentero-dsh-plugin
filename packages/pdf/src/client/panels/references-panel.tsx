@@ -41,7 +41,7 @@ const VERDICT_LOOK: Record<CitationVerdictStatus, {
   icon: typeof CheckCircle2
   badgeClass: string
   cardEdgeClass: string
-  labelKey: 'referencesFilterVerified' | 'referencesFilterSuspect' | 'referencesFilterNotFound'
+  labelKey: 'referencesFilterVerified' | 'referencesFilterSuspect' | 'referencesFilterNotFound' | 'referencesOffline' | 'referencesUnavailable'
 }> = {
   verified: {
     icon: CheckCircle2,
@@ -54,6 +54,18 @@ const VERDICT_LOOK: Record<CitationVerdictStatus, {
     badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
     cardEdgeClass: 'border-l-2 border-l-amber-500',
     labelKey: 'referencesFilterSuspect',
+  },
+  offline: {
+    icon: CircleSlash,
+    badgeClass: 'bg-muted text-muted-foreground',
+    cardEdgeClass: 'border-l-2 border-l-border',
+    labelKey: 'referencesOffline',
+  },
+  unavailable: {
+    icon: AlertTriangle,
+    badgeClass: 'bg-muted text-muted-foreground',
+    cardEdgeClass: 'border-l-2 border-l-border',
+    labelKey: 'referencesUnavailable',
   },
   not_found: {
     icon: CircleSlash,
@@ -125,13 +137,14 @@ export function ReferencesPanel({
   verdicts: ReadonlyMap<string, PdfCitationCheckResult>
   checking: boolean
   checkError: string
-  onRunCheck: () => void
+  onRunCheck: (online: boolean) => void
   onImportReference: (item: PdfReferenceItem) => Promise<void>
   onOpenPaper: (paperPath: string) => void
   onJumpToReference: (item: PdfReferenceItem) => void
   onCopyText?: (text: string) => Promise<void> | void
   t: PdfT
 }): ReactNode {
+  const [online, setOnline] = useState(false)
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [importingIds, setImportingIds] = useState<Set<string>>(() => new Set())
@@ -151,14 +164,18 @@ export function ReferencesPanel({
     let verified = 0
     let suspect = 0
     let notFound = 0
+    let offline = 0
+    let unavailable = 0
     for (const ref of references) {
       const v = verdicts.get(ref.id)
       if (!v) continue
       if (v.status === 'verified') verified += 1
       else if (v.status === 'suspect') suspect += 1
+      else if (v.status === 'offline') offline += 1
+      else if (v.status === 'unavailable') unavailable += 1
       else notFound += 1
     }
-    return { total: references.length, verified, suspect, notFound, checked: verdicts.size > 0 }
+    return { total: references.length, verified, suspect, notFound, offline, unavailable, checked: verdicts.size > 0 }
   }, [references, verdicts])
 
   const filtered = useMemo(() => {
@@ -262,6 +279,9 @@ export function ReferencesPanel({
     { id: 'not_found', label: t('referencesFilterNotFound'), count: counts.notFound, tone: 'text-destructive' },
   ]
 
+  if (counts.offline) filterPills.push({ id: 'offline', label: t('referencesOffline'), count: counts.offline })
+  if (counts.unavailable) filterPills.push({ id: 'unavailable', label: t('referencesUnavailable'), count: counts.unavailable })
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1.5 border-b border-border/70 p-2">
@@ -279,7 +299,7 @@ export function ReferencesPanel({
             variant="secondary"
             data-check-citations-btn
             disabled={checking}
-            onClick={onRunCheck}
+            onClick={() => { setStatusFilter('all'); onRunCheck(online) }}
             className="shrink-0 gap-1 focus-visible:ring-1 focus-visible:ring-ring"
           >
             {checking ? (
@@ -291,6 +311,10 @@ export function ReferencesPanel({
           </Button>
         </div>
 
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+          <input type="checkbox" checked={online} disabled={checking} onChange={event => setOnline(event.target.checked)} />
+          {t('referencesOnline')}
+        </label>
         <div className="flex flex-wrap items-center gap-1" role="group">
           {filterPills.map(pill => (
             <button

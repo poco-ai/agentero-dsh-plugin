@@ -116,6 +116,10 @@ export function CitationHoverCard({
                     <AlertTriangle className="size-2.5" aria-hidden />
                     {t('referencesFilterSuspect')}
                   </span>
+                ) : verdict?.status === 'offline' || verdict?.status === 'unavailable' ? (
+                  <span className="text-[10px] text-muted-foreground">
+                    {t(verdict.status === 'offline' ? 'referencesOffline' : 'referencesUnavailable')}
+                  </span>
                 ) : verdict?.status === 'not_found' ? (
                   <span className="inline-flex items-center gap-0.5 rounded bg-destructive/10 px-1.5 py-px text-[10px] font-medium text-destructive">
                     <CircleSlash className="size-2.5" aria-hidden />

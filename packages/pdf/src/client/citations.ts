@@ -1,4 +1,4 @@
-export type CitationVerdictStatus = 'verified' | 'suspect' | 'not_found'
+export type CitationVerdictStatus = 'verified' | 'suspect' | 'not_found' | 'offline' | 'unavailable'
 
 export interface PdfReferenceItem {
   id: string
@@ -180,6 +180,7 @@ export function parsePdfReferences(body: unknown): PdfReferenceItem[] {
 
 function normalizeVerdictStatus(raw: unknown): CitationVerdictStatus {
   const text = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (text === 'offline' || text === 'unavailable') return text
   if (text === 'verified' || text === 'ok' || text === 'valid' || text === 'matched') return 'verified'
   if (text === 'suspect' || text === 'minor' || text === 'mismatch' || text === 'warning') return 'suspect'
   return 'not_found'
@@ -587,7 +588,7 @@ function matchedBibtexKey(authors: readonly string[], year: string | undefined):
 }
 
 export function hasMatchedCitationMetadata(verdict: PdfCitationCheckResult | undefined): boolean {
-  if (verdict === undefined || verdict.status === 'not_found') return false
+  if (verdict === undefined || (verdict.status !== 'verified' && verdict.status !== 'suspect')) return false
   return Boolean(
     verdict.matchedTitle?.trim()
     || (verdict.authors && verdict.authors.some(a => a.trim() !== ''))
@@ -629,4 +630,26 @@ export function matchedRecordBibtex(
     .map(([name, value]) => `  ${name} = {${value!.trim()}}`)
     .join(',\n')
   return `@article{${matchedBibtexKey(authors, year)},\n${body}\n}`
+}
+
+export function parseImportedVaultPath(body: unknown): string | undefined {
+  const root = recordOf(body)
+  const data = recordOf(root?.data) ?? root
+  if (data === undefined || data.outcome === 'failed') return undefined
+  const direct = stringOf(data.vaultPath ?? data.paperPath ?? data.path)
+  if (direct !== undefined) return direct
+  const paper = recordOf(data.paper)
+  if (paper !== undefined && paper.outcome !== 'failed') {
+    const fromPaper = stringOf(paper.vaultPath ?? paper.paperPath ?? paper.path)
+    if (fromPaper !== undefined) return fromPaper
+  }
+  if (Array.isArray(data.items)) {
+    for (const entry of data.items) {
+      const rec = recordOf(entry)
+      if (rec?.outcome === 'failed') continue
+      const itemPath = stringOf(rec?.vaultPath ?? rec?.paperPath ?? rec?.path)
+      if (itemPath !== undefined) return itemPath
+    }
+  }
+  return undefined
 }
