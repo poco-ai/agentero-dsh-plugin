@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import {
   archiveFileName,
   downloadBuffer,
-  downloadWithFetch,
   hostTriple,
   parseCliVersion,
   parseSha256File,
@@ -48,9 +47,8 @@ test('downloadBuffer uses curl when available without calling fetch', async () =
   const payload = Buffer.from('curl-payload')
 
   const result = await downloadBuffer(url, 5_000, {
-    hasCurl: async () => true,
-    downloadWithCurl: async () => payload,
-    downloadWithFetch: async () => {
+    curl: async () => payload,
+    fetch: async () => {
       fetchCalled = true
       return Buffer.from('fetch-payload')
     },
@@ -66,11 +64,10 @@ test('downloadBuffer falls back to fetch on curl transport error', async () => {
   const payload = Buffer.from('fetch-fallback-payload')
 
   const result = await downloadBuffer(url, 5_000, {
-    hasCurl: async () => true,
-    downloadWithCurl: async () => {
+    curl: async () => {
       throw new Error(`download failed (${url}): curl: (35) SSL connect error`)
     },
-    downloadWithFetch: async () => {
+    fetch: async () => {
       fetchCalled = true
       return payload
     },
@@ -80,17 +77,16 @@ test('downloadBuffer falls back to fetch on curl transport error', async () => {
   assert.deepEqual(result, payload)
 })
 
-test('downloadBuffer maps curl 404 directly to releaseError without retrying fetch', async () => {
+test('downloadBuffer maps curl 404 directly to releaseError without retrying fetch', async (t) => {
   const url = 'https://example.com/agentero-cli.tar.gz'
   let fetchCalled = false
 
   await assert.rejects(
     () => downloadBuffer(url, 5_000, {
-      hasCurl: async () => true,
-      downloadWithCurl: async () => {
+      curl: async () => {
         throw new Error(`download failed (${url}): curl: (22) The requested URL returned error: 404`)
       },
-      downloadWithFetch: async () => {
+      fetch: async () => {
         fetchCalled = true
         return Buffer.from('unreachable')
       },
@@ -100,8 +96,9 @@ test('downloadBuffer maps curl 404 directly to releaseError without retrying fet
 
   assert.equal(fetchCalled, false)
 
+  t.mock.method(globalThis, 'fetch', async () => new Response('missing', { status: 404 }))
   await assert.rejects(
-    () => downloadWithFetch(url, 5_000, async () => new Response('missing', { status: 404 })),
+    () => downloadBuffer(url, 5_000, { curl: async () => { throw new Error('transport error') } }),
     /CLI asset not found \(404\)/,
   )
 })
@@ -111,18 +108,17 @@ test('downloadBuffer reports both curl and fetch errors on dual failure', async 
 
   await assert.rejects(
     () => downloadBuffer(url, 5_000, {
-      hasCurl: async () => true,
-      downloadWithCurl: async () => {
+      curl: async () => {
         throw new Error('curl: (7) Failed to connect to github.com')
       },
-      downloadWithFetch: async () => {
+      fetch: async () => {
         throw new Error('fetch failed: ECONNRESET')
       },
     }),
     (error) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /curl failed \(curl: \(7\) Failed to connect to github\.com\)/)
-      assert.match(error.message, /fetch failed \(fetch failed: ECONNRESET\)/)
+      assert.match(error.message, /curl also failed: curl: \(7\) Failed to connect to github\.com/)
+      assert.match(error.message, /fetch failed: ECONNRESET/)
       return true
     },
   )
