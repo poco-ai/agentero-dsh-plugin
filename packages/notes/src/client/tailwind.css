@@ -4,3 +4,11 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "../../../../styles/agentero-theme.css";
 @source "./";
+
+.note-tools { container: note-tools / inline-size; }
+.note-tools-toggle { display: none; }
+.note-tools-extra { display: contents; }
+@container note-tools (max-width: 799px) {
+  .note-tools-toggle { display: contents; }
+  .note-tools-extra[data-expanded="false"] { display: none; }
+}

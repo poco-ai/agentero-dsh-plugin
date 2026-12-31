@@ -308,3 +308,11 @@ test('zh and en locale dictionaries keep identical keys and non-empty values', (
     assert.ok(en[key].trim() !== '', `en.${key} must not be empty`)
   }
 })
+
+test('an offline or unavailable check is not a negative citation verdict', () => {
+  for (const status of ['offline', 'unavailable']) {
+    const [result] = parseCitationCheckResults({ results: [{ id: 'a', status }] })
+    assert.equal(result.status, status)
+    assert.equal(hasMatchedCitationMetadata(result), false)
+  }
+})

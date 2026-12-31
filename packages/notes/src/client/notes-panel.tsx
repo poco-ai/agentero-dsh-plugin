@@ -1,4 +1,4 @@
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   FilePlus2,
   FolderOpen,
@@ -93,11 +93,13 @@ export function NotesPanel({
   fetchCjkFont,
   openTarget,
   sendToChat,
-}: PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
+  notePath: requestedPath,
+  rememberNote,
+}: { notePath?: string, rememberNote?(path: string): void } & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
   const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(() => getWorkspaceCwd?.())
   const [list, setList] = useState<ListStatus>({ kind: 'loading' })
   const [selected, setSelected] = useState<string | undefined>(() =>
-    takeNoteRequest(path => paperDirOfNote(path) === undefined))
+    requestedPath ?? takeNoteRequest(path => paperDirOfNote(path) === undefined))
   const [listOpen, setListOpen] = useState(true)
   const [search, setSearch] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -177,6 +179,14 @@ export function NotesPanel({
       return nextPath
     })
   }, [])
+
+  useEffect(() => {
+    if (requestedPath) selectNote(requestedPath)
+  }, [requestedPath, selectNote])
+
+  useEffect(() => {
+    if (doc.kind === 'ready' && doc.path === selected) rememberNote?.(doc.path)
+  }, [doc, selected, rememberNote])
 
   useEffect(() => onNoteRequest((notePath) => {
     if (paperDirOfNote(notePath) !== undefined) return
@@ -334,8 +344,8 @@ export function NotesPanel({
   )
 
   const listPane = (
-    <div className="flex h-full w-56 shrink-0 flex-col border-s border-border bg-sidebar/40">
-      {workspaceName !== '' ? (
+    <div className={`flex h-full w-56 shrink-0 flex-col border-border bg-sidebar/40 ${rememberNote ? 'border-e' : 'border-s'}`}>
+      {!rememberNote && workspaceName !== '' ? (
         <div
           title={`${t('workspaceFollowing')}: ${workspaceCwd}`}
           className="flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-muted/20 px-2.5 py-1 text-[11px] text-muted-foreground"
@@ -490,7 +500,7 @@ export function NotesPanel({
           markdown={doc.text}
           notePath={doc.path}
           trailing={listToggle}
-          aside={listOpen ? listPane : null}
+          aside={!rememberNote && listOpen ? listPane : null}
           onMarkdown={saveMarkdown}
           onSendToChat={sendToChat}
           searchWikiTargets={searchWikiTargets}
@@ -517,12 +527,13 @@ export function NotesPanel({
         <div className="flex h-8 shrink-0 items-center justify-end border-b border-border pe-1">{listToggle}</div>
         {reader}
       </div>
-      {listOpen ? listPane : null}
+      {!rememberNote && listOpen ? listPane : null}
     </div>
   )
 
   return (
-    <div className={ROOT}>
+    <div className={ROOT} data-workspace-notes={rememberNote ? '' : undefined}>
+      {rememberNote && listOpen ? listPane : null}
       {doc.kind === 'ready' ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader}</div>
       ) : fallback}

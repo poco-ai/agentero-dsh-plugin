@@ -1,4 +1,3 @@
-import { Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { LibraryColumnResizeHandle } from './library-column-resize-handle'
 import {
@@ -10,7 +9,6 @@ import {
   type ColumnKey,
   type SortDir,
 } from './library-columns'
-import { Input } from './input'
 import type { CustomPropertyDef, LibraryT } from './papers'
 import { cn, controlReset } from './utils'
 
@@ -22,14 +20,11 @@ type LibraryTableHeaderProps = {
   customProperties: readonly CustomPropertyDef[]
   onResizeColumn: (key: ColumnKey, widthRem: number, commit: boolean) => void
   onResetColumn: (key: ColumnKey) => void
-  inputValue: string
-  onInputChange: (value: string) => void
   /** Select-all state for the rows in view. */
   selection: 'none' | 'some' | 'all'
   canSelect: boolean
   onSelectAll: (selected: boolean) => void
   columnSettings?: ReactNode
-  actions?: ReactNode
 }
 
 export function LibraryTableHeader({
@@ -40,13 +35,10 @@ export function LibraryTableHeader({
   customProperties,
   onResizeColumn,
   onResetColumn,
-  inputValue,
-  onInputChange,
   selection,
   canSelect,
   onSelectAll,
   columnSettings,
-  actions,
 }: LibraryTableHeaderProps) {
   return (
     <thead
@@ -89,25 +81,6 @@ export function LibraryTableHeader({
                   <span className='truncate'>{label}</span>
                   <SortIcon active={active} dir={sortDir} />
                 </button>
-                {key === 'title' ? (
-                  <div className='relative ml-1 min-w-0 flex-1'>
-                    <Search
-                      className='pointer-events-none absolute top-1/2 left-1.5 size-3 -translate-y-1/2 text-muted-foreground'
-                      aria-hidden
-                    />
-                    <Input
-                      type='search'
-                      value={inputValue}
-                      onChange={(event) => { onInputChange(event.target.value) }}
-                      aria-label={t('filter')}
-                      placeholder={t('filter')}
-                      className='h-6 border-transparent bg-muted/70 pr-1.5 pl-6 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:border-border/60 focus-visible:bg-card'
-                      onMouseDown={(event) => { event.stopPropagation() }}
-                      onClick={(event) => { event.stopPropagation() }}
-                      onKeyDown={(event) => { event.stopPropagation() }}
-                    />
-                  </div>
-                ) : null}
               </div>
               <LibraryColumnResizeHandle
                 label={t('resizeColumn', { label })}
@@ -153,7 +126,6 @@ export function LibraryTableHeader({
         <th className='w-20 min-w-20 p-0 pr-2 font-normal'>
           <div className='flex h-9 items-center justify-end gap-0.5'>
             {columnSettings}
-            {actions}
           </div>
         </th>
       </tr>

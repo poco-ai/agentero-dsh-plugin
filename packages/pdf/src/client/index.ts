@@ -1,3 +1,4 @@
+import type { RegisterExcerpt } from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -11,6 +12,7 @@ import { pdfChatActions } from './chat-actions'
 import {
   parseCitationCheckResults,
   parsePdfReferences,
+  parseImportedVaultPath,
   referenceFallbackBibtex,
   referenceImportIdentifier,
 } from './citations'
@@ -18,6 +20,7 @@ import { normalizeHighlightColor } from './palette'
 import {
   PdfPanel,
   PdfTitle,
+  WorkspaceReader,
   type AddMarkResult,
   type ExternalPaperJump,
   type PaintMark,
@@ -49,7 +52,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'agentero.pdf.notes': {
       kind: 'single'
       scope: 'session'
-      owner: { paperPath: string }
+      owner: { paperPath: string, registerExcerpt: RegisterExcerpt }
     }
   }
 }
@@ -243,6 +246,7 @@ function markFromWire(value: unknown, scope: string): PaintMark | undefined {
     : undefined
   return {
     id,
+    revision: typeof record.revision === 'string' ? record.revision : undefined,
     kind,
     page,
     rects,
@@ -412,7 +416,7 @@ export function apply(ctx: Context): void {
     })
   }))
 
-  const makeSessionFace = (sessionId: SessionId): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
+  const makeSessionFace = (sessionId: SessionId | undefined): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
     const req = (url: string, init?: RequestInit) => requestFor(sessionId, url, init)
     return {
       workspace: {
@@ -492,20 +496,20 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parseAddMarkResult(parsed)
       },
-      async updateMark(body) {
+      async updateMark({ revision, ...body }) {
         const response = await req('/agentero/api/marks', {
           method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) },
           body: JSON.stringify(body),
           cache: 'no-store',
         })
         const parsed = await parseBody(response)
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
       },
-      async removeMark(ref, id) {
+      async removeMark(ref, id, revision) {
         const response = await req('/agentero/api/marks', {
           method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) },
           body: JSON.stringify({ ref, id }),
           cache: 'no-store',
         })
@@ -546,11 +550,11 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parsePdfReferences(parsed)
       },
-      async checkCitations(items, signal) {
+      async checkCitations(items, signal, online = false) {
         const response = await req('/agentero/api/pdf/citation-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ items }),
+          body: JSON.stringify({ items, online }),
           signal,
           cache: 'no-store',
         })
@@ -567,7 +571,7 @@ export function apply(ctx: Context): void {
             body: JSON.stringify({ text: identifier }),
             cache: 'no-store',
           })
-          if (response.ok) return
+          if (response.ok) return { vaultPath: parseImportedVaultPath(await parseBody(response)) }
         }
         const bibResponse = await req('/agentero/api/import/bib', {
           method: 'POST',
@@ -577,6 +581,7 @@ export function apply(ctx: Context): void {
         })
         const parsed = await parseBody(bibResponse)
         if (!bibResponse.ok) throw new Error(errorText(parsed) ?? '')
+        return { vaultPath: parseImportedVaultPath(parsed) }
       },
       async loadCjkFont(signal) {
         const response = await req('/agentero/api/pdf/cjk-font', { signal, cache: 'no-store' })
@@ -641,6 +646,23 @@ export function apply(ctx: Context): void {
     }
   }
 
+  const workspaceFace = (activeSession: string): PdfInjected => {
+    const sessionId = activeSession ? activeSession as SessionId : undefined
+    return {
+      ...makeSessionFace(sessionId),
+      ask: sessionId ? pdfChatActions(ctx, sessionId).ask : async () => { throw new Error(t('noSession')) },
+      notesAvailable: {
+        getSnapshot: () => ctx.slots.entries('agentero.workspace.paper-notes').length > 0,
+        subscribe: listener => ctx.slots.subscribe('agentero.workspace.paper-notes', listener),
+      },
+    }
+  }
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.reader', () => ctx.slots.register({
+    name: 'agentero.workspace.reader',
+    locale: NS,
+    children: { 'agentero.workspace.paper-notes': { kind: 'single', scope: 'root' } },
+    inject: () => ({ workspaceFace }),
+  }, WorkspaceReader)))
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,

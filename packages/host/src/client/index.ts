@@ -345,7 +345,8 @@ export function apply(ctx: Context): void {
       const body = await response.clone().json().catch(() => undefined) as { error?: unknown } | undefined
       if (body?.error === 'vault changed') {
         vaultByWorkspace.delete(cacheKey)
-        if (cwd !== '' || sid !== '') {
+        // Never replay a stale edit against a newly selected vault.
+        if ((init?.method ?? 'GET').toUpperCase() === 'GET' && (cwd !== '' || sid !== '')) {
           const refreshed = await fetchVaultForTarget(target, true).catch(() => undefined)
           if (refreshed !== undefined && refreshed.scope !== vault.scope) {
             const retryHeaders = new Headers(headers)

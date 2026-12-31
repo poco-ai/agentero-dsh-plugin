@@ -1,4 +1,5 @@
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { RegisterExcerpt } from '../../../workspace-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Check,
   ChevronDown,
@@ -84,7 +85,9 @@ export function PaperNotes({
   fetchCjkFont,
   openTarget,
   sendToChat,
-}: PropsRuntime<'agentero.pdf.notes'> & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
+  notePath: requestedPath,
+  registerExcerpt,
+}: { notePath?: string, paperPath: string, registerExcerpt: RegisterExcerpt } & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
   const paperDir = useMemo(() => normalizePaperDir(paperPath), [paperPath])
   const canonicalPath = `${paperDir}/NOTES.md`
 
@@ -164,6 +167,10 @@ export function PaperNotes({
       return nextPath
     })
   }, [])
+
+  useEffect(() => {
+    if (requestedPath && paperDirOfNote(requestedPath) === paperDir) switchNote(requestedPath)
+  }, [paperDir, requestedPath, switchNote])
 
   useEffect(() => onNoteRequest((notePath) => {
     if (paperDirOfNote(notePath) !== paperDir) return
@@ -426,6 +433,7 @@ export function PaperNotes({
         <PlateNote
           key={`${workspaceCwd ?? ''}:${activePath}`}
           markdown={text}
+          registerExcerpt={registerExcerpt}
           notePath={activePath}
           placeholder={t('paperEmpty')}
           onMarkdown={saveMarkdown}

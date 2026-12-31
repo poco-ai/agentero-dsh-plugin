@@ -1,8 +1,10 @@
+import type { RegisterExcerpt } from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { createElement } from 'react'
 import { flushAutosaves } from './autosave-queue'
 import { blobToDataUrl } from './note-doc-context'
 import { paperDirOfNote, rememberPaperNote, requestNote } from './note-requests'
@@ -140,6 +142,7 @@ const zh = {
   inlineEquation: '行内公式',
   equationPlaceholder: '输入 TeX，例如 \\ce{H2O}',
   equationDone: '完成',
+  moreTools: '更多编辑工具',
   sourceMode: '查看 Markdown 源码',
   richMode: '返回富文本编辑',
   sourceLabel: 'Markdown 源码',
@@ -311,6 +314,7 @@ const en: typeof zh = {
   inlineEquation: 'Inline equation',
   equationPlaceholder: 'TeX, e.g. \\ce{H2O}',
   equationDone: 'Done',
+  moreTools: 'More editing tools',
   sourceMode: 'Show Markdown source',
   richMode: 'Back to rich text',
   sourceLabel: 'Markdown source',
@@ -382,7 +386,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'agentero.pdf.notes': {
       kind: 'single'
       scope: 'session'
-      owner: { paperPath: string }
+      owner: { paperPath: string, registerExcerpt: RegisterExcerpt }
     }
   }
 }
@@ -981,6 +985,21 @@ export function apply(ctx: Context): void {
       icon: NotesArtwork,
     }],
   }))
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.notes', () => ctx.slots.register({
+    name: 'agentero.workspace.notes',
+    locale: NS,
+    inject: () => ({ faceFor }),
+  }, props => createElement(NotesPanel, {
+    ...props.faceFor(props.activeSession), t: props.t, openTarget: props.openTarget, notePath: props.notePath, rememberNote: props.rememberNote,
+  }))))
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.paper-notes', () => ctx.slots.register({
+    name: 'agentero.workspace.paper-notes',
+    locale: NS,
+    inject: () => ({ faceFor }),
+  }, props => createElement(PaperNotes, {
+    ...props.faceFor(props.activeSession), t: props.t, openTarget: props.openTarget,
+    paperPath: props.paperPath, notePath: props.notePath, registerExcerpt: props.registerExcerpt,
+  }))))
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,

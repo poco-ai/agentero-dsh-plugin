@@ -1,3 +1,4 @@
+import type {} from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -20,6 +21,8 @@ import {
   postJson,
   readJson,
   requestExport,
+  requestOnlineSearch,
+  parseDownloadOutcome,
   sendJson,
   setPaperRead,
   trashItemsFrom,
@@ -452,6 +455,7 @@ export function apply(ctx: Context): void {
         return files.length
       },
       exportPapers(input) { return requestExport(input, request) },
+      searchOnline(query, scope) { return requestOnlineSearch(query, scope, request) },
       async discover(keyword) {
         return discoverItems(await post('/agentero/api/discover', { keyword }))
       },
@@ -466,7 +470,7 @@ export function apply(ctx: Context): void {
         return extractTrashId(res)
       },
       async download(ref) {
-        await post('/agentero/api/papers/download', { ref })
+        return parseDownloadOutcome(await post('/agentero/api/papers/download', { ref }))
       },
       setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
       async updatePaper(patch) {
@@ -575,7 +579,23 @@ export function apply(ctx: Context): void {
     name: 'main',
     key: MAIN_PANEL_ID,
     locale: NS,
-    inject: () => createRootFace(),
+    children: {
+      'agentero.workspace.reader': { kind: 'single', scope: 'root' },
+      'agentero.workspace.notes': { kind: 'single', scope: 'root' },
+    },
+    inject: () => ({
+      ...createRootFace(),
+      getActiveSession: resolveActiveSessionId,
+      panels: {
+        reader: () => ctx.slots.entries('agentero.workspace.reader').length > 0,
+        notes: () => ctx.slots.entries('agentero.workspace.notes').length > 0,
+        subscribe(listener: () => void) {
+          const reader = ctx.slots.subscribe('agentero.workspace.reader', listener)
+          const notes = ctx.slots.subscribe('agentero.workspace.notes', listener)
+          return () => { reader(); notes() }
+        },
+      },
+    }),
   }, LibraryMainPanel)))
 
   ctx.effect(() => ctx.sidebarRightTabs.register({

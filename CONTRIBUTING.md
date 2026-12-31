@@ -78,7 +78,7 @@ Vault 可以在文献面板顶部的「选择知识库」中指定：选择已�
     agenteroBin: /绝对路径/motif/target/debug/agentero-cli
 ```
 
-`vault` 留空时，文献和 PDF 接口返回 503 `{ "error": "vault is not configured" }`。`agenteroBin` 也可以是 PATH 上的 `agentero`，写绝对路径更稳。
+仅当工作区、配置和自动发现均未能提供可用的 Vault 时，依赖知识库的接口才返回 503。`agenteroBin` 也可以是 PATH 上的 `agentero`，写绝对路径更稳。
 
 启动：
 
@@ -86,7 +86,7 @@ Vault 可以在文献面板顶部的「选择知识库」中指定：选择已�
 corepack pnpm dsh web --no-open
 ```
 
-终端出现 `[agentero] plugin loaded` 后，用它打印的 `http://127.0.0.1:3080/?token=...` 打开。进入一个会话，右侧开始页有「文献」和「笔记」。点文献表里的一行打开 PDF。只看界面时不需要 DeepSeek API key。
+终端出现 `[agentero] plugin loaded` 后，用它打印的 `http://127.0.0.1:3080/?token=...` 打开。在左侧「文献」主视图点论文行打开 PDF，选中文字并摘录到笔记。返回论文库检查滚动位置，再点论文标签的会话按钮验证右侧栏。只看界面时不需要 DeepSeek API key。更多验证步骤见[工作区说明](docs/workspace/README.md)。
 
 卸下插件：
 
@@ -114,11 +114,11 @@ profile 目录不属于任何一个 Git 仓库。
 
 每个包的 Node 入口导出 `name` 与 `apply`。带界面的包另外声明 `dsh.client.platform: web`，`exports["./client"]` 指向 `lib/client.js`。这个文件以 `window.__ModuleLoader__.load` 开头，React 和 `@deepseek-ai/dsh-client-*` 保持为外部 `require()`；非 baseline 的外部模块请求在 `dsh.client.external` 中显式声明（如 `host` 声明 `@deepseek-ai/dsh-client-ui-primitives`，`library` 声明 `@deepseek-ai/dsh-client-store` 与 `@deepseek-ai/dsh-client-ui-primitives` 并通过 `dsh.client.inject` 声明前置依赖）。
 
-Host 的 Node 插件名是 `agentero-host`。它默认启用自动工作区 Vault 路由（`followWorkspace: true`）：优先解析当前活跃会话工作区 `cwd` 下的 Vault，并在 CLI 可用时自动初始化；若 CLI 尚未安装或初始化失败，会在 `VaultInfo.workspaceInitError` 中透出简要原因并回退到手动配置的兜底 `vault`（默认 `""`）。同时支持 DSH 0.3 `webserver/authorize` 传入的已鉴权 `peer`、DSH 0.2 `connection.requestRejection` 以及本地 loopback host 校验。Host 在 `/agentero/api` 下提供论文列表、PDF 字节、标注、`mermaid.js`（优先读取 `lib/vendor/mermaid.min.js`），以及 `<vault>/notes` 的笔记列表和文件读写。文献包 `agentero-dsh-library` 同时注册左侧边栏主视图（`sidebar.panellist` + `main` 槽位 `agentero-library`）和右侧边栏标签页（`sidebar.right.pane.tab`）；从左侧边栏点击论文或笔记时，PDF/笔记 opener 会先切换回会话主视图（`layout.selectPanel(null)`）并等待右侧边栏挂载后再打开对应标签。笔记面板列出并编辑 `notes/`，并填进 PDF 右侧的论文笔记槽。PDF 面板用 EmbedPDF / PDFium 阅读；划词得到的选区坐标由 Host 直接写入 `marks/`，与桌面端共用同一套标注格式。它注册两个资源地址：vault 内的 `*.pdf` 文件，以及用论文目录表示的 `dsh-resource://agentero-paper/<论文目录>`。文献库点一行走后者，因为右侧标签页跨刷新只保留地址，不保留导航参数。Host 另外提供 `GET /agentero/api/pdfium.wasm`。
+Host 的 Node 插件名是 `agentero-host`。它默认启用自动工作区 Vault 路由（`followWorkspace: true`）：优先解析当前活跃会话工作区 `cwd` 下的 Vault，并在 CLI 可用时自动初始化；若 CLI 尚未安装或初始化失败，会在 `VaultInfo.workspaceInitError` 中透出简要原因并回退到手动配置的兜底 `vault`（默认 `""`）。同时支持 DSH 0.3 `webserver/authorize` 传入的已鉴权 `peer`、DSH 0.2 `connection.requestRejection` 以及本地 loopback host 校验。Host 在 `/agentero/api` 下提供论文列表、PDF 字节、标注、`mermaid.js`（优先读取 `lib/vendor/mermaid.min.js`），以及 `<vault>/notes` 的笔记列表和文件读写。文献包 `agentero-dsh-library` 同时注册左侧边栏主视图（`sidebar.panellist` + `main` 槽位 `agentero-library`）和右侧边栏标签页（`sidebar.right.pane.tab`）；主视图通过 `agentero.workspace.reader`、`agentero.workspace.notes` 和 `agentero.workspace.paper-notes` 复用阅读器及编辑器，跨包类型见 `packages/workspace-slots.d.ts`。点击论文或笔记在原位打开标签。用户选择「在会话侧栏打开论文」时，才切回会话主视图并调用右侧栏 opener。笔记面板列出并编辑 `notes/`，并填进 PDF 右侧的论文笔记槽。PDF 面板用 EmbedPDF / PDFium 阅读；划词得到的选区坐标由 Host 直接写入 `marks/`，与桌面端共用同一套标注格式。它注册两个资源地址：vault 内的 `*.pdf` 文件，以及用论文目录表示的 `dsh-resource://agentero-paper/<论文目录>`。文献库点一行走后者，因为右侧标签页跨刷新只保留地址，不保留导航参数。Host 另外提供 `GET /agentero/api/pdfium.wasm`。
 
 Host 只调用 Agentero CLI 0.18 起的命令目录（`paper` / `annotation` / `file` / `vault`）。成功时 stdout 直接是 JSON 文档，失败时 stderr 是 `{ error: { code, message, hint } }`，列表命令按 `--limit` 和 `--cursor` 分页。适配层分三处：`cli-run.ts` 负责调用、错误解析和翻页，`catalog.ts` 对应单条命令，`paper-list.ts` 负责文献列表——`paper list` 只带标题、阅读状态、标签和 revision，作者与年份由每篇一次 `paper get` 补全并按 revision 缓存；改已读状态要带上列表里的 revision（`paper update --if-revision`）。这些纯逻辑的测试在 `packages/host/tests/cli.test.ts`。`cli-install.ts` 把 CLI 装到与桌面端相同的 `<data>/Agentero/cli/v-<版本>/`，二进制旁边必须保留同一压缩包里的 PDFium，文本定位靠它加载。
 
-设置页在 `packages/host/src/client/settings.tsx`，同时注册到 Settings 的 `settings.section`（导航名 `Agentero`）和插件详情页的 `plugins.row.config`（key 为 `agentero-dsh#agentero-host`）。两个入口共用 `AgenteroSettings` 与同一个 `AgenteroSettingsModel`；插件页的 summary 仅显示摘要，page 显示完整表单，不使用 owner 提供的通用 form。插件页契约通过 `@deepseek-ai/dsh-client-ui-plugin-manager/client` 的 type-only import 引入，注册由 `ctx.slots.inject` 管理生命周期。CLI 字段通过 `ctx.configForms.get('agentero-host')` 走 dsh 的配置表单，`settings-model.ts` 负责草稿和保存；知识库走会校验目录的 `PUT /agentero/api/vault`，成功后刷新页面。文献面板只读取当前知识库，不再提供切换器。`packages/host` 单独配置了 shadcn（`components.json`，别名 `@/*` 指向 `src/client/*`）；新增原子组件可以 `cd packages/host && npx shadcn@latest add <name>`，也可以照 `src/client/ui/` 现有写法手写。其他面板各自维护自己的组件。
+设置页在 `packages/host/src/client/settings.tsx`，同时注册到 Settings 的 `settings.section`（导航名 `Agentero`）和插件详情页的 `plugins.row.config`（key 为 `agentero-dsh#agentero-host`）。两个入口共用 `AgenteroSettings` 与同一个 `AgenteroSettingsModel`；插件页的 summary 仅显示摘要，page 显示完整表单，不使用 owner 提供的通用 form。插件页契约通过 `@deepseek-ai/dsh-client-ui-plugin-manager/client` 的 type-only import 引入，注册由 `ctx.slots.inject` 管理生命周期。CLI 字段通过 `ctx.configForms.get('agentero-host')` 走 dsh 的配置表单，`settings-model.ts` 负责草稿和保存；知识库走会校验目录的 `PUT /agentero/api/vault`，成功后刷新页面。文献主视图顶部和会话侧栏都可切换知识库。`packages/host` 单独配置了 shadcn（`components.json`，别名 `@/*` 指向 `src/client/*`）；新增原子组件可以 `cd packages/host && npx shadcn@latest add <name>`，也可以照 `src/client/ui/` 现有写法手写。其他面板各自维护自己的组件。
 
 生效配置从空根开始，按这个顺序叠层：
 

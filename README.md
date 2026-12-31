@@ -1,12 +1,21 @@
 # Agentero × DeepSeek Harness
 
-[Agentero](https://github.com/poco-ai/Agentero) 是本地优先的科研工作台。这个插件把它的文献库、笔记和 PDF 阅读器带进 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（下称 dsh），让 Agent 和你坐在同一个窗口里做科研：你读论文、做判断，Agent 帮你查资料、翻笔记、整理结论。所有资料都留在自己的本地。
+[Agentero](https://github.com/poco-ai/Agentero) 是本地优先的科研工作台。这个插件把它的文献库、笔记和 PDF 阅读器带进 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（下称 dsh），让 Agent 和你坐在同一个窗口里做科研：你读论文、做判断，Agent 帮你查资料、翻笔记、整理结论。文献和笔记保存在本地 Vault。在线检索、翻译、联网核查和模型对话会向所选服务发送对应的查询或内容。
 
-![文献库与 PDF 阅读](assets/pdf-library.png)
+![在文献主视图里对照阅读和记录证据](docs/workspace/notes-after.png)
+
+## 第一次打开文献
+
+1. 点 dsh 左侧的「文献」。拖入本地 PDF 或 BibTeX，或用「导入」粘贴 DOI、arXiv 编号或论文链接。想找新论文就点「发现」。
+2. 在文件夹或标签下按 `/` 搜索，回车打开第一篇匹配的论文。再点「论文库」会回到刚才的位置。勾选多篇后可点「对比论文」，把带双链的对比表复制到 Markdown 笔记。
+3. 在 PDF 上选中文字，点「摘录到笔记」。点笔记里的页码可跳回原页。拖动分隔线调整笔记宽度，双击重置。
+4. 用顶部「笔记」整理跨论文的想法。需要讨论时，点论文右上角的会话按钮，在对话旁继续阅读。
+
+[查看改版前后截图、快捷键和设计依据](docs/workspace/README.md)
 
 ## 一起做科研
 
-- **左侧边栏文献库与右侧边栏双入口**：左侧边栏提供独立的「文献」主视图入口，也保留会话右侧边栏标签页，读到哪篇可以直接把片段丢回对话。
+- 从「文献」主视图打开多篇论文，也可以在会话右侧栏阅读，把选中的片段加入对话。
 - Agent 能查你已经有的文献和笔记，回答时引用真实的本地论文。
 - 讨论完可以让 Agent 把结论整理成笔记，下次接着用。
 - 新论文让 Agent 按 arXiv、DOI 或链接导入，不用手动整理文件。

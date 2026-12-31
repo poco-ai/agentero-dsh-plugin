@@ -14,8 +14,17 @@ import { bookmarkNodesFrom, writePdfBookmarks } from './bookmarks-write.js'
 import {
   analyzePaperAssets,
   changeTag,
+  checkVault,
+  fetchPaperNote,
+  repairVault,
+  VAULT_CHECK_AREAS,
+  VAULT_REPAIR_AREAS,
+  type VaultCheckArea,
+  type VaultRepairArea,
   deletePaper,
   discoverArxiv,
+  ONLINE_SEARCH_SCOPES,
+  searchOnlinePapers,
   downloadPaper,
   exportBib,
   exportPapers,
@@ -42,6 +51,8 @@ import {
   deleteVaultNote,
   listPaperNotes,
   listVaultNoteTree,
+  noteRevision,
+  saveAtRevision,
   locateVaultPath,
   readVaultFile,
   renameVaultNote,
@@ -125,6 +136,7 @@ export interface Config {
   /** Custom translation prompt overrides. */
   translationSystemPrompt: Volatile<string>
   translationUserPrompt: Volatile<string>
+  translationGlossary: Volatile<string>
 }
 
 export const Config = z.object({
@@ -143,6 +155,7 @@ export const Config = z.object({
   translationExtraBody: z.string().default('').volatile(),
   translationSystemPrompt: z.string().default('').volatile(),
   translationUserPrompt: z.string().default('').volatile(),
+  translationGlossary: z.string().default('').volatile(),
 })
 
 /** Plain values every handler reads; live fields delegate to their references + runtime quick-switch overlay. */
@@ -162,10 +175,14 @@ interface HostSettings {
   readonly translationExtraBody: string
   readonly translationSystemPrompt: string
   readonly translationUserPrompt: string
+  readonly translationGlossary: string
 }
 
 /** Prefix owned by this plugin. Longer paths under it are answered here. */
 const API_PREFIX = '/agentero/api'
+const VAULT_CHECK_PATH = '/agentero/api/vault/check'
+const VAULT_REPAIR_PATH = '/agentero/api/vault/repair'
+const PAPERS_NOTE_FETCH_PATH = '/agentero/api/papers/note/fetch'
 const VAULT_PATH = '/agentero/api/vault'
 const VAULT_PICK_PATH = '/agentero/api/vault/pick'
 const VAULT_CREATE_PATH = '/agentero/api/vault/create'
@@ -236,6 +253,7 @@ const EXPORT_PATH = '/agentero/api/export'
 const EXPORT_BIB_PATH = '/agentero/api/export/bib'
 
 /** Short arXiv ranking for one keyword. */
+const SEARCH_ONLINE_PATH = '/agentero/api/search/online'
 const DISCOVER_PATH = '/agentero/api/discover'
 
 /** Scaffolding a vault writes the catalog and bundled skills. */
@@ -311,6 +329,7 @@ function settingsFrom(config: unknown, overrides: Map<string, unknown>): HostSet
     get translationExtraBody() { return text('translationExtraBody', '') },
     get translationSystemPrompt() { return text('translationSystemPrompt', '') },
     get translationUserPrompt() { return text('translationUserPrompt', '') },
+    get translationGlossary() { return text('translationGlossary', '') },
   }
 }
 
@@ -331,6 +350,7 @@ function withResolvedVault(base: HostSettings, resolvedVault: string): HostSetti
     get translationExtraBody() { return base.translationExtraBody },
     get translationSystemPrompt() { return base.translationSystemPrompt },
     get translationUserPrompt() { return base.translationUserPrompt },
+    get translationGlossary() { return base.translationGlossary },
   }
 }
 
@@ -585,18 +605,39 @@ function queryParam(req: IncomingMessage, name: string): string | null {
   }
 }
 
+function queryParamsAll(req: IncomingMessage, name: string): string[] {
+  try {
+    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.getAll(name)
+  } catch {
+    return []
+  }
+}
+
+async function withRequestAbort<T>(res: ServerResponse, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const onClose = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  res.once('close', onClose)
+  try {
+    return await run(controller.signal)
+  } finally {
+    res.off('close', onClose)
+  }
+}
+
 function requestWorkspaceOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-workspace'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'workspace')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function requestSessionIdOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-session'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'sessionId') ?? queryParam(req, 'session')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function readTextBody(req: IncomingMessage, maxBytes = NOTE_BODY_LIMIT): Promise<string | undefined> {
@@ -916,7 +957,12 @@ async function handleNotesList(settings: HostSettings, req: IncomingMessage, res
   sendJson(res, 200, { notes: tree.notes, folders: tree.folders })
 }
 
-async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res: ServerResponse, children: Set<ChildProcess>): Promise<void> {
+  const trash = async (file: string) => {
+    const removed = await deletePaper(settings, file, children)
+    if (removed.status !== 200) return { status: 409 as const, error: removed.error }
+    return { status: 200 as const, path: file }
+  }
   if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
     res.statusCode = 405
     res.setHeader('allow', 'GET, PUT, POST, DELETE')
@@ -933,7 +979,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
     }
     const result = await readVaultFile(settings.vault, rawPath)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path, text: result.text })
+      sendJson(res, 200, { path: result.path, text: result.text, revision: noteRevision(settings.vault, result.text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -957,9 +1003,12 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
-    const result = await writeVaultNote(settings.vault, rawPath, text)
+    const expected = req.headers['if-match']
+    const result = typeof expected === 'string'
+      ? await saveAtRevision(settings.vault, rawPath, text, expected)
+      : await writeVaultNote(settings.vault, rawPath, text)
     if (result.status === 200) {
-      sendJson(res, 200, { path: result.path })
+      sendJson(res, 200, { path: result.path, revision: noteRevision(settings.vault, text) })
       return
     }
     sendJson(res, result.status, { error: result.error })
@@ -977,7 +1026,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath.trim())
+    const deleted = await deleteVaultNote(settings.vault, targetPath.trim(), trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -1040,7 +1089,7 @@ async function handleNotesFile(settings: HostSettings, req: IncomingMessage, res
       sendJson(res, 400, { error: 'invalid path' })
       return
     }
-    const deleted = await deleteVaultNote(settings.vault, targetPath)
+    const deleted = await deleteVaultNote(settings.vault, targetPath, trash)
     if (deleted.status !== 200) {
       sendJson(res, deleted.status, { error: deleted.error })
       return
@@ -1396,7 +1445,7 @@ async function handlePdfCitationCheck(
           : {}),
     })
   }
-  const checked = await checkPaperCitations(settings, items, children)
+  const checked = await checkPaperCitations(settings, items, children, fetch, body.online === true)
   sendJson(res, 200, checked)
 }
 
@@ -1639,6 +1688,16 @@ function markAddFrom(raw: string): MarkAddBody | undefined {
   }
 }
 
+async function markUnchanged(vault: string, ref: string, id: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const expected = req.headers['if-match']
+  if (expected === undefined) return true
+  const latest = await readMarks(vault, ref, '*')
+  const mark = latest.ok && latest.marks.find(entry => entry.id === id)
+  if (mark && noteRevision(vault, JSON.stringify(mark)) === expected) return true
+  sendJson(res, 409, { error: 'Annotation changed. Reload before editing.' })
+  return false
+}
+
 async function handleMarks(
   settings: HostSettings,
   req: IncomingMessage,
@@ -1665,7 +1724,8 @@ async function handleMarks(
       sendJson(res, result.status, { error: result.error })
       return
     }
-    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey, marks: result.marks })
+    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey,
+      marks: result.marks.map(mark => ({ ...mark, revision: noteRevision(settings.vault, JSON.stringify(mark)) })) })
     return
   }
   if (req.method === 'PATCH' || req.method === 'PUT') {
@@ -1683,6 +1743,7 @@ async function handleMarks(
         ? body.note
         : undefined
     const color = typeof body.color === 'string' ? body.color : undefined
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const patched = await updateMark(settings.vault, {
       ref,
       id,
@@ -1693,7 +1754,16 @@ async function handleMarks(
       sendJson(res, patched.status, { error: patched.error })
       return
     }
-    sendJson(res, 200, { ok: true, id, ids: patched.ids, path: patched.path })
+    const refreshed = await readMarks(settings.vault, ref, '*')
+    const updatedMark = refreshed.ok ? refreshed.marks.find(entry => entry.id === id) : undefined
+    const revision = updatedMark ? noteRevision(settings.vault, JSON.stringify(updatedMark)) : undefined
+    sendJson(res, 200, {
+      ok: true,
+      id,
+      ids: patched.ids,
+      path: patched.path,
+      ...(revision !== undefined ? { revision } : {}),
+    })
     return
   }
   if (req.method === 'DELETE') {
@@ -1719,6 +1789,7 @@ async function handleMarks(
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const removed = await deleteMark(settings.vault, ref, id)
     if (!removed.ok) {
       sendJson(res, removed.status, { error: removed.error })
@@ -2358,6 +2429,113 @@ async function handleDownload(
   await sendCatalog(res, await downloadPaper(settings, ref, children))
 }
 
+async function handlePaperNoteFetch(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const ref = typeof body.ref === 'string' ? body.ref.trim() : ''
+  if (ref === '') {
+    sendJson(res, 400, { error: 'invalid body' })
+    return
+  }
+  const result = await withRequestAbort(res, signal => fetchPaperNote(settings, ref, children, signal))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleVaultCheck(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (req.method !== 'GET') {
+    res.statusCode = 405
+    res.setHeader('allow', 'GET')
+    res.end()
+    return
+  }
+  if (!requireVault(settings, res)) return
+  const rawAreas = queryParamsAll(req, 'area')
+    .flatMap(part => part.split(','))
+    .map(part => part.trim())
+    .filter(Boolean)
+  for (const area of rawAreas) {
+    if (!(VAULT_CHECK_AREAS as readonly string[]).includes(area)) {
+      sendJson(res, 400, { error: `invalid check area: ${area}` })
+      return
+    }
+  }
+  const under = queryParam(req, 'under')?.trim() ?? ''
+  const result = await withRequestAbort(res, signal => checkVault(settings, {
+    ...(rawAreas.length > 0 ? { area: rawAreas as VaultCheckArea[] } : {}),
+    ...(under !== '' ? { under } : {}),
+    signal,
+  }, children))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleVaultRepair(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const area = typeof body.area === 'string' ? body.area.trim() : ''
+  if (!(VAULT_REPAIR_AREAS as readonly string[]).includes(area)) {
+    sendJson(res, 400, { error: 'invalid repair area' })
+    return
+  }
+  const apply = body.apply === true
+  const dryRun = body.dryRun === true
+  const result = await withRequestAbort(res, signal =>
+    repairVault(settings, { area: area as VaultRepairArea, apply, dryRun, signal }, children))
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
+}
+
+async function handleSearchOnline(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const query = typeof body.query === 'string' ? body.query.trim() : ''
+  const scope = ONLINE_SEARCH_SCOPES.find(value => value === (body.scope ?? 'all'))
+  if (!query || !scope) {
+    sendJson(res, 400, { error: !query ? 'query is required' : 'invalid scope' })
+    return
+  }
+  const result = await withRequestAbort(res, signal => searchOnlinePapers(settings, {
+    query, scope, signal,
+    limit: typeof body.limit === 'number' ? body.limit : undefined,
+  }, children))
+  if (res.destroyed) return
+  if (result.status === 200) sendJson(res, 200, result.payload)
+  else sendJson(res, result.status, { error: result.error, code: result.code })
+}
+
 async function handleDiscover(
   settings: HostSettings,
   req: IncomingMessage,
@@ -2615,7 +2793,7 @@ async function handleApi(
     return
   }
   if (pathname === NOTES_FILE_PATH) {
-    await handleNotesFile(settings, req, res)
+    await handleNotesFile(settings, req, res, children)
     return
   }
   if (pathname === NOTES_ASSET_PATH) {
@@ -2724,6 +2902,22 @@ async function handleApi(
   }
   if (pathname === DOWNLOAD_PATH) {
     await handleDownload(settings, req, res, children)
+    return
+  }
+  if (pathname === PAPERS_NOTE_FETCH_PATH) {
+    await handlePaperNoteFetch(settings, req, res, children)
+    return
+  }
+  if (pathname === VAULT_CHECK_PATH) {
+    await handleVaultCheck(settings, req, res, children)
+    return
+  }
+  if (pathname === VAULT_REPAIR_PATH) {
+    await handleVaultRepair(settings, req, res, children)
+    return
+  }
+  if (pathname === SEARCH_ONLINE_PATH) {
+    await handleSearchOnline(settings, req, res, children)
     return
   }
   if (pathname === DISCOVER_PATH) {
@@ -2989,18 +3183,12 @@ export function apply(ctx: Context, config?: Config): void {
     }
 
     const resolveToolVault = async (exec?: ToolExecutionContext): Promise<string> => {
-      if (settings.followWorkspace) {
-        const directCwd = exec?.agent?.session?.header?.cwd?.trim()
-        const activeCwd = directCwd !== undefined && directCwd !== ''
-          ? directCwd
-          : await getActiveSessionCwd().catch(() => undefined)
-        if (activeCwd !== undefined && activeCwd !== '') {
-          const resolved = await workspaceResolver.resolve(settings, activeCwd)
-          if (resolved.path !== '') return resolved.path
-        }
-      }
-      const fallback = await workspaceResolver.resolve(settings, '')
-      return fallback.path
+      // Only an explicit fallback or the calling session can select a tool's vault.
+      // The most recently active conversation may belong to another workspace.
+      const cwd = exec?.agent?.session?.header?.cwd?.trim()
+      if (!settings.followWorkspace || !cwd) return settings.vault
+      const resolved = await workspaceResolver.resolve(settings, cwd)
+      return resolved.path
     }
 
     const disposeTools = registerTools(ctx, settings, children, resolveToolVault)

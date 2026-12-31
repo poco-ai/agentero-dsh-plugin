@@ -1,3 +1,5 @@
+import type { RegisterExcerpt } from '../../../workspace-slots'
+import { excerptMarkdown } from './note-excerpt'
 import { ListStyleType, toggleList } from '@platejs/list'
 import { insertTable } from '@platejs/table'
 import {
@@ -19,6 +21,7 @@ import {
   ListTodo,
   ListTree,
   MessageSquarePlus,
+  MoreHorizontal,
   Quote,
   Radical,
   Search,
@@ -117,6 +120,7 @@ function extractMarkIdFromResolved(resolved: WikiResolveResult, rawTarget: strin
 
 export function PlateNote({
   markdown,
+  registerExcerpt,
   notePath,
   placeholder,
   trailing,
@@ -132,6 +136,7 @@ export function PlateNote({
   t,
 }: {
   markdown: string
+  registerExcerpt?: RegisterExcerpt
   notePath?: string
   placeholder?: string
   trailing?: ReactNode
@@ -180,6 +185,24 @@ export function PlateNote({
     const timer = window.setTimeout(() => { setStatusNotice(undefined) }, 2600)
     return () => { window.clearTimeout(timer) }
   }, [statusNotice])
+
+  useEffect(() => registerExcerpt?.((quote, paper, page) => {
+    const excerpt = excerptMarkdown(quote, paper, page, t('pageBadge', { page }))
+    if (mode === 'source') {
+      const next = latestRaw.current + (latestRaw.current ? '\n\n' : '') + excerpt
+      latestRaw.current = next
+      setSourceText(next)
+      onMarkdown(next)
+      requestAnimationFrame(() => {
+        const input = sourceInputRef.current
+        if (input) { input.focus(); input.setSelectionRange(next.length, next.length); input.scrollTop = input.scrollHeight }
+      })
+    } else {
+      const nodes = deserializeNoteMarkdown(editor, excerpt)
+      editor.tf.insertNodes(nodes, { at: [editor.children.length], select: true })
+      requestAnimationFrame(() => editor.tf.focus())
+    }
+  }), [registerExcerpt, editor, mode, onMarkdown, t])
 
   const openFindBar = useCallback(() => {
     setFindOpen(true)
@@ -645,9 +668,10 @@ function NoteFormatBar({
     apply()
   }
   const rich = mode === 'rich'
+  const [expanded, setExpanded] = useState(false)
 
   return (
-    <div className="flex shrink-0 items-center border-b border-border bg-background">
+    <div className="note-tools flex shrink-0 items-center border-b border-border bg-background">
       <TooltipProvider>
         <Toolbar className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 px-1 py-0.5">
           {rich ? (
@@ -658,116 +682,17 @@ function NoteFormatBar({
               <FormatButton label={t('italic')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.italic) }) }}>
                 <Italic />
               </FormatButton>
-              <FormatButton label={t('strike')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.strikethrough) }) }}>
-                <Strikethrough />
-              </FormatButton>
-              <FormatButton label={t('highlight')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.highlight) }) }}>
-                <Highlighter />
-              </FormatButton>
-              <FormatButton label={t('code')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.code) }) }}>
-                <Code />
-              </FormatButton>
-              <BarGap />
               <FormatButton label={t('heading')} onClick={() => { run(() => { editor.tf.toggleBlock(KEYS.h2) }) }}>
                 <Heading2 />
               </FormatButton>
               <FormatButton label={t('bulletList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: ListStyleType.Disc }) }) }}>
                 <List />
               </FormatButton>
-              <FormatButton label={t('numberedList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: ListStyleType.Decimal }) }) }}>
-                <ListOrdered />
-              </FormatButton>
-              <FormatButton label={t('todoList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: 'todo' }) }) }}>
-                <ListTodo />
-              </FormatButton>
-              <FormatButton label={t('quote')} onClick={() => { run(() => { editor.tf.toggleBlock(KEYS.blockquote) }) }}>
-                <Quote />
-              </FormatButton>
-              <FormatButton label={t('callout')} onClick={() => {
-                run(() => {
-                  editor.tf.insertNodes({
-                    type: CALLOUT_KEY,
-                    calloutType: 'note',
-                    calloutTypeRaw: 'NOTE',
-                    children: [{ type: editor.getType(KEYS.p), children: [{ text: '' }] }],
-                  } as TCalloutElement)
-                })
-              }}>
-                <Info />
-              </FormatButton>
-              <FormatButton label={t('columns2')} onClick={() => { run(() => { insertColumnGroup(editor, 2) }) }}>
-                <Columns2 />
-              </FormatButton>
-              <BarGap />
-              <FormatButton label={t('link')} onClick={() => { run(() => { insertExternalLink(editor) }) }}>
-                <Link />
-              </FormatButton>
-              <FormatButton label={t('wikilink')} onClick={() => {
-                run(() => {
-                  editor.tf.insertText('[[')
-                  window.requestAnimationFrame(onOpenWikiTrigger)
-                })
-              }}>
-                <Link2 />
-              </FormatButton>
-              <FormatButton label={t('uploadImage')} onClick={onUploadImage}>
-                <ImagePlus />
-              </FormatButton>
-              <FormatButton label={t('table')} onClick={() => { run(() => { insertTable(editor, { rowCount: 3, colCount: 3 }) }) }}>
-                <Table />
-              </FormatButton>
-              <FormatButton label={t('inlineEquation')} onClick={() => {
-                run(() => {
-                  editor.tf.insertNodes({
-                    type: KEYS.inlineEquation,
-                    texExpression: 'x_i',
-                    children: [{ text: '' }],
-                  })
-                })
-              }}>
-                <Sigma />
-              </FormatButton>
-              <FormatButton label={t('equation')} onClick={() => {
-                run(() => {
-                  editor.tf.insertNodes({
-                    type: KEYS.equation,
-                    texExpression: 'E = mc^2',
-                    children: [{ text: '' }],
-                  })
-                })
-              }}>
-                <Radical />
-              </FormatButton>
-              <FormatButton label={t('mermaidDiagram')} onClick={() => {
-                run(() => {
-                  const codeLineType = editor.getType(KEYS.codeLine)
-                  editor.tf.insertNodes({
-                    type: editor.getType(KEYS.codeBlock),
-                    lang: 'mermaid',
-                    children: [
-                      { type: codeLineType, children: [{ text: 'flowchart LR' }] },
-                      { type: codeLineType, children: [{ text: '  A["Start"] --> B["Result"]' }] },
-                    ],
-                  } as TCodeBlockElement)
-                })
-              }}>
-                <Workflow />
-              </FormatButton>
-              <BarGap />
-              <FormatButton label={t('properties')} active={propertiesActive} onClick={onToggleProperties}>
-                <SlidersHorizontal />
-              </FormatButton>
               <FormatButton label={t('find')} active={findOpen} onClick={onFind}>
                 <Search />
               </FormatButton>
-              <FormatButton label={t('outline')} active={tocOpen} onClick={onToggleToc}>
-                <ListTree />
-              </FormatButton>
             </>
           ) : null}
-          <FormatButton label={t('exportNote')} onClick={onOpenExport}>
-            <Download />
-          </FormatButton>
           <FormatButton label={rich ? t('sourceMode') : t('richMode')} active={!rich} onClick={onToggleMode}>
             {rich ? <FileCode2 /> : <Eye />}
           </FormatButton>
@@ -776,6 +701,121 @@ function NoteFormatBar({
               <MessageSquarePlus />
             </FormatButton>
           ) : null}
+          {rich && (
+            <>
+              <span className="note-tools-toggle">
+                <FormatButton label={t('moreTools')} active={expanded} onClick={() => setExpanded(value => !value)}>
+                  <MoreHorizontal />
+                </FormatButton>
+              </span>
+              <div className="note-tools-extra" data-expanded={expanded}>
+                <FormatButton label={t('strike')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.strikethrough) }) }}>
+                  <Strikethrough />
+                </FormatButton>
+                <FormatButton label={t('highlight')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.highlight) }) }}>
+                  <Highlighter />
+                </FormatButton>
+                <FormatButton label={t('code')} onClick={() => { run(() => { editor.tf.toggleMark(KEYS.code) }) }}>
+                  <Code />
+                </FormatButton>
+                <BarGap />
+                <FormatButton label={t('numberedList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: ListStyleType.Decimal }) }) }}>
+                  <ListOrdered />
+                </FormatButton>
+                <FormatButton label={t('todoList')} onClick={() => { run(() => { toggleList(editor, { listStyleType: 'todo' }) }) }}>
+                  <ListTodo />
+                </FormatButton>
+                <FormatButton label={t('quote')} onClick={() => { run(() => { editor.tf.toggleBlock(KEYS.blockquote) }) }}>
+                  <Quote />
+                </FormatButton>
+                <FormatButton label={t('callout')} onClick={() => {
+                  run(() => {
+                    editor.tf.insertNodes({
+                      type: CALLOUT_KEY,
+                      calloutType: 'note',
+                      calloutTypeRaw: 'NOTE',
+                      children: [{ type: editor.getType(KEYS.p), children: [{ text: '' }] }],
+                    } as TCalloutElement)
+                  })
+                }}>
+                  <Info />
+                </FormatButton>
+                <FormatButton label={t('columns2')} onClick={() => { run(() => { insertColumnGroup(editor, 2) }) }}>
+                  <Columns2 />
+                </FormatButton>
+                <BarGap />
+                <FormatButton label={t('link')} onClick={() => { run(() => { insertExternalLink(editor) }) }}>
+                  <Link />
+                </FormatButton>
+                <FormatButton label={t('wikilink')} onClick={() => {
+                  run(() => {
+                    editor.tf.insertText('[[')
+                    window.requestAnimationFrame(onOpenWikiTrigger)
+                  })
+                }}>
+                  <Link2 />
+                </FormatButton>
+                <FormatButton label={t('uploadImage')} onClick={onUploadImage}>
+                  <ImagePlus />
+                </FormatButton>
+                <FormatButton label={t('table')} onClick={() => { run(() => { insertTable(editor, { rowCount: 3, colCount: 3 }) }) }}>
+                  <Table />
+                </FormatButton>
+                <FormatButton label={t('inlineEquation')} onClick={() => {
+                  run(() => {
+                    editor.tf.insertNodes({
+                      type: KEYS.inlineEquation,
+                      texExpression: 'x_i',
+                      children: [{ text: '' }],
+                    })
+                  })
+                }}>
+                  <Sigma />
+                </FormatButton>
+                <FormatButton label={t('equation')} onClick={() => {
+                  run(() => {
+                    editor.tf.insertNodes({
+                      type: KEYS.equation,
+                      texExpression: 'E = mc^2',
+                      children: [{ text: '' }],
+                    })
+                  })
+                }}>
+                  <Radical />
+                </FormatButton>
+                <FormatButton label={t('mermaidDiagram')} onClick={() => {
+                  run(() => {
+                    const codeLineType = editor.getType(KEYS.codeLine)
+                    editor.tf.insertNodes({
+                      type: editor.getType(KEYS.codeBlock),
+                      lang: 'mermaid',
+                      children: [
+                        { type: codeLineType, children: [{ text: 'flowchart LR' }] },
+                        { type: codeLineType, children: [{ text: '  A["Start"] --> B["Result"]' }] },
+                      ],
+                    } as TCodeBlockElement)
+                  })
+                }}>
+                  <Workflow />
+                </FormatButton>
+                <BarGap />
+                <FormatButton label={t('properties')} active={propertiesActive} onClick={onToggleProperties}>
+                  <SlidersHorizontal />
+                </FormatButton>
+                <FormatButton label={t('outline')} active={tocOpen} onClick={onToggleToc}>
+                  <ListTree />
+                </FormatButton>
+                <FormatButton label={t('exportNote')} onClick={onOpenExport}>
+                  <Download />
+                </FormatButton>
+              </div>
+            </>
+          )}
+          {!rich && (
+            <FormatButton label={t('exportNote')} onClick={onOpenExport}>
+              <Download />
+            </FormatButton>
+          )}
         </Toolbar>
       </TooltipProvider>
       {trailing === undefined ? null : <div className="shrink-0 pe-1">{trailing}</div>}

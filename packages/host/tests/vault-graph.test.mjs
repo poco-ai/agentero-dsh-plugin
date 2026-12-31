@@ -26,6 +26,7 @@ async function loadModules() {
         bundle: true,
         platform: 'node',
         format: 'esm',
+        banner: { js: "import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url)" },
         logLevel: 'error',
       }),
       build({
@@ -34,6 +35,7 @@ async function loadModules() {
         bundle: true,
         platform: 'node',
         format: 'esm',
+        banner: { js: "import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url)" },
         logLevel: 'error',
       }),
     ])

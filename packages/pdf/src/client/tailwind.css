@@ -118,3 +118,37 @@
 	background: var(--brand);
 	box-shadow: 0 0 0 1px color-mix(in oklch, var(--brand) 35%, transparent);
 }
+
+.notes-divider {
+  position: relative;
+  width: 7px;
+  touch-action: none;
+  cursor: col-resize;
+  background: linear-gradient(to right, transparent 3px, var(--border) 3px 4px, transparent 4px);
+}
+.notes-divider::after {
+  content: '';
+  position: absolute;
+  inset: 47% 2px;
+  border-radius: 3px;
+  background: var(--ring);
+}
+.notes-divider:is(:focus-visible,:hover,:active)::after { inset-block: 0; background: var(--brand); }
+.reader-notes h1 { font-size: 1.4rem; line-height: 1.25; }
+@container pdf (max-width: 699px) {
+  .reader-notes { width: 100% !important; }
+  .notes-divider { display: none; }
+}
+
+.reader-recover {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.reader-recover svg { width: 15px; height: 15px; }
+.reader-recover:hover, .reader-recover[aria-pressed="true"] { background: var(--accent); }
+.reader-recover:disabled { opacity: .6; cursor: wait; }

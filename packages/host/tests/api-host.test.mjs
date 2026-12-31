@@ -23,6 +23,7 @@ async function loadHostModule() {
       bundle: true,
       platform: 'node',
       format: 'esm',
+      banner: { js: "import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url)" },
       logLevel: 'error',
     })
     return import(pathToFileURL(outfile).href)
@@ -248,6 +249,7 @@ test('client resolves active workspace without sidebarRight, subscribes to switc
     bundle: true,
     platform: 'node',
     format: 'esm',
+    banner: { js: "import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url)" },
     logLevel: 'error',
     plugins: [{
       name: 'client-test-stubs',

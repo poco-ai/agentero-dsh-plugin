@@ -637,7 +637,7 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     ]),
   )
 
-  // Workspace B: brand-new uninitialized plain folder!
+  // Empty folders auto-initialize when followWorkspace is on.
   const wsB = path.join(root, 'workspace-b')
   await mkdir(wsB, { recursive: true })
 
@@ -712,15 +712,14 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
       headers: { 'x-agentero-workspace': encodeURIComponent(wsB) },
     })
     assert.equal(vaultBRes.status, 200)
-    assert.equal((await vaultBRes.json()).source, 'none')
-    await assert.rejects(stat(path.join(wsB, '.agentero')), { code: 'ENOENT' })
-    await mkdir(path.join(wsB, '.agentero'))
-    await mkdir(path.join(wsB, 'papers'))
-    await mkdir(path.join(wsB, 'notes'))
-    await writeFile(path.join(wsB, '.agentero', 'catalog.sqlite'), '')
+    const created = await vaultBRes.json()
+    assert.equal(created.source, 'workspace')
+    assert.ok((await stat(path.join(wsB, 'papers'))).isDirectory())
+    assert.ok((await stat(path.join(wsB, 'notes'))).isDirectory())
     const vaultB = await (await fetch(`${base}/agentero/api/vault`, {
       headers: { 'x-agentero-workspace': encodeURIComponent(wsB) },
     })).json()
+    assert.equal(vaultB.scope, created.scope)
     assert.equal(vaultB.source, 'workspace')
     assert.equal(vaultB.name, 'workspace-b')
     assert.notEqual(vaultA.scope, vaultB.scope)
