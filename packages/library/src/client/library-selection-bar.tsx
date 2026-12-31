@@ -1,4 +1,4 @@
-import { Check, Circle, ClipboardCopy, FileDown, Folder, FolderInput, MessageSquarePlus, Plus, Tag, Trash2, X } from 'lucide-react'
+import { Columns2, Check, Circle, ClipboardCopy, FileDown, Folder, FolderInput, MessageSquarePlus, Plus, Tag, Trash2, X } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { useState, type ReactNode } from 'react'
 import { LibraryPopoverContent } from './library-controls'
@@ -17,6 +17,7 @@ type LibrarySelectionBarProps = {
   onToggleTag: (name: string, next: boolean) => Promise<boolean>
   onMoveToFolder: (targetFolder: string) => void
   onNewFolderForMove: () => void
+  onCompare: () => void
   onAddToChat: () => void
   onCopyCitations: () => void
   onExport: () => void
@@ -62,6 +63,12 @@ export function LibrarySelectionBar(props: LibrarySelectionBarProps): ReactNode 
       >
         <span className='mr-1 shrink-0 text-xs font-medium tabular-nums' aria-live='polite'>{t('selectedCount', { count })}</span>
         <span className='mx-0.5 h-4 w-px shrink-0 bg-border' aria-hidden />
+        {count > 1 && (
+          <button type="button" disabled={busy} onClick={props.onCompare}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-muted px-2 text-xs font-medium hover:bg-accent">
+            <Columns2 className="size-3.5" />{t('comparePapers')}
+          </button>
+        )}
         {button(t('addToChat'), <MessageSquarePlus className='size-3.5' aria-hidden />, props.onAddToChat)}
         {button(props.copyLabel, <ClipboardCopy className='size-3.5' aria-hidden />, props.onCopyCitations)}
         {button(t('exportEllipsis'), <FileDown className='size-3.5' aria-hidden />, props.onExport)}

@@ -37,6 +37,7 @@ import {
 } from './library-folder-name-dialog'
 import { LibraryPaperRow, type RowActions } from './library-paper-row'
 import { LibraryPdfDropSurface } from './library-pdf-drop-surface'
+import { PaperComparison } from './paper-comparison'
 import { LibrarySelectionBar } from './library-selection-bar'
 import { LibraryTableHeader } from './library-table-header'
 import { LibraryUndoBar, type UndoEntry } from './library-undo-bar'
@@ -204,6 +205,7 @@ export function LibraryPanel({
   const [found, setFound] = useState<{ keyword: string, sourceLabel?: string, items: DiscoverItem[] } | null>(null)
   const [sortKey, setSortKey] = useState<ColumnKey>('title')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
+  const [comparing, setComparing] = useState(false)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [exportState, setExportState] = useState<ExportDialogState | null>(null)
   const [quickCopy, setQuickCopy] = useState<QuickCopyFormat>(() => loadExportPrefs().quickCopy)
@@ -229,6 +231,7 @@ export function LibraryPanel({
     setFilter(EMPTY_FILTER)
     setGraphSearchQuery('')
     setSelected(new Set())
+    setComparing(false)
     anchor.current = null
     setFound(null)
     setUndoEntry(null)
@@ -1073,6 +1076,7 @@ export function LibraryPanel({
                 setPendingMoveRefs(selectedRows.map(r => r.openId))
                 setFolderDraft({ kind: 'create', parentFolder: filter.folder })
               }}
+              onCompare={() => setComparing(true)}
               onAddToChat={() => { sendToChat(selectedRows) }}
               onCopyCitations={() => { copyCitation(selectedRows, quickCopy) }}
               onExport={openExport}
@@ -1084,6 +1088,11 @@ export function LibraryPanel({
 
         </div>
       </div>
+
+      {comparing && selectedRows.length > 1 && (
+        <PaperComparison t={t} papers={selectedRows} actions={rowActions} copyText={copyText}
+          onClose={() => setComparing(false)} />
+      )}
 
       <ExportDialog
         t={t}

@@ -241,7 +241,15 @@
 .desk-empty .desk-files button:first-child { background: #3064cf; color: white; border-color: transparent; }
 
 [data-library-row] td:nth-child(2) .bg-primary { background-color: var(--brand); }
-[data-library-row] td:nth-child(2) span[title].truncate { font-size: 13.5px; }
+[data-library-row] td:nth-child(2) span[title].truncate {
+  font-size: 13.5px;
+  line-height: 17px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
 [data-library-row] { scroll-margin-block: 44px; }
 [data-library-row]:hover { background-color: color-mix(in oklch, var(--brand) 5%, var(--background)); }
 [data-library-row][data-selected] { background-color: var(--desk-highlight); }
@@ -276,7 +284,6 @@
   [data-default-columns] td { display: block; padding: 0 5px; max-width: none; min-width: 0; }
   [data-default-columns] td:first-child { grid-row: 1 / 3; }
   [data-default-columns] td:nth-child(2) { grid-column: 2 / 5; }
-  [data-default-columns] td:nth-child(2) span[title].truncate { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   [data-default-columns] td:nth-child(3) { grid-column: 2; padding-left: 21px; }
   [data-default-columns] td:nth-child(4) { max-width: 110px; }
   [data-default-columns] td:nth-child(4) > div { flex-direction: row; }
@@ -298,3 +305,12 @@
   [data-default-columns] th:nth-child(6) { display: none; }
   [data-default-columns] td:nth-child(4) { max-width: 70px; }
 }
+
+.paper-comparison table { width: 100%; table-layout: fixed; font-size: 13px; line-height: 1.65; text-align: left; border-collapse: separate; }
+.paper-comparison :is(td, th) { padding: 12px 16px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.paper-comparison thead th { position: sticky; top: 0; background: var(--popover); z-index: 1; width: clamp(235px, 24vw, 320px); font-size: 15px; }
+.paper-comparison th:first-child { width: clamp(78px, 12vw, 130px); position: sticky; left: 0; background: var(--muted); color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+.paper-comparison thead th:first-child { z-index: 2; }
+.paper-comparison button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; background: var(--desk-highlight); color: var(--desk-ink); padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.paper-comparison button:hover { background: var(--accent); color: var(--foreground); }
+.paper-comparison button svg { width: 14px; height: 14px; }
