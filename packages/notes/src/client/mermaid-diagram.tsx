@@ -99,6 +99,10 @@ function sanitizeMermaidSvg(rawSvg: string): string {
     USE_PROFILES: { html: true, svg: true, svgFilters: true },
     ADD_TAGS: ['foreignObject'],
     ADD_ATTR: ['xmlns', 'dominant-baseline', 'text-anchor', 'marker-end', 'marker-start'],
+    // DOMPurify 3.1.7+ only lists `annotation-xml` in DEFAULT_HTML_INTEGRATION_POINTS.
+    // Without `foreignobject`, allowed HTML tags inside Mermaid's `<foreignObject>`
+    // labels fail namespace validation and are dropped along with their text subtree.
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
   })
 }
 
