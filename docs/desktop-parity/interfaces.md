@@ -27,7 +27,7 @@
 | `paper import id` | `identifier* into` | 有 / 有 | [catalog L80](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L80) | 多条、目标目录、分项结果 |
 | `paper import pdf` | `inputs* into no-recognize analyze` | 有 / 有 | [catalog L177](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L177) | 开放识别与分析选项 |
 | `paper import bib` | `input* format into` | 有 / 有 | [catalog L89](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L89) | 格式和目标目录 |
-| `paper discover` | `keyword category match since until limit candidates include-known rank embedding-profile semantic-weight` | 有 / 有 | [catalog L1351](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1351) | 日期、分类、排序、去重 |
+| `paper discover`（已移除） | 改用 `paper search`（含 alphaXiv，无需指定知识库） | 有 / 有（历史版本） | 已移除 | 统一走 `paper search` |
 | `paper export` | `paper tag folder flat format style output` | 有 / 有 | [catalog L224](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L224) | 按能力选择后端 |
 | `paper update` | `paper* title author venue date doi arxiv state status clear if-revision*` | 有 / 有 | [catalog L439](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L439)、[catalog L587](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L587) | 禁止盲重试 |
 | `paper tag list` | `include-internal limit cursor` | 有 / 有 | [paper-list L215](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/paper-list.ts#L215) | 保留现有接入，补回归 |
@@ -40,10 +40,10 @@
 | `paper relations` | `paper* direction local-only limit cursor` | 有 / 有 | [catalog L1208](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1208)、[pdf-citations L421](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/pdf-citations.ts#L421) | 转 identifier、paper 和匹配依据 |
 | `paper regions` | `paper* kind page min-score limit cursor` | 有 / 有 | [pdf-citations L136](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/pdf-citations.ts#L136) | 转 box，保留 cite，翻页 |
 | `paper download` | `paper* asset refresh` | 有 / 有 | [catalog L1340](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1340) | 选择 PDF 或源码，刷新 |
-| `paper extract` | `paper* refresh` | 有 / 有 | [catalog L1299](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1299) | 与分析分开报错 |
-| `paper analyze` | `paper* provider page profile refresh` | 有 / 有 | [catalog L1319](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1319) | 服务、页码、进度 |
-| `paper link` | `paper* into*` | 有 / 有 | 未直调 | 同库多目录引用 |
-| `paper copy` | `paper* to-vault* into` | 有 / 有 | 未直调 | 跨库前预览冲突 |
+| `paper extract`（已并入 `paper analyze`） | 改用 `paper analyze --target body` | 有 / 有（历史版本） | 已移除 | 统一由 `paper analyze` 汇报正文/版面状态 |
+| `paper analyze` | `paper* target provider page profile refresh` | 有 / 有 | [catalog L1319](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/catalog.ts#L1319) | 跟随桌面 `settings.json`（MCP：`paper_analyze`）；`local` ONNX 需桌面端 |
+| `paper link`（已并入 `paper copy --link`） | 改用 `paper copy --into <dir> --link` | 有 / 有（历史版本） | 未直调 | 同库多目录引用 |
+| `paper copy` | `paper* to-vault into link` | 有 / 有 | 未直调 | 跨库用 `--to-vault`，同库链接用 `--link`（互斥） |
 
 ### file
 
@@ -244,7 +244,7 @@ Host 有 45 个路径常量。以 v0.2.0 标签对比本次基线，新增 22 �
 | `agentero_read_note` | 有 | [tools.ts L252](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L252) |
 | `agentero_write_note` | 新增 | [tools.ts L279](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L279) |
 | `agentero_search_notes` | 有 | [tools.ts L303](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L303) |
-| `agentero_discover_arxiv` | 有 | [tools.ts L357](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L357) |
+| `agentero_discover_arxiv`（已移除） | 有（历史版本） | 已移除；`POST /agentero/api/discover` 改走 `paper search` |
 | `agentero_search` | 有 | [tools.ts L379](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L379) |
 | `agentero_read_paper` | 新增 | [tools.ts L429](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L429) |
 | `agentero_paper_annotations` | 新增 | [tools.ts L478](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/tools.ts#L478) |

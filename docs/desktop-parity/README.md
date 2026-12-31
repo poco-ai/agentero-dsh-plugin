@@ -53,11 +53,11 @@
 | 列表与卡片 | 表格、卡片、列宽、排序、标签、选择、拖放已有。桌面卡片有真实 PDF 缩略图，插件用图标和信息。大库还存在逐篇调用和全量渲染成本 | 移植 `src/lib/pdf/library-thumbnail.ts` 的按需缓存思路，搭配虚拟列表。B3、B6 |
 | 题录编辑 | 标题、作者、日期、期刊、DOI、arXiv、状态走 CLI。摘要用本地 frontmatter 覆盖显示，桌面 catalog 仍可能为旧值。引用数、出版信息刷新和外部标识补全不足 | 复用 `paper update`，新增上游字段能力，统一 `src/lib/paper/citation-backfill.ts` 结果。A4、B2 |
 | 自定义列 | 插件有五种类型，桌面核心直接支持文本和单选，两端定义文件、值和选项 ID 不同 | 见[数据对照](compatibility.md)。B2 |
-| 文件夹与批量 | 已有移动、重命名、批量改读 / 标签、删除、撤销和恢复。逐条移动中断可留下半成品，缺同库链接、跨库复制、完整撤销和孤立附件处理 | `file move --dry-run`、`paper link`、`paper copy` 逐层开放。B7 |
+| 文件夹与批量 | 已有移动、重命名、批量改读 / 标签、删除、撤销和恢复。逐条移动中断可留下半成品，缺同库链接、跨库复制、完整撤销和孤立附件处理 | `file move --dry-run`、`paper copy --link`、`paper copy --to-vault` 逐层开放（旧 `paper link` 已并入 `paper copy --link`）。B7 |
 | 阅读热图与期刊指标 | 插件按日期展示新增 / 已读，日期可能来自 updatedAt。桌面单篇热图按页和标注位置聚合，另有时长和 Token 用量。插件期刊指标由内置表、标签和 YAML 推断 | `src/lib/paper/reading-heatmap`、`src/lib/activity` 对照 `host/venue-metrics.ts`。B6、C6 |
 | 文献导出 | 有范围、预览、格式、复制和本地回退。CLI 标签缺新参数，选空与全库语义混用，APA 与预检结果随实际后端变化 | 统一选择模型、格式能力和预检。A6、A7 |
 | 引用与被引 | 已有文献关系三方向、批量入库、PDF 文献卡和存在性检查。CLI 的本地匹配和标识符被丢掉。离线、未缓存与确实无结果可能混同 | 对照 `features/evidence/relations.rs`、`features/paper/analyze/refs`，保留来源和核验依据。A9、B8 |
-| arXiv 与论文发现 | 已有单关键词发现，固定取 8 条。缺类别、日期、混合排序、Hugging Face Papers、会议收藏倒计时等桌面发现入口 | `paper discover` 和 `feed` 可先接。桌面广场独有数据另接。C1 |
+| arXiv 与论文发现 | 已有单关键词发现（`POST /agentero/api/discover` 已改走 `paper search`），固定取 20 条。缺类别、日期、混合排序、Hugging Face Papers、会议收藏倒计时等桌面发现入口 | `paper discover` 已移除，改用 `paper search`；桌面广场独有数据另接。C1 |
 | 后台任务 | 导入、补下载、抽取、分析和翻译各有状态。无统一队列。抽取和分析只要一个成功就可能整体报成功 | 对照 `src-tauri/src/features/jobs`，在 Host 维护任务状态，明确取消和部分失败。B9 |
 
 ### PDF 与翻译
@@ -65,7 +65,7 @@
 | 能力 | 当前实现与缺口 | 迁移路径 |
 |---|---|---|
 | 阅读与导航 | 有缩放、翻页、搜索、目录、书签写回、链接预览和返回。需核对多 PDF 身份、关闭重开位置、跨页选区及大文档内存 | `src/lib/pdf/reading-position.ts`、`raster-budget.ts` 对照 `pdf/client/embed-reader.tsx`。B10 |
-| 图表、OCR 和版面 | 有图表面板、图注启发式、区域截取、已有版面读取和重分析。CLI 区域坐标丢失，缺扫描件模型管理、分析服务选择、进度与取消 | 先修坐标与分页，再开放已配置的 `paper analyze`。本地模型管理保留桌面。A9、B9 |
+| 图表、OCR 和版面 | 有图表面板、图注启发式、区域截取、已有版面读取和重分析。CLI 区域坐标丢失，缺扫描件模型管理、分析服务选择、进度与取消 | 旧 `paper extract` 已并入 `paper analyze`（支持 `--target all\|body\|layout`，跟随桌面 `settings.json`）；先修坐标与分页，本地模型管理保留桌面。A9、B9 |
 | 批注 | 高亮、问答、翻译、区域图、面板编辑删除和选区擦除已有。浮动卡片仍以展示为主。未统一磁盘与 CLI 的 revision、原生 PDF 批注导入去重和回写 | `src/lib/pdf/marks`、`annotations-store.ts` 对照 `host/marks-store.ts`。A5、B11 |
 | 选区和证据 | 可加入聊天并跳回页面或标记。Agent 证据 URI、跨页选段、附件身份、原文与译文坐标缺统一处理 | `search`、`read` 保留 cite 和定位信息，接入现有打开器。A8、B4 |
 | 翻译配置 | 有 Harness、免费引擎、OpenAI 兼容、DeepL、桌面配置和提示词。缺桌面全部配置的等价验证，单次模型调用的会话身份仍有反馈 | `host/translate.ts`、`translation/providers.ts`，以当前 DSH SDK 复核 #6。B12 |

@@ -662,7 +662,7 @@ export async function getJson(url: string, request: Request = fetch): Promise<un
   return parsed
 }
 
-/** Candidates from `paper discover` or `paper search`: each item has an `identifier`, such as an arXiv id or DOI. */
+/** Candidates from `paper search`: each item has an `identifier`, such as an arXiv id or DOI. */
 export function discoverItems(body: unknown): DiscoverItem[] {
   const items = unwrap(body)?.items
   if (!Array.isArray(items)) return []
