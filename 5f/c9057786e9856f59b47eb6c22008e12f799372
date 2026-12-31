@@ -1,0 +1,40 @@
+packages/library/src/client/comparison.ts
+  s_0c1a92dda6780e::t_f41fd163c4422e 1-22,25-32,34-35
+  s_0c1a92dda6780e::t_c248bd3e5d2fa7 23-24,33
+packages/library/src/client/paper-comparison.tsx
+  s_0c1a92dda6780e::t_f41fd163c4422e 1-74
+packages/library/src/client/tailwind.css
+  s_0c1a92dda6780e::t_c248bd3e5d2fa7 244-252,311
+  s_0c1a92dda6780e::t_f41fd163c4422e 308-310,312-316
+packages/library/src/client/locale.ts
+  s_0c1a92dda6780e::t_e483876c80516c 140-142,491-493
+packages/library/src/client/papers-library.tsx
+  s_0c1a92dda6780e::t_e483876c80516c 40,208,234,1079,1092-1095
+  s_0c1a92dda6780e::t_c739329749b5fd 1096
+packages/library/tests/comparison.test.mjs
+  s_0c1a92dda6780e::t_9904dd479a61cc 1-35
+packages/library/src/client/library-selection-bar.tsx
+  s_0c1a92dda6780e::t_e483876c80516c 1,20,66-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5fc9057786e9856f59b47eb6c22008e12f799372",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_9904dd479a61cc": 1,
+    "t_c248bd3e5d2fa7": 1,
+    "t_e483876c80516c": 1,
+    "t_f41fd163c4422e": 1
+  }
+}

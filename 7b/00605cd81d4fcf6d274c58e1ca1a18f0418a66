@@ -1,0 +1,29 @@
+docs/workspace/README.md
+  s_0c1a92dda6780e::t_3608c98c8d21e2 7,36
+  s_0c1a92dda6780e::t_4a61b263c02801 1-6,8-35,37-52
+CONTRIBUTING.md
+  s_0c1a92dda6780e::t_627acbe4cae7bd 81,89,117,121
+README.md
+  s_0c1a92dda6780e::t_627acbe4cae7bd 3,5-14,18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "7b00605cd81d4fcf6d274c58e1ca1a18f0418a66",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_3608c98c8d21e2": 1,
+    "t_4a61b263c02801": 1,
+    "t_627acbe4cae7bd": 1
+  }
+}

@@ -1,0 +1,26 @@
+packages/host/tests/api-host.test.mjs
+  s_0c1a92dda6780e::t_ed78196a797606 26,252
+packages/host/tests/vault-graph.test.mjs
+  s_0c1a92dda6780e::t_ed78196a797606 29,38
+packages/host/tests/packaging-compat.test.mjs
+  s_0c1a92dda6780e::t_ed78196a797606 104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "9a909b65f4b177e6c552ff550a6d55f3a8498499",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_ed78196a797606": 1
+  }
+}

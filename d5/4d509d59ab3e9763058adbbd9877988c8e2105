@@ -1,0 +1,55 @@
+packages/library/src/client/research-workspace.tsx
+  s_0c1a92dda6780e::t_7ac15ad6d504ff 16,102-104
+packages/notes/src/client/index.ts
+  s_0c1a92dda6780e::t_0f4360a75c255e 1,145,317,389,1001
+packages/notes/src/client/tailwind.css
+  s_0c1a92dda6780e::t_0f4360a75c255e 7-14
+packages/pdf/src/client/selection-menu.tsx
+  s_0c1a92dda6780e::t_7ac15ad6d504ff 1,42,133,285-291
+packages/notes/tests/note-excerpt.test.mjs
+  s_0c1a92dda6780e::t_065fb9133e55ed 1-22
+packages/workspace-slots.d.ts
+  s_0c1a92dda6780e::t_7ac15ad6d504ff 3-5,19,33
+packages/pdf/src/client/pdf-panel.tsx
+  s_0c1a92dda6780e::t_7ac15ad6d504ff 1-2,225,238,243-244,254,257,291-296,660-663,668,670,1052-1057,1398,1404-1405,1407
+packages/pdf/src/client/embed-reader.tsx
+  s_0c1a92dda6780e::t_d2a63eafcc9a7d 457-458,460-461,474
+packages/notes/src/client/plate-note.tsx
+  s_0c1a92dda6780e::t_7ac15ad6d504ff 808-810
+  s_0c1a92dda6780e::t_0f4360a75c255e 1-2,24,123,139,189-206,671,674,704-807,811-818
+packages/notes/src/client/note-excerpt.ts
+  s_0c1a92dda6780e::t_065fb9133e55ed 1-14
+packages/notes/src/client/paper-notes.tsx
+  s_0c1a92dda6780e::t_44a4fdfed7d9f1 1,89-90,436
+packages/pdf/src/client/index.ts
+  s_0c1a92dda6780e::t_ffd37215ed5b9d 1,55
+packages/pdf/src/client/locale.ts
+  s_0c1a92dda6780e::t_f392e625775493 7-8,184-185
+packages/pdf/src/client/notes-divider.tsx
+  s_0c1a92dda6780e::t_cd54502d593ac0 1-49
+packages/pdf/src/client/tailwind.css
+  s_0c1a92dda6780e::t_5366a02e0715f2 121-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "d54d509d59ab3e9763058adbbd9877988c8e2105",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_065fb9133e55ed": 1,
+    "t_0f4360a75c255e": 1,
+    "t_7ac15ad6d504ff": 1,
+    "t_b4d050a09039ee": 1,
+    "t_d2a63eafcc9a7d": 1
+  }
+}

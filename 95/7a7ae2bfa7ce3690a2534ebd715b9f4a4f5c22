@@ -1,0 +1,33 @@
+packages/host/src/index.ts
+  s_0c1a92dda6780e::t_2da54ad723b501 1399
+packages/pdf/src/client/citations.ts
+  s_0c1a92dda6780e::t_2da54ad723b501 1,183,591,634-654
+  s_0c1a92dda6780e::t_21968b72481a40 655
+packages/pdf/src/client/citation-hover-card.tsx
+  s_0c1a92dda6780e::t_2da54ad723b501 119-122
+packages/pdf/src/client/index.ts
+  s_0c1a92dda6780e::t_2da54ad723b501 14,550,554,571,581
+packages/pdf/tests/upstream-fixes.test.mjs
+  s_0c1a92dda6780e::t_2da54ad723b501 311-318
+packages/pdf/src/client/panels/references-panel.tsx
+  s_0c1a92dda6780e::t_2da54ad723b501 44,58-69,140,147,167-168,174-175,178,282-284,302,314-317
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "957a7ae2bfa7ce3690a2534ebd715b9f4a4f5c22",
+  "prompts": {},
+  "sessions": {
+    "s_0c1a92dda6780e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cad7-d0f5-7312-9511-4df1ba62b56c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qiyuan Chen <chenqiyuan1012@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2da54ad723b501": 1
+  }
+}
