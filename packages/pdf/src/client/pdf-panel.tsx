@@ -1,3 +1,5 @@
+import type { AppendExcerpt, RegisterExcerpt } from '../../../workspace-slots'
+import { NotesDivider, useNotesWidth } from './notes-divider'
 import type { InjectFace, PropsLocale, PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { EditableBookmark } from './bookmark'
@@ -220,7 +222,7 @@ function useElementWidth(): [(element: HTMLDivElement | null) => void, number] {
 
 export function PdfPanel(props: PdfPanelProps): ReactNode {
   const { address } = props.useTabInfo().tab.navigation
-  return <PdfReader {...props} address={address} renderNotes={paperPath => props.renderSlot('agentero.pdf.notes', { paperPath })} />
+  return <PdfReader {...props} address={address} renderNotes={(paperPath, registerExcerpt) => props.renderSlot('agentero.pdf.notes', { paperPath, registerExcerpt })} />
 }
 
 type WorkspaceReaderProps = PropsRuntime<'agentero.workspace.reader'> & PropsLocale<'agentero.pdf'>
@@ -233,12 +235,13 @@ export function WorkspaceReader(props: WorkspaceReaderProps): ReactNode {
     <PdfReader
       {...face}
       address={paperAddress(target)}
+      onJumpHandled={props.onJumpHandled}
       sessionId={activeSession || undefined}
       openPaper={id => { openTarget('paper', id) }}
       notesOpen={props.notesOpen}
       onNotesOpen={props.onNotesOpen}
-      renderNotes={paperPath => props.renderSlot('agentero.workspace.paper-notes', {
-        activeSession, openTarget, paperPath, notePath,
+      renderNotes={(paperPath, registerExcerpt) => props.renderSlot('agentero.workspace.paper-notes', {
+        activeSession, openTarget, paperPath, notePath, registerExcerpt,
       })}
       t={props.t}
     />
@@ -248,9 +251,10 @@ export function WorkspaceReader(props: WorkspaceReaderProps): ReactNode {
 function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   sessionId?: string
   address: string
+  onJumpHandled?(): void
   notesOpen?: boolean
   onNotesOpen?(open: boolean): void
-  renderNotes(paperPath: string): ReactNode
+  renderNotes(paperPath: string, registerExcerpt: RegisterExcerpt): ReactNode
 }): ReactNode {
   const {
     t,
@@ -284,6 +288,12 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   const notesPath = notesPaperPath(paperPath)
   const hasNotes = useSyncExternalStore(props.notesAvailable.subscribe, props.notesAvailable.getSnapshot)
 
+  const notesWidth = useNotesWidth()
+  const appendExcerpt = useRef<AppendExcerpt | undefined>(undefined)
+  const registerExcerpt = useCallback<RegisterExcerpt>(append => {
+    appendExcerpt.current = append
+    return () => { if (appendExcerpt.current === append) appendExcerpt.current = undefined }
+  }, [])
   const [localNotesOpen, setLocalNotesOpen] = useState(false)
   const notesOpen = props.notesOpen ?? localNotesOpen
   const setNotesOpen = props.onNotesOpen ?? setLocalNotesOpen
@@ -647,13 +657,17 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
 
   useEffect(() => {
     if (status !== 'ready' || addressJumpTarget === undefined) return
-    if (addressJumpTarget.page === undefined && addressJumpTarget.markId === undefined) return
+    if (addressJumpTarget.page === undefined && addressJumpTarget.markId === undefined) {
+      appliedAddressJumpRef.current = ''
+      return
+    }
     const key = `${workspaceCwd}::${address}`
     if (appliedAddressJumpRef.current === key) return
     if (applyJumpTarget(addressJumpTarget, false)) {
       appliedAddressJumpRef.current = key
+      props.onJumpHandled?.()
     }
-  }, [status, addressJumpTarget, address, workspaceCwd, applyJumpTarget])
+  }, [status, addressJumpTarget, address, workspaceCwd, applyJumpTarget, props.onJumpHandled])
 
   useEffect(() => {
     if (status !== 'ready' || liveExternalJump === undefined) return
@@ -1035,6 +1049,12 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
           return false
         }
       }}
+      onExcerpt={!hasNotes || !notesPath || !appendExcerpt.current ? undefined : () => {
+        appendExcerpt.current?.(menu.quote, notesPath, menu.page)
+        setNotesOpen(true)
+        setMenu(undefined)
+        setSelectionClearVersion(version => version + 1)
+      }}
       onHighlight={(color) => {
         setMenu({ ...menu, color })
         runMark({
@@ -1375,15 +1395,16 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
           </div>
         </div>
 
+        {hasNotes && notesPath && notesOpen && <NotesDivider {...notesWidth} label={t('resizeNotes')} />}
         {hasNotes && notesPath !== undefined ? (
           <aside
             key={`${workspaceCwd}::${notesPath}`}
             hidden={!notesOpen}
             aria-label={t('notes')}
-            style={notesOpen ? undefined : { display: 'none' }}
-            className="flex h-1/2 min-h-0 min-w-0 flex-col border-t border-border @min-[700px]/pdf:h-auto @min-[700px]/pdf:w-80 @min-[700px]/pdf:border-t-0 @min-[700px]/pdf:border-l"
+            style={notesOpen ? { width: `clamp(285px, ${notesWidth.width}%, 55%)` } : { display: 'none' }}
+            className="reader-notes flex h-1/2 min-h-0 min-w-0 flex-col border-t border-border @min-[700px]/pdf:h-auto @min-[700px]/pdf:border-t-0"
           >
-            {props.renderNotes(notesPath)}
+            {props.renderNotes(notesPath, registerExcerpt)}
           </aside>
         ) : null}
       </div>

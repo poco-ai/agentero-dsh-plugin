@@ -454,8 +454,11 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     }, 400)
     return () => clearTimeout(timer)
   }, [positionKey, page, total, zoomLevel, source, restored])
+  // EmbedPDF may replace the scoped scroll API on page changes. Consume a jump only once.
+  const lastJump = useRef<MarkJump | undefined>(undefined)
   useEffect(() => {
-    if (jump === undefined) return
+    if (!jump || !scrollProvides || readyDoc !== docId || lastJump.current === jump) return
+    lastJump.current = jump
     if (jump.recordBack) {
       recordJumpOrigin()
     }
@@ -468,7 +471,7 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
         : { x: rect.x * size.width, y: rect.y * size.height }
     sync?.drive(role)
     scrollToPdfPoint(scrollProvides, jump.page - 1, point)
-  }, [jump?.nonce, scrollProvides])
+  }, [jump, scrollProvides, readyDoc, docId])
 
   useEffect(() => {
     if (selectionClearVersion === 0 || selection === null) return

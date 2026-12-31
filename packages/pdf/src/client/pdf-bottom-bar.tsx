@@ -95,7 +95,6 @@ export const PdfBottomBar = memo(function PdfBottomBar({
 				onKeyDown={(e) => {
 					if (e.key === "Enter") {
 						e.preventDefault();
-						onCommitPageField();
 						e.currentTarget.blur();
 					}
 				}}

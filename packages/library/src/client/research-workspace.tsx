@@ -13,7 +13,7 @@ export function useReadingTabs(scope: string) {
     try { return key ? restoreTabs(sessionStorage.getItem(key)) : INITIAL_TABS }
     catch { return INITIAL_TABS }
   }, [key])
-  const [state, setState] = useState({ scope, tabs: INITIAL_TABS })
+  const [state, setState] = useState(() => ({ scope, tabs: saved }))
   // Never render a previous vault's document against a new workspace, even for one frame.
   const tabs = state.scope === scope ? state.tabs : saved
   useEffect(() => {
@@ -99,6 +99,9 @@ export function ResearchWorkspace({
         <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }} key={activePaper.path}>
           {renderSlot('agentero.workspace.reader', {
             activeSession, openTarget, target: activePaper.target, notePath: activePaper.notePath,
+            onJumpHandled: () => change(current => ({
+              ...current, papers: current.papers.map(item => item === activePaper ? { ...item, target: item.path } : item),
+            })),
             notesOpen: activePaper.notesOpen,
             onNotesOpen: notesOpen => change(current => ({
               ...current, papers: current.papers.map(item => item.path === activePaper.path ? { ...item, notesOpen } : item),

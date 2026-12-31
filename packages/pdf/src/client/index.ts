@@ -1,4 +1,4 @@
-import type {} from '../../../workspace-slots'
+import type { RegisterExcerpt } from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -52,7 +52,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'agentero.pdf.notes': {
       kind: 'single'
       scope: 'session'
-      owner: { paperPath: string }
+      owner: { paperPath: string, registerExcerpt: RegisterExcerpt }
     }
   }
 }

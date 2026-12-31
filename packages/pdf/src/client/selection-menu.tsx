@@ -1,4 +1,4 @@
-import { Check, Copy, Eraser, Languages, MessageSquare } from "lucide-react";
+import { Check, Copy, Eraser, Languages, MessageSquare, NotebookPen } from "lucide-react";
 import {
 	useCallback,
 	useEffect,
@@ -39,6 +39,7 @@ type SelectionMenuProps = {
 	onComment: () => void;
 	onTranslate: () => void;
 	onAsk: () => void;
+	onExcerpt?: () => void;
 	onDraftChange: (value: string) => void;
 	onSubmitDraft: () => void;
 };
@@ -129,6 +130,7 @@ export function SelectionMenu({
 	onComment,
 	onTranslate,
 	onAsk,
+	onExcerpt,
 	onDraftChange,
 	onSubmitDraft,
 }: SelectionMenuProps) {
@@ -280,6 +282,13 @@ export function SelectionMenu({
 						</TooltipTrigger>
 						<TooltipContent side="top">{t("comment")}</TooltipContent>
 					</Tooltip>
+					{onExcerpt && (
+						<button type="button" className={TEXT_ACTION} aria-label={t("addExcerpt")} title={t("addExcerpt")}
+							disabled={busy} onPointerDown={(event) => event.preventDefault()} onClick={onExcerpt}>
+							<NotebookPen className="size-3.5" />
+							<span className="max-[420px]:hidden">{t("addExcerpt")}</span>
+						</button>
+					)}
 					<SelectionCopyButton
 						onCopy={onCopy}
 						label={t("copy")}

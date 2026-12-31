@@ -4,6 +4,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 export const zh = {
   title: 'PDF',
   notes: '论文笔记',
+  resizeNotes: '调整笔记宽度，双击重置',
+  addExcerpt: '摘录到笔记',
   empty: '从文献库打开一篇论文',
   loading: '加载中…',
   loadFailed: '无法打开 PDF',
@@ -179,6 +181,8 @@ export const zh = {
 export const en: { [K in keyof typeof zh]: string } = {
   title: 'PDF',
   notes: 'Paper notes',
+  resizeNotes: 'Resize notes, double-click to reset',
+  addExcerpt: 'Add to notes',
   empty: 'Open a paper from the library',
   loading: 'Loading…',
   loadFailed: 'Could not open the PDF',

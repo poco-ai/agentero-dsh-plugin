@@ -1,3 +1,4 @@
+import type { RegisterExcerpt } from '../../../workspace-slots'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Check,
@@ -85,7 +86,8 @@ export function PaperNotes({
   openTarget,
   sendToChat,
   notePath: requestedPath,
-}: { notePath?: string, paperPath: string } & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
+  registerExcerpt,
+}: { notePath?: string, paperPath: string, registerExcerpt: RegisterExcerpt } & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
   const paperDir = useMemo(() => normalizePaperDir(paperPath), [paperPath])
   const canonicalPath = `${paperDir}/NOTES.md`
 
@@ -431,6 +433,7 @@ export function PaperNotes({
         <PlateNote
           key={`${workspaceCwd ?? ''}:${activePath}`}
           markdown={text}
+          registerExcerpt={registerExcerpt}
           notePath={activePath}
           placeholder={t('paperEmpty')}
           onMarkdown={saveMarkdown}

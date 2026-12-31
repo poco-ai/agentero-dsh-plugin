@@ -1,5 +1,8 @@
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
+export type AppendExcerpt = (quote: string, paper: string, page: number) => void
+export type RegisterExcerpt = (append: AppendExcerpt) => () => void
+
 /** Main is a root slot. A vault can be browsed even with no active DSH conversation. */
 interface WorkspaceOwner {
   activeSession: string
@@ -13,6 +16,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'root'
       owner: WorkspaceOwner & {
         target: string
+        onJumpHandled(): void
         notePath?: string
         notesOpen: boolean
         onNotesOpen(open: boolean): void
@@ -26,7 +30,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'agentero.workspace.paper-notes': {
       kind: 'single'
       scope: 'root'
-      owner: WorkspaceOwner & { paperPath: string, notePath?: string }
+      owner: WorkspaceOwner & { paperPath: string, notePath?: string, registerExcerpt: RegisterExcerpt }
     }
   }
 }
