@@ -101,7 +101,7 @@ test('client-only subpackages have zero runtime dependencies and host has zero c
 
   const hostPkg = readJson(join(repoRoot, 'packages/host/package.json'))
   const hostDeps = Object.keys(hostPkg.dependencies ?? {})
-  assert.deepEqual(hostDeps.sort(), ['@embedpdf/pdfium', 'fflate', 'pdf-lib', 'tar'])
+  assert.deepEqual(hostDeps.sort(), ['@embedpdf/pdfium', 'fflate', 'pdf-lib', 'tar', 'yaml'])
 
   for (const forbidden of ['@embedpdf/core', 'lucide-react', 'radix-ui', 'motion', 'mermaid']) {
     assert.equal(hostDeps.includes(forbidden), false, `host dependencies must not include ${forbidden}`)
