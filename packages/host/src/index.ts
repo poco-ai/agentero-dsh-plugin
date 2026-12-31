@@ -630,14 +630,14 @@ function requestWorkspaceOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-workspace'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'workspace')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function requestSessionIdOf(req: IncomingMessage): string {
   const fromHeader = decodeWorkspaceHeader(req.headers['x-agentero-session'])
   if (fromHeader !== '') return fromHeader
   const fromQuery = queryParam(req, 'sessionId') ?? queryParam(req, 'session')
-  return fromQuery !== null ? decodeWorkspaceHeader(fromQuery) : ''
+  return fromQuery !== null ? fromQuery.trim() : ''
 }
 
 function readTextBody(req: IncomingMessage, maxBytes = NOTE_BODY_LIMIT): Promise<string | undefined> {
@@ -1688,6 +1688,16 @@ function markAddFrom(raw: string): MarkAddBody | undefined {
   }
 }
 
+async function markUnchanged(vault: string, ref: string, id: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const expected = req.headers['if-match']
+  if (expected === undefined) return true
+  const latest = await readMarks(vault, ref, '*')
+  const mark = latest.ok && latest.marks.find(entry => entry.id === id)
+  if (mark && noteRevision(vault, JSON.stringify(mark)) === expected) return true
+  sendJson(res, 409, { error: 'Annotation changed. Reload before editing.' })
+  return false
+}
+
 async function handleMarks(
   settings: HostSettings,
   req: IncomingMessage,
@@ -1714,7 +1724,8 @@ async function handleMarks(
       sendJson(res, result.status, { error: result.error })
       return
     }
-    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey, marks: result.marks })
+    sendJson(res, 200, { paperPath: result.paperPath, sourcePdfKey: result.sourcePdfKey,
+      marks: result.marks.map(mark => ({ ...mark, revision: noteRevision(settings.vault, JSON.stringify(mark)) })) })
     return
   }
   if (req.method === 'PATCH' || req.method === 'PUT') {
@@ -1732,6 +1743,7 @@ async function handleMarks(
         ? body.note
         : undefined
     const color = typeof body.color === 'string' ? body.color : undefined
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const patched = await updateMark(settings.vault, {
       ref,
       id,
@@ -1742,7 +1754,16 @@ async function handleMarks(
       sendJson(res, patched.status, { error: patched.error })
       return
     }
-    sendJson(res, 200, { ok: true, id, ids: patched.ids, path: patched.path })
+    const refreshed = await readMarks(settings.vault, ref, '*')
+    const updatedMark = refreshed.ok ? refreshed.marks.find(entry => entry.id === id) : undefined
+    const revision = updatedMark ? noteRevision(settings.vault, JSON.stringify(updatedMark)) : undefined
+    sendJson(res, 200, {
+      ok: true,
+      id,
+      ids: patched.ids,
+      path: patched.path,
+      ...(revision !== undefined ? { revision } : {}),
+    })
     return
   }
   if (req.method === 'DELETE') {
@@ -1768,6 +1789,7 @@ async function handleMarks(
       sendJson(res, 400, { error: 'invalid body' })
       return
     }
+    if (!await markUnchanged(settings.vault, ref, id, req, res)) return
     const removed = await deleteMark(settings.vault, ref, id)
     if (!removed.ok) {
       sendJson(res, removed.status, { error: removed.error })
@@ -3161,18 +3183,12 @@ export function apply(ctx: Context, config?: Config): void {
     }
 
     const resolveToolVault = async (exec?: ToolExecutionContext): Promise<string> => {
-      if (settings.followWorkspace) {
-        const directCwd = exec?.agent?.session?.header?.cwd?.trim()
-        const activeCwd = directCwd !== undefined && directCwd !== ''
-          ? directCwd
-          : await getActiveSessionCwd().catch(() => undefined)
-        if (activeCwd !== undefined && activeCwd !== '') {
-          const resolved = await workspaceResolver.resolve(settings, activeCwd)
-          if (resolved.path !== '') return resolved.path
-        }
-      }
-      const fallback = await workspaceResolver.resolve(settings, '')
-      return fallback.path
+      // Only an explicit fallback or the calling session can select a tool's vault.
+      // The most recently active conversation may belong to another workspace.
+      const cwd = exec?.agent?.session?.header?.cwd?.trim()
+      if (!settings.followWorkspace || !cwd) return settings.vault
+      const resolved = await workspaceResolver.resolve(settings, cwd)
+      return resolved.path
     }
 
     const disposeTools = registerTools(ctx, settings, children, resolveToolVault)

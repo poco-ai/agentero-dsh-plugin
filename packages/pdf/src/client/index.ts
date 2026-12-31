@@ -246,6 +246,7 @@ function markFromWire(value: unknown, scope: string): PaintMark | undefined {
     : undefined
   return {
     id,
+    revision: typeof record.revision === 'string' ? record.revision : undefined,
     kind,
     page,
     rects,
@@ -495,20 +496,20 @@ export function apply(ctx: Context): void {
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
         return parseAddMarkResult(parsed)
       },
-      async updateMark(body) {
+      async updateMark({ revision, ...body }) {
         const response = await req('/agentero/api/marks', {
           method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) },
           body: JSON.stringify(body),
           cache: 'no-store',
         })
         const parsed = await parseBody(response)
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
       },
-      async removeMark(ref, id) {
+      async removeMark(ref, id, revision) {
         const response = await req('/agentero/api/marks', {
           method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(revision ? { 'if-match': revision } : {}) },
           body: JSON.stringify({ ref, id }),
           cache: 'no-store',
         })

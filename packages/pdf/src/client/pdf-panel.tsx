@@ -72,6 +72,7 @@ export interface PaintRect {
 }
 
 export interface PaintMark {
+  revision?: string
   id: string
   kind: string
   page: number
@@ -138,8 +139,8 @@ export interface PdfInjected {
   loadPdf: (ref: string, variant?: string) => Promise<ArrayBuffer>
   loadMarks: (ref: string) => Promise<PaintMark[]>
   addMark: (body: MarkAdd) => Promise<AddMarkResult>
-  updateMark: (body: { ref: string, id: string, comment?: string, color?: HighlightColor }) => Promise<void>
-  removeMark: (ref: string, id: string) => Promise<void>
+  updateMark: (body: { ref: string, id: string, revision?: string, comment?: string, color?: HighlightColor }) => Promise<void>
+  removeMark: (ref: string, id: string, revision?: string) => Promise<void>
   /** Vault-relative ref for a file-resource address, or an empty string outside the vault. */
   resolveAddress: (address: string) => string
   /** Send a question and citation as a new conversation turn. */
@@ -1071,7 +1072,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
         const id = clearHighlightId
         setBusy(true)
         setMenu(undefined)
-        void removeMark(paperPath, id).then(async () => {
+        void removeMark(paperPath, id, marks.find(item => item.id === id)?.revision).then(async () => {
           setSelectionClearVersion(version => version + 1)
           await refreshMarks()
         }).catch((error: unknown) => {
@@ -1159,14 +1160,14 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
   }, [sessionId, addMark, paperPath, refreshMarks, ask, t])
 
   const handleUpdateMark = useCallback(async (id: string, patch: { comment?: string, color?: HighlightColor }) => {
-    await updateMark({ ref: paperPath, id, ...patch })
+    await updateMark({ ref: paperPath, id, revision: marks.find(item => item.id === id)?.revision, ...patch })
     await refreshMarks()
-  }, [updateMark, paperPath, refreshMarks])
+  }, [updateMark, paperPath, refreshMarks, marks])
 
   const handleDeleteMark = useCallback(async (id: string) => {
-    await removeMark(paperPath, id)
+    await removeMark(paperPath, id, marks.find(item => item.id === id)?.revision)
     await refreshMarks()
-  }, [removeMark, paperPath, refreshMarks])
+  }, [removeMark, paperPath, refreshMarks, marks])
 
   const handleToggleLeftPanel = useCallback((panel: PdfLeftPanel) => {
     setActiveLeftPanel(cur => (cur === panel ? null : panel))
