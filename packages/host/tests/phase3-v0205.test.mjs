@@ -640,7 +640,7 @@ process.exit(1)
 test('relations preserve match_by/coverage/cache_state, skip OpenAlex on warm empty cache, honor 7-day dsh-relations TTL, use real UA version, and extract tier-4 arxivId in pdf-citations', async () => {
   assert.equal(RECOMMENDED_CLI_VERSION, '0.20.5')
   assert.equal(hostUserAgent(), `Agentero-DSH/${HOST_PACKAGE_VERSION} (https://github.com/poco-ai/Agentero)`)
-  assert.ok(!hostUserAgent().includes('0.4.0'))
+  assert.equal(HOST_PACKAGE_VERSION, JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version)
 
   const root = await mkdtemp(path.join(tmpdir(), 'agentero-relations-ttl-'))
   try {
