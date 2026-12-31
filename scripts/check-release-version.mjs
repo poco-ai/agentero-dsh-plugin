@@ -13,7 +13,9 @@ if (tag === undefined) {
 const expected = tag.replace(/^v/, '')
 const paths = [
   join(root, 'package.json'),
-  ...readdirSync(join(root, 'packages')).map(name => join(root, 'packages', name, 'package.json')),
+  ...readdirSync(join(root, 'packages'), { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => join(root, 'packages', entry.name, 'package.json')),
 ]
 const mismatched = []
 for (const path of paths) {
