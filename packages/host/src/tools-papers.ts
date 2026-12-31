@@ -23,6 +23,7 @@ const UPDATE_CLEAR_FIELDS = ['authors', 'venue', 'date', 'doi', 'arxiv', 'status
 const REGION_KINDS = ['figure', 'image', 'chart', 'table', 'algorithm', 'formula', 'section', 'paragraph'] as const
 const DOWNLOAD_ASSETS = ['pdf', 'tex'] as const
 const ANALYZE_PROVIDERS = ['paddle', 'mineru', 'llamaparse'] as const
+const ANALYZE_TARGETS = ['all', 'body', 'layout'] as const
 const BIB_FORMATS = ['auto', 'bibtex', 'biblatex', 'ris'] as const
 const RELATION_DIRECTIONS = ['references', 'cited-by', 'related'] as const
 const TAG_ACTIONS = ['list', 'add', 'remove', 'set'] as const
@@ -343,47 +344,27 @@ export function registerPaperTools(rt: ToolsRuntime): void {
   })
 
   rt.register({
-    name: 'agentero_extract_paper',
-    description: 'Extract a searchable Markdown body (`PAPER.md`) from a local PDF via `agentero paper extract`.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['paper'],
-      properties: {
-        paper: { type: 'string', description: 'Paper ID or vault-relative paper folder.' },
-        refresh: { type: 'boolean', description: 'When true, re-extract even if already extracted.' },
-      },
-    },
-    output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args, exec) {
-      const paper = stringArg(args, 'paper')
-      if (paper === '') throw new Error('paper is required')
-      const cliArgs = ['paper', 'extract']
-      if (boolArg(args, 'refresh', false)) cliArgs.push('--refresh')
-      cliArgs.push('--', paper)
-      const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper extract', { timeoutMs: TOOL_NETWORK_MS })
-      invalidatePaperDetailCache()
-      return data
-    },
-  })
-
-  rt.register({
     name: 'agentero_analyze_paper',
-    description: 'Analyze the PDF layout of a paper (detecting figures, tables, equations, sections) via `agentero paper analyze`.',
+    description: 'Analyze a paper PDF body (`PAPER.md`) and/or layout index (`source/layout.json`, figures, tables, equations, sections) via `agentero paper analyze`, using desktop settings.json defaults.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['paper'],
       properties: {
         paper: { type: 'string', description: 'Paper ID or vault-relative paper folder.' },
+        target: {
+          type: 'string',
+          enum: [...ANALYZE_TARGETS],
+          description: 'What to analyze: all (default: body and layout), body (PAPER.md only), or layout (layout index only).',
+        },
         provider: {
           type: 'string',
           enum: [...ANALYZE_PROVIDERS],
-          description: 'Optional analysis provider: paddle, mineru, or llamaparse.',
+          description: 'Optional layout analysis provider override: paddle, mineru, or llamaparse.',
         },
         page: { type: 'string', description: 'Optional physical page selection, e.g. "1-4,7".' },
         profile: { type: 'string', description: 'Optional locally configured profile name.' },
-        refresh: { type: 'boolean', description: 'When true, re-analyze even if layout results exist.' },
+        refresh: { type: 'boolean', description: 'When true, re-analyze even if derived results exist.' },
       },
     },
     output: { schema: { ...objectSchema }, render: textResult },
@@ -391,6 +372,8 @@ export function registerPaperTools(rt: ToolsRuntime): void {
       const paper = stringArg(args, 'paper')
       if (paper === '') throw new Error('paper is required')
       const cliArgs = ['paper', 'analyze']
+      const target = enumArg(args, 'target', ANALYZE_TARGETS)
+      if (target !== undefined) cliArgs.push('--target', target)
       const provider = enumArg(args, 'provider', ANALYZE_PROVIDERS)
       if (provider !== undefined) cliArgs.push('--provider', provider)
       const page = stringArg(args, 'page')

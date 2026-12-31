@@ -25,7 +25,6 @@ const EXPECTED_TOOLS = [
   'agentero_paper_relations',
   'agentero_paper_regions',
   'agentero_download_paper',
-  'agentero_extract_paper',
   'agentero_analyze_paper',
   'agentero_import_bib',
   'agentero_import_pdf',
@@ -462,14 +461,10 @@ test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-lo
       assert.equal(dlOut.assets[1].message, 'No arXiv TeX source found')
 
       await clearLog()
-      await registered.get('agentero_extract_paper').execute({ paper: 'papers/nlp/p1', refresh: true })
-      assert.deepEqual((await readLog())[0].args, ['--vault', vault, '--json', '--no-input', 'paper', 'extract', '--refresh', '--', 'papers/nlp/p1'])
-
-      await clearLog()
-      await registered.get('agentero_analyze_paper').execute({ paper: 'papers/nlp/p1', provider: 'mineru', page: '1-3', profile: 'fast', refresh: true })
+      await registered.get('agentero_analyze_paper').execute({ paper: 'papers/nlp/p1', target: 'layout', provider: 'mineru', page: '1-3', profile: 'fast', refresh: true })
       assert.deepEqual((await readLog())[0].args, [
         '--vault', vault, '--json', '--no-input',
-        'paper', 'analyze', '--provider', 'mineru', '--page', '1-3', '--profile', 'fast', '--refresh', '--', 'papers/nlp/p1',
+        'paper', 'analyze', '--target', 'layout', '--provider', 'mineru', '--page', '1-3', '--profile', 'fast', '--refresh', '--', 'papers/nlp/p1',
       ])
 
       await clearLog()

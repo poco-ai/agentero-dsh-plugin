@@ -496,7 +496,7 @@ test('updatePaperFrontmatter & analyzePaperAssets handle UTF-8 BOM, preserve nes
   assert.ok(updatedBom.includes('score: 9'))
   assert.ok(updatedBom.endsWith('---\nBody text\n'))
 
-  // 2. analyzePaperAssets preserves nested YAML & comments when paper extract overwrites PAPER.md, and reports partial analyze failure
+  // 2. analyzePaperAssets preserves nested YAML & comments when paper analyze overwrites PAPER.md, and reports partial layout failure
   const root = await mkdtemp(path.join(tmpdir(), 'agentero-analyze-fm-'))
   try {
     const vault = path.join(root, 'vault')
@@ -517,15 +517,18 @@ import fs from 'node:fs'
 import path from 'node:path'
 const args = process.argv.slice(2)
 const vault = args[args.indexOf('--vault') + 1]
-if (args.includes('extract')) {
-  // Simulate CLI overwriting PAPER.md with fresh extracted body (no frontmatter)
-  fs.writeFileSync(path.join(vault, 'papers', 'bom-paper', 'PAPER.md'), '# Extracted Body\\n\\nFresh PDF text.\\n', 'utf8')
-  console.log(JSON.stringify({ paper: 'papers/bom-paper', assets: [{ id: 'body', outcome: 'available' }] }))
-  process.exit(0)
-}
 if (args.includes('analyze')) {
-  console.error(JSON.stringify({ error: { code: 'provider_unavailable', message: 'MinerU token missing' } }))
-  process.exit(6)
+  // Simulate unified CLI overwriting PAPER.md while reporting partial layout failure
+  fs.writeFileSync(path.join(vault, 'papers', 'bom-paper', 'PAPER.md'), '# Extracted Body\\n\\nFresh PDF text.\\n', 'utf8')
+  console.log(JSON.stringify({
+    paper: 'papers/bom-paper',
+    partial: true,
+    assets: [
+      { id: 'body', path: 'papers/bom-paper/PAPER.md', outcome: 'available' },
+      { id: 'layout', outcome: 'failed', message: 'MinerU token missing' },
+    ],
+  }))
+  process.exit(0)
 }
 process.exit(1)
 `,

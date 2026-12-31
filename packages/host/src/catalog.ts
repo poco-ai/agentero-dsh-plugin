@@ -1419,13 +1419,13 @@ export async function analyzePaperAssets(
   }
 
   const bin = await resolveCliBin(settings.agenteroBin)
-  const extractArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'extract']
-  if (shouldRefresh) extractArgs.push('--refresh')
-  extractArgs.push('--', cleanRef)
-  const extracted = await runCliJson(bin, extractArgs, NETWORK_MS, children, 'agentero paper extract')
+  const analyzeArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'analyze']
+  if (shouldRefresh) analyzeArgs.push('--refresh')
+  analyzeArgs.push('--', cleanRef)
+  const analyzed = await runCliJson(bin, analyzeArgs, NETWORK_MS, children, 'agentero paper analyze')
 
-  // Re-attach the exact captured YAML frontmatter block if extraction overwrote `PAPER.md` without it.
-  if (extracted.ok && preservedRawFrontmatter !== null && paperDirReal !== null) {
+  // Re-attach the exact captured YAML frontmatter block if analysis overwrote `PAPER.md` without it.
+  if (analyzed.ok && preservedRawFrontmatter !== null && paperDirReal !== null) {
     try {
       const paperMdFile = path.join(paperDirReal, 'PAPER.md')
       const freshMd = await readFile(paperMdFile, 'utf8')
