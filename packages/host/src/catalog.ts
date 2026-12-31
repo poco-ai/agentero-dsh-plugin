@@ -26,7 +26,7 @@ import {
   updatePaperFrontmatter,
 } from './venue-metrics.js'
 
-/** Network-backed CLI calls: import, download, BibTeX, arXiv discovery. */
+/** Network-backed CLI calls: import, download, BibTeX, online search. */
 const NETWORK_MS = 120_000
 
 /** Local catalog edits. */
@@ -1438,40 +1438,39 @@ export async function analyzePaperAssets(
     }
   }
 
-  // Try `paper analyze` as well when configured; surface partial failure cleanly rather than masking it.
-  const analyzeArgs = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'analyze']
-  if (refresh) analyzeArgs.push('--refresh')
-  analyzeArgs.push('--', cleanRef)
-  const analyzed = await runCliJson(bin, analyzeArgs, NETWORK_MS, children, 'agentero paper analyze')
-
-  if (!extracted.ok && !analyzed.ok) {
-    const extMsg = extracted.failure.message
-    const anaMsg = analyzed.failure.message
-    const combined = anaMsg !== '' && anaMsg !== extMsg
-      ? `Extract: ${extMsg}; Analyze: ${anaMsg}`
-      : extMsg
-    return { status: 502, error: combined }
+  if (!analyzed.ok) {
+    return { status: 502, error: analyzed.failure.message }
   }
 
   invalidatePaperDetailCache()
-  const extractRec = extracted.ok ? recordOf(extracted.data) : undefined
-  const analyzeRec = analyzed.ok ? recordOf(analyzed.data) : undefined
-  const assets = analyzeRec?.assets ?? extractRec?.assets ?? analyzeRec ?? extractRec ?? {}
-  const partial = !extracted.ok || !analyzed.ok
+  const analyzeRec = recordOf(analyzed.data)
+  const assets = analyzeRec?.assets ?? analyzeRec ?? {}
+  let extractError: string | undefined
+  let analyzeError: string | undefined
+  if (Array.isArray(assets)) {
+    for (const item of assets) {
+      const entry = recordOf(item)
+      if (entry?.outcome !== 'failed') continue
+      const msg = typeof entry.message === 'string' && entry.message !== '' ? entry.message : undefined
+      if (entry.id === 'body') extractError = msg
+      else if (entry.id === 'layout') analyzeError = msg
+    }
+  }
+  const partial = analyzeRec?.partial === true || extractError !== undefined || analyzeError !== undefined
   return {
     status: 200,
     payload: {
       ok: true,
       ...(partial ? { partial: true } : {}),
       assets,
-      ...(!extracted.ok ? { extractError: extracted.failure.message } : {}),
-      ...(!analyzed.ok ? { analyzeError: analyzed.failure.message } : {}),
+      ...(extractError !== undefined ? { extractError } : {}),
+      ...(analyzeError !== undefined ? { analyzeError } : {}),
     },
   }
 }
 
 // ---------------------------------------------------------------------------
-// CLI v0.20.5: Download structured failure hints, Multi-Source Search, Discover, Note Fetch, Vault Health
+// CLI v0.20.5: Download structured failure hints, Multi-Source Search, Note Fetch, Vault Health
 
 export interface DownloadAssetOutcome {
   id: string
@@ -1679,73 +1678,6 @@ export async function searchOnlinePapers(
   const rec = recordOf(res.data)
   const items = Array.isArray(rec?.items) ? rec.items : []
   return { status: 200, payload: { items, query, scope } }
-}
-
-export interface DiscoverArxivOptions {
-  keyword?: string
-  keywords?: readonly string[]
-  categories?: readonly string[]
-  match?: 'all' | 'any'
-  since?: string
-  until?: string
-  limit?: number
-  candidates?: number
-  rank?: 'lexical' | 'hybrid'
-  includeKnown?: boolean
-  signal?: AbortSignal
-}
-
-/** Rank an arXiv list by keywords/categories. Already-imported ids are dropped unless `includeKnown` is true. */
-export function discoverArxiv(
-  settings: CatalogSettings,
-  keywordOrOptions: string | DiscoverArxivOptions,
-  children: Set<ChildProcess>,
-): Promise<CatalogResult> {
-  const opts: DiscoverArxivOptions = typeof keywordOrOptions === 'string'
-    ? { keyword: keywordOrOptions }
-    : keywordOrOptions
-  const args: string[] = ['paper', 'discover']
-  const seenKeywords = new Set<string>()
-  const pushKeyword = (raw: string | undefined): void => {
-    const kw = raw?.trim() ?? ''
-    if (kw !== '' && !seenKeywords.has(kw)) {
-      seenKeywords.add(kw)
-      args.push('--keyword', kw)
-    }
-  }
-  pushKeyword(opts.keyword)
-  if (Array.isArray(opts.keywords)) {
-    for (const kw of opts.keywords) pushKeyword(kw)
-  }
-  if (Array.isArray(opts.categories)) {
-    for (const cat of opts.categories) {
-      const cleaned = cat.trim()
-      if (cleaned !== '') args.push('--category', cleaned)
-    }
-  }
-  if (opts.match === 'all' || opts.match === 'any') args.push('--match', opts.match)
-  if (opts.since !== undefined && opts.since.trim() !== '') args.push('--since', opts.since.trim())
-  if (opts.until !== undefined && opts.until.trim() !== '') args.push('--until', opts.until.trim())
-  const limit = opts.limit !== undefined && Number.isFinite(opts.limit)
-    ? Math.max(1, Math.min(100, Math.trunc(opts.limit)))
-    : 8
-  args.push('--limit', String(limit))
-  if (opts.candidates !== undefined && Number.isFinite(opts.candidates)) {
-    const candidates = Math.max(limit, Math.min(500, Math.trunc(opts.candidates)))
-    args.push('--candidates', String(candidates))
-  }
-  if (opts.rank === 'lexical' || opts.rank === 'hybrid') args.push('--rank', opts.rank)
-  if (opts.includeKnown === true) args.push('--include-known')
-
-  return catalogJson(
-    settings,
-    args,
-    NETWORK_MS,
-    'agentero paper discover',
-    children,
-    undefined,
-    opts.signal,
-  )
 }
 
 /** Fetch online reading notes (e.g. Cool Papers) into `NOTES.md` via `agentero paper note fetch`. */

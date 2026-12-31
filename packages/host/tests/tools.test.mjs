@@ -14,7 +14,6 @@ const EXPECTED_TOOLS = [
   'agentero_read_note',
   'agentero_write_note',
   'agentero_search_notes',
-  'agentero_discover_arxiv',
   'agentero_search',
   'agentero_read_paper',
   'agentero_paper_annotations',
@@ -299,32 +298,7 @@ test('upgraded core tools: list filters, import --into, read --lines, write_note
       assert.equal(readCall.args[readCall.args.length - 2], '--')
       assert.equal(readCall.args[readCall.args.length - 1], 'papers/nlp/p1')
 
-      // 4. agentero_discover_arxiv with extended options
-      await clearLog()
-      await registered.get('agentero_discover_arxiv').execute({
-        keyword: 'diffusion',
-        categories: ['cs.CV', 'cs.LG'],
-        since: '2025-01-01',
-        until: '2025-12-31',
-        limit: 12,
-        rank: 'hybrid',
-        includeKnown: true,
-      })
-      const discCall = (await readLog())[0]
-      assert.deepEqual(discCall.args, [
-        '--vault', vault, '--json', '--no-input',
-        'paper', 'discover',
-        '--keyword', 'diffusion',
-        '--category', 'cs.CV',
-        '--category', 'cs.LG',
-        '--since', '2025-01-01',
-        '--until', '2025-12-31',
-        '--limit', '12',
-        '--rank', 'hybrid',
-        '--include-known',
-      ])
-
-      // 5. agentero_write_note returns { path, revision } enabling sequential write without extra read
+      // 4. agentero_write_note returns { path, revision } enabling sequential write without extra read
       const firstWrite = await registered.get('agentero_write_note').execute({
         path: 'notes/seq.md',
         text: '# First Version\n',

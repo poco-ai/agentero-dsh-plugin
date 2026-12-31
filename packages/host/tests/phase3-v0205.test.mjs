@@ -9,7 +9,6 @@ import { test } from 'node:test'
 import {
   analyzePaperAssets,
   checkVault,
-  discoverArxiv,
   downloadPaperPdf,
   fetchPaperNote,
   getPaperRelations,
@@ -169,7 +168,7 @@ process.exit(0)
   }
 })
 
-test('v0.20.5 CLI helpers & HTTP routes: searchOnlinePapers, downloadPaperPdf hints, discoverArxiv options, paper note fetch, vault check doctor_issues, vault repair', async () => {
+test('v0.20.5 CLI helpers & HTTP routes: searchOnlinePapers, downloadPaperPdf hints, paper note fetch, vault check doctor_issues, vault repair', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'agentero-v0205-api-'))
   const vault = path.join(root, 'vault')
   await mkdir(path.join(vault, '.agentero'), { recursive: true })
@@ -339,33 +338,7 @@ process.exit(2)
     const legacyParsed = parseDownloadPayload({ paper: 'papers/legacy', assets: [{ id: 'pdf', outcome: 'unavailable' }] }, 'papers/legacy')
     assert.deepEqual(legacyParsed.summary.unavailableReasons, ['pdf unavailable'])
 
-    // 3. Expanded discoverArxiv helper (options object + string compatibility)
-    const discOpts = await discoverArxiv({ vault, agenteroBin: bin }, {
-      keywords: ['transformer', 'attention'],
-      categories: ['cs.CL', 'cs.LG'],
-      match: 'any',
-      since: '2025-01-01',
-      until: '2025-12-31',
-      limit: 12,
-      rank: 'hybrid',
-      includeKnown: true,
-    }, new Set())
-    assert.equal(discOpts.status, 200)
-    const discArgs = JSON.parse(discOpts.raw).items[0].args
-    assert.ok(discArgs.includes('--keyword') && discArgs.includes('transformer') && discArgs.includes('attention'))
-    assert.ok(discArgs.includes('--category') && discArgs.includes('cs.CL') && discArgs.includes('cs.LG'))
-    assert.ok(discArgs.includes('--match') && discArgs.includes('any'))
-    assert.ok(discArgs.includes('--since') && discArgs.includes('2025-01-01'))
-    assert.ok(discArgs.includes('--until') && discArgs.includes('2025-12-31'))
-    assert.ok(discArgs.includes('--limit') && discArgs.includes('12'))
-    assert.ok(discArgs.includes('--rank') && discArgs.includes('hybrid'))
-    assert.ok(discArgs.includes('--include-known'))
-
-    const discLegacy = await discoverArxiv({ vault, agenteroBin: bin }, 'diffusion', new Set())
-    assert.equal(discLegacy.status, 200)
-    assert.ok(JSON.parse(discLegacy.raw).items[0].args.includes('diffusion'))
-
-    // 4. POST /agentero/api/papers/note/fetch
+    // 3. POST /agentero/api/papers/note/fetch
     const noteFetchRes = await fetch(`${base}/agentero/api/papers/note/fetch`, {
       method: 'POST', headers, body: JSON.stringify({ ref: 'papers/alpha' }),
     })

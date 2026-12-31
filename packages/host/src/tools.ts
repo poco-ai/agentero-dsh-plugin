@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import * as path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { discoverArxiv, exportPapers, importId, type CatalogSettings } from './catalog.js'
+import { exportPapers, importId, type CatalogSettings } from './catalog.js'
 import { resolveCliBin } from './cli-install.js'
 import { runCliJson } from './cli-run.js'
 import { readMarks } from './marks-store.js'
@@ -415,53 +415,6 @@ export function registerTools(
         })
       }
       return { notes: hits, items: hits, next_cursor: null }
-    },
-  })
-
-  register({
-    name: 'agentero_discover_arxiv',
-    description: 'Rank an arXiv paper list for a keyword and/or categories. Papers already in the vault are omitted unless includeKnown is true. Import a chosen identifier with agentero_import_paper.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['keyword'],
-      properties: {
-        keyword: { type: 'string', description: 'Topic term or phrase.' },
-        categories: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional arXiv categories, e.g. ["cs.CL", "cs.LG"].',
-        },
-        since: { type: 'string', description: 'Optional earliest publication date (YYYY-MM-DD).' },
-        until: { type: 'string', description: 'Optional latest publication date (YYYY-MM-DD).' },
-        limit: { type: 'number', description: 'Maximum papers to return (1..100, default 8).' },
-        rank: { type: 'string', enum: ['lexical', 'hybrid'], description: 'Ranking method: lexical (default) or hybrid.' },
-        includeKnown: { type: 'boolean', description: 'When true, include papers already in the vault.' },
-      },
-    },
-    output: { schema: { ...objectSchema }, render: textResult },
-    async execute(args, exec) {
-      const active = await effectiveSettings(exec)
-      const keyword = stringArg(args, 'keyword')
-      if (keyword === '') throw new Error('keyword is required')
-      const categories = stringsArg(args, 'categories')
-      const since = stringArg(args, 'since') || undefined
-      const until = stringArg(args, 'until') || undefined
-      const rawLimit = numberArg(args, 'limit')
-      const rank = enumArg(args, 'rank', ['lexical', 'hybrid'] as const)
-      const includeKnown = boolArg(args, 'includeKnown', false)
-      const result = await discoverArxiv(active, {
-        keyword,
-        ...(categories.length > 0 ? { categories } : {}),
-        ...(since !== undefined ? { since } : {}),
-        ...(until !== undefined ? { until } : {}),
-        ...(rawLimit !== undefined ? { limit: clampInt(rawLimit, 1, 100, 8) } : {}),
-        ...(rank !== undefined ? { rank } : {}),
-        ...(includeKnown ? { includeKnown: true } : {}),
-        signal: exec?.signal,
-      }, children)
-      if (result.status !== 200) throw new Error(result.error)
-      return JSON.parse(result.raw) as unknown
     },
   })
 

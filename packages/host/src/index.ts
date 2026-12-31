@@ -22,7 +22,6 @@ import {
   type VaultCheckArea,
   type VaultRepairArea,
   deletePaper,
-  discoverArxiv,
   ONLINE_SEARCH_SCOPES,
   searchOnlinePapers,
   downloadPaper,
@@ -37,6 +36,7 @@ import {
   movePapersToFolder,
   purgeTrash,
   restoreTrash,
+  searchOnlinePapers,
   setRead,
   updatePaperMetadata,
   type PaperRelationDirection,
@@ -2550,7 +2550,12 @@ async function handleDiscover(
     sendJson(res, 400, { error: 'invalid body' })
     return
   }
-  await sendCatalog(res, await discoverArxiv(settings, keyword, children))
+  const result = await searchOnlinePapers(settings, { query: keyword, scope: 'open-access', limit: 20 }, children)
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error, ...(result.code ? { code: result.code } : {}) })
+    return
+  }
+  sendJson(res, 200, { items: result.payload.items })
 }
 
 const SCOPE_EXEMPT_STATIC_PATHS = new Set([
