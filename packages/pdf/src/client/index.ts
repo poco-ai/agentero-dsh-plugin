@@ -1,3 +1,4 @@
+import type {} from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -19,6 +20,7 @@ import { normalizeHighlightColor } from './palette'
 import {
   PdfPanel,
   PdfTitle,
+  WorkspaceReader,
   type AddMarkResult,
   type ExternalPaperJump,
   type PaintMark,
@@ -413,7 +415,7 @@ export function apply(ctx: Context): void {
     })
   }))
 
-  const makeSessionFace = (sessionId: SessionId): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
+  const makeSessionFace = (sessionId: SessionId | undefined): Omit<PdfInjected, 'ask' | 'notesAvailable'> => {
     const req = (url: string, init?: RequestInit) => requestFor(sessionId, url, init)
     return {
       workspace: {
@@ -643,6 +645,23 @@ export function apply(ctx: Context): void {
     }
   }
 
+  const workspaceFace = (activeSession: string): PdfInjected => {
+    const sessionId = activeSession ? activeSession as SessionId : undefined
+    return {
+      ...makeSessionFace(sessionId),
+      ask: sessionId ? pdfChatActions(ctx, sessionId).ask : async () => { throw new Error(t('noSession')) },
+      notesAvailable: {
+        getSnapshot: () => ctx.slots.entries('agentero.workspace.paper-notes').length > 0,
+        subscribe: listener => ctx.slots.subscribe('agentero.workspace.paper-notes', listener),
+      },
+    }
+  }
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.reader', () => ctx.slots.register({
+    name: 'agentero.workspace.reader',
+    locale: NS,
+    children: { 'agentero.workspace.paper-notes': { kind: 'single', scope: 'root' } },
+    inject: () => ({ workspaceFace }),
+  }, WorkspaceReader)))
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,

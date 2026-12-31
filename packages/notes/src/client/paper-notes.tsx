@@ -1,4 +1,4 @@
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Check,
   ChevronDown,
@@ -84,7 +84,8 @@ export function PaperNotes({
   fetchCjkFont,
   openTarget,
   sendToChat,
-}: PropsRuntime<'agentero.pdf.notes'> & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
+  notePath: requestedPath,
+}: { notePath?: string, paperPath: string } & PropsLocale<'agentero.notes'> & NotesFace & NotesChat): ReactNode {
   const paperDir = useMemo(() => normalizePaperDir(paperPath), [paperPath])
   const canonicalPath = `${paperDir}/NOTES.md`
 
@@ -164,6 +165,10 @@ export function PaperNotes({
       return nextPath
     })
   }, [])
+
+  useEffect(() => {
+    if (requestedPath && paperDirOfNote(requestedPath) === paperDir) switchNote(requestedPath)
+  }, [paperDir, requestedPath, switchNote])
 
   useEffect(() => onNoteRequest((notePath) => {
     if (paperDirOfNote(notePath) !== paperDir) return

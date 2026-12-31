@@ -24,7 +24,7 @@ import { PdfLeftToolbar, type PdfLeftPanel } from './pdf-left-toolbar'
 import { PdfToolbar } from './pdf-toolbar'
 import type { CapturedRegionImage, NormalizedRegion } from './region-crop'
 import { RegionActionPopover, type RegionCropDraft } from './region-select-layer'
-import { lastSegment, notesPaperPath, parsePaperAddress, parsePaperTarget, resourceName } from './resource-path'
+import { lastSegment, notesPaperPath, paperAddress, parsePaperAddress, parsePaperTarget, resourceName } from './resource-path'
 import { SelectionMenu } from './selection-menu'
 import { TranslateCard } from './translate-card'
 import {
@@ -219,10 +219,43 @@ function useElementWidth(): [(element: HTMLDivElement | null) => void, number] {
 }
 
 export function PdfPanel(props: PdfPanelProps): ReactNode {
+  const { address } = props.useTabInfo().tab.navigation
+  return <PdfReader {...props} address={address} renderNotes={paperPath => props.renderSlot('agentero.pdf.notes', { paperPath })} />
+}
+
+type WorkspaceReaderProps = PropsRuntime<'agentero.workspace.reader'> & PropsLocale<'agentero.pdf'>
+  & PropsRenderSlots<'agentero.workspace.paper-notes'> & { workspaceFace(id: string): PdfInjected }
+
+export function WorkspaceReader(props: WorkspaceReaderProps): ReactNode {
+  const { workspaceFace, activeSession, openTarget, target, notePath } = props
+  const face = useMemo(() => workspaceFace(activeSession), [workspaceFace, activeSession])
+  return (
+    <PdfReader
+      {...face}
+      address={paperAddress(target)}
+      sessionId={activeSession || undefined}
+      openPaper={id => { openTarget('paper', id) }}
+      notesOpen={props.notesOpen}
+      onNotesOpen={props.onNotesOpen}
+      renderNotes={paperPath => props.renderSlot('agentero.workspace.paper-notes', {
+        activeSession, openTarget, paperPath, notePath,
+      })}
+      t={props.t}
+    />
+  )
+}
+
+function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
+  sessionId?: string
+  address: string
+  notesOpen?: boolean
+  onNotesOpen?(open: boolean): void
+  renderNotes(paperPath: string): ReactNode
+}): ReactNode {
   const {
     t,
     sessionId,
-    useTabInfo,
+    address,
     openPaper,
     loadPdf,
     loadMarks,
@@ -244,15 +277,16 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
     saveTranslateConfig,
     loadVariants,
   } = props
-  const navigation = useTabInfo().tab.navigation
   const workspaceCwd = useSyncExternalStore(props.workspace.subscribe, props.workspace.getSnapshot)
   const liveExternalJump = useSyncExternalStore(props.externalJump.subscribe, props.externalJump.getSnapshot)
-  const paperPath = parsePaperAddress(navigation.address) ?? resolveAddress(navigation.address)
-  const addressJumpTarget = useMemo(() => parsePaperTarget(navigation.address), [navigation.address])
+  const paperPath = parsePaperAddress(address) ?? resolveAddress(address)
+  const addressJumpTarget = useMemo(() => parsePaperTarget(address), [address])
   const notesPath = notesPaperPath(paperPath)
   const hasNotes = useSyncExternalStore(props.notesAvailable.subscribe, props.notesAvailable.getSnapshot)
 
-  const [notesOpen, setNotesOpen] = useState(false)
+  const [localNotesOpen, setLocalNotesOpen] = useState(false)
+  const notesOpen = props.notesOpen ?? localNotesOpen
+  const setNotesOpen = props.onNotesOpen ?? setLocalNotesOpen
   const [activeLeftPanel, setActiveLeftPanel] = useState<PdfLeftPanel | null>(null)
   const [status, setStatus] = useState<'empty' | 'loading' | 'missing' | 'error' | 'ready'>('empty')
   const [message, setMessage] = useState('')
@@ -614,12 +648,12 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   useEffect(() => {
     if (status !== 'ready' || addressJumpTarget === undefined) return
     if (addressJumpTarget.page === undefined && addressJumpTarget.markId === undefined) return
-    const key = `${workspaceCwd}::${navigation.address}`
+    const key = `${workspaceCwd}::${address}`
     if (appliedAddressJumpRef.current === key) return
     if (applyJumpTarget(addressJumpTarget, false)) {
       appliedAddressJumpRef.current = key
     }
-  }, [status, addressJumpTarget, navigation.address, workspaceCwd, applyJumpTarget])
+  }, [status, addressJumpTarget, address, workspaceCwd, applyJumpTarget])
 
   useEffect(() => {
     if (status !== 'ready' || liveExternalJump === undefined) return
@@ -1119,8 +1153,8 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
   }, [])
 
   const handleToggleNotes = useCallback(() => {
-    setNotesOpen(cur => !cur)
-  }, [])
+    setNotesOpen(!notesOpen)
+  }, [notesOpen, setNotesOpen])
 
   const handleToggleRegionSelect = useCallback(() => {
     setMenu(undefined)
@@ -1349,7 +1383,7 @@ export function PdfPanel(props: PdfPanelProps): ReactNode {
             style={notesOpen ? undefined : { display: 'none' }}
             className="flex h-1/2 min-h-0 min-w-0 flex-col border-t border-border @min-[700px]/pdf:h-auto @min-[700px]/pdf:w-80 @min-[700px]/pdf:border-t-0 @min-[700px]/pdf:border-l"
           >
-            {props.renderSlot('agentero.pdf.notes', { paperPath: notesPath })}
+            {props.renderNotes(notesPath)}
           </aside>
         ) : null}
       </div>

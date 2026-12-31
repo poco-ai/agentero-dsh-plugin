@@ -53,6 +53,7 @@ export function LibrarySelectionBar(props: LibrarySelectionBarProps): ReactNode 
         show ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0',
       )}
       aria-hidden={!show}
+      style={show ? undefined : { visibility: 'hidden' }}
     >
       <div
         className='pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-border bg-popover/95 py-0.5 pr-0.5 pl-3 text-popover-foreground shadow-lg backdrop-blur-xl'

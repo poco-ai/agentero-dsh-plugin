@@ -1,8 +1,10 @@
+import type {} from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { createElement } from 'react'
 import { flushAutosaves } from './autosave-queue'
 import { blobToDataUrl } from './note-doc-context'
 import { paperDirOfNote, rememberPaperNote, requestNote } from './note-requests'
@@ -981,6 +983,21 @@ export function apply(ctx: Context): void {
       icon: NotesArtwork,
     }],
   }))
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.notes', () => ctx.slots.register({
+    name: 'agentero.workspace.notes',
+    locale: NS,
+    inject: () => ({ faceFor }),
+  }, props => createElement(NotesPanel, {
+    ...props.faceFor(props.activeSession), t: props.t, openTarget: props.openTarget, notePath: props.notePath, rememberNote: props.rememberNote,
+  }))))
+  ctx.effect(() => ctx.slots.inject('agentero.workspace.paper-notes', () => ctx.slots.register({
+    name: 'agentero.workspace.paper-notes',
+    locale: NS,
+    inject: () => ({ faceFor }),
+  }, props => createElement(PaperNotes, {
+    ...props.faceFor(props.activeSession), t: props.t, openTarget: props.openTarget,
+    paperPath: props.paperPath, notePath: props.notePath,
+  }))))
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,

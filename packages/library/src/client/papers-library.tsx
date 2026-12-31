@@ -1,5 +1,5 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Search } from 'lucide-react'
+import { Compass, FileUp, LibraryBig, SearchX } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from './button'
@@ -13,8 +13,8 @@ import { DiscoverResults } from './discover-results'
 import { EditPaperMetaDialog } from './edit-paper-meta-dialog'
 import { ExportDialog, type ExportDialogState } from './export-dialog'
 import { LibraryGraphView } from './graph/library-graph-view'
-import { Input } from './input'
-import { LibraryActions } from './library-actions'
+import { LibraryNavigation } from './library-navigation'
+import { LibraryActions, type LibraryCommands } from './library-actions'
 import { LibraryCardView } from './library-card-view'
 import {
   COLUMN_META,
@@ -80,6 +80,7 @@ import {
 } from './papers'
 import type { TagState } from './tag-composer'
 import { cn, controlReset } from './utils'
+import { ResearchWorkspace, useReadingTabs, type ResearchSlots } from './research-workspace'
 import { VaultSwitcher } from './vault-switcher'
 
 type LibraryVaultInfo = VaultInfo & {
@@ -91,6 +92,8 @@ export type LibraryPanelProps =
   PropsLocale<'agentero.library'> &
   LibraryFace & {
     surface?: 'sidebar' | 'main'
+    research?: ResearchSlots
+    getActiveSession?(): string
   }
 
 function compareRows(
@@ -124,8 +127,10 @@ function isCliMissingError(error: string): boolean {
 export function LibraryPanel({
   t,
   loadPapers,
-  openPaper,
-  openNote,
+  openPaper: openInChat,
+  openNote: openNoteInChat,
+  research,
+  getActiveSession,
   importId,
   importBib,
   importPdfs,
@@ -163,8 +168,27 @@ export function LibraryPanel({
   subscribeWorkspace,
   surface = 'sidebar',
 }: LibraryPanelProps): ReactNode {
+  const container = useRef<HTMLDivElement>(null)
+  const commands = useRef<LibraryCommands>(null)
+  const [compact, setCompact] = useState(surface === 'sidebar')
+  const [collapsed, setCollapsed] = useState(false)
+  useEffect(() => {
+    const el = container.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) setCompact(entry.contentRect.width < 910)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const [workspaceCwd, setWorkspaceCwd] = useState<string>(() => getWorkspace?.() ?? '')
   const [vault, setVault] = useState<LibraryVaultInfo | null>(null)
+  const vaultKey = vault?.path ? JSON.stringify([workspaceCwd, vault.scope, vault.path]) : ''
+  const reading = useReadingTabs(research ? vaultKey : '')
+  const openPaper = useCallback((id: string) => research ? reading.openTarget('paper', id) : openInChat(id),
+    [research, reading.openTarget, openInChat])
+  const openNote = useCallback((id: string) => research ? reading.openTarget('note', id) : openNoteInChat(id),
+    [research, reading.openTarget, openNoteInChat])
   // Keep the mounted table and its scroll position during background reloads.
   const [papers, setPapers] = useState<PaperRow[]>([])
   const [meta, setMeta] = useState<LibraryMeta>({ folders: [], allTags: [] })
@@ -174,6 +198,7 @@ export function LibraryPanel({
   const [loadError, setLoadError] = useState('')
   const [filter, setFilter] = useState<LibraryFilter>(EMPTY_FILTER)
   const [graphSearchQuery, setGraphSearchQuery] = useState('')
+  const [vaultRevision, setVaultRevision] = useState(0)
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [found, setFound] = useState<{ keyword: string, sourceLabel?: string, items: DiscoverItem[] } | null>(null)
@@ -195,11 +220,33 @@ export function LibraryPanel({
   const anchor = useRef<string | null>(null)
   const undoSeq = useRef(0)
 
+  useEffect(() => {
+    setPapers([])
+    setMeta({ folders: [], allTags: [] })
+    setCustomProperties([])
+    setLoaded(false)
+    setLoadError('')
+    setFilter(EMPTY_FILTER)
+    setGraphSearchQuery('')
+    setSelected(new Set())
+    anchor.current = null
+    setFound(null)
+    setUndoEntry(null)
+    setEditingPaper(null)
+    setRelationsPaper(null)
+    setPendingMoveRefs(null)
+    setPropertyDraft(null)
+    setFolderDraft(null)
+    setExportState(null)
+    setTrashOpen(false)
+  }, [vaultKey])
+
   // Observe the owning DSH session's workspace directory (`cwd`) and reload automatically on switch.
   useEffect(() => {
     setWorkspaceCwd(getWorkspace?.() ?? '')
     if (!subscribeWorkspace) return undefined
     return subscribeWorkspace((nextCwd) => {
+      setVault(null)
       setWorkspaceCwd(nextCwd)
     })
   }, [getWorkspace, subscribeWorkspace])
@@ -214,7 +261,7 @@ export function LibraryPanel({
         setVault({ path: '', name: '', scope: '', recentVaults: [], canPick: false })
       })
     return () => { cancelled = true }
-  }, [loadVault, notifyError, t, workspaceCwd])
+  }, [loadVault, notifyError, t, workspaceCwd, vaultRevision])
 
   useEffect(() => {
     if (vault === null) return
@@ -301,7 +348,10 @@ export function LibraryPanel({
       .finally(() => { setBusy(false) })
   }, [notifyError, t])
 
-  const reload = useCallback((): void => { setRevision(value => value + 1) }, [])
+  const reload = useCallback((): void => {
+    if (vault?.path) setRevision(value => value + 1)
+    else setVaultRevision(value => value + 1)
+  }, [vault?.path])
 
   useEffect(() => {
     if (!subscribeVaultChange) return undefined
@@ -321,14 +371,7 @@ export function LibraryPanel({
     if (!selectVault) return
     await run(async () => {
       const next = await selectVault(input)
-      setVault((prev) => {
-        if (prev?.path !== next.path) {
-          setFilter(EMPTY_FILTER)
-          setSelected(new Set())
-          setFound(null)
-        }
-        return next
-      })
+      setVault(next)
       const nextName = vaultDisplayName(next, workspaceCwd)
       if (nextName !== '') {
         notify(t('vaultSwitched', { name: nextName }))
@@ -486,9 +529,11 @@ export function LibraryPanel({
   const select = useCallback((paper: PaperRow, value: boolean, shift: boolean): void => {
     if (paper.openId === '') return
     const rows = filteredRef.current
+    // Capture before React queues the updater. The next click can move the anchor.
+    const previous = anchor.current
     setSelected((current) => {
       const next = new Set(current)
-      const from = shift && anchor.current !== null ? rows.findIndex(row => row.openId === anchor.current) : -1
+      const from = shift && previous !== null ? rows.findIndex(row => row.openId === previous) : -1
       const to = rows.findIndex(row => row.openId === paper.openId)
       if (from >= 0 && to >= 0) {
         const [start, end] = from < to ? [from, to] : [to, from]
@@ -501,7 +546,7 @@ export function LibraryPanel({
       else next.delete(paper.openId)
       return next
     })
-    anchor.current = paper.openId
+    if (!shift || previous === null) anchor.current = paper.openId
   }, [])
 
   const selectedRef = useRef(selected)
@@ -684,6 +729,8 @@ export function LibraryPanel({
 
   const actions = (
     <LibraryActions
+      commands={commands}
+      hasVault={Boolean(vault?.path)}
       t={t}
       busy={busy || loading}
       onReload={reload}
@@ -724,11 +771,24 @@ export function LibraryPanel({
     })
   }
 
-  return (
+  const navigation = (
+    <LibraryNavigation
+      t={t} papers={papers} folders={folders} tags={tags} filter={filter} busy={busy || loading || !vault?.path}
+      onChange={patch => setFilter(current => ({ ...current, ...patch }))}
+      onMove={handleMovePapers}
+      onNew={() => setFolderDraft({ kind: 'create', parentFolder: filter.folder })}
+      onRename={folder => setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name })}
+      onDelete={folder => handleDeleteFolder(folder.path, folder.name)}
+      onTrash={() => setTrashOpen(true)}
+    />
+  )
+  const showNav = !compact && !collapsed && Boolean(vault?.path) && papers.length + folders.length > 0
+  const count = active ? t('filteredCount', { count: filtered.length, total: papers.length }) : t('paperCount', { count: papers.length })
+  const catalog = (
     <LibraryPdfDropSurface
       t={t}
       folderLabel={dropFolderLabel}
-      disabled={busy || vault?.path === ''}
+      disabled={busy || !vault?.path}
       onImportPdfs={async (pdfs) => { await handleImportPdfBatch(pdfs) }}
       onImportBibs={async (bibs) => {
         await run(async () => {
@@ -739,246 +799,83 @@ export function LibraryPanel({
       }}
       className='agentero-library agentero-surface flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground'
     >
-      {found === null ? null : (
-        <DiscoverResults
-          key={found.keyword}
-          t={t}
-          keyword={found.keyword}
-          sourceLabel={found.sourceLabel}
-          items={found.items}
-          onClose={() => { setFound(null) }}
-          onImport={item => run(async () => {
-            await importId(item.id)
-            notify(t('importDone', { name: item.title }))
-            reload()
-          })}
-        />
-      )}
-
-      <div
-        data-library-header
-        className={surface === 'main' ? 'shrink-0 [&>*]:border-b-0' : 'contents'}
-      >
-        {surface === 'main' ? (
-          <div
-            data-library-page-header
-            className='flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/40 bg-background/80 px-3.5 backdrop-blur-md'
-            style={{ paddingLeft: 'max(0.875rem, var(--dsh-frame-leading-clearance, 0px))' }}
-          >
-            <div className='flex min-w-0 items-center'>
-              <VaultSwitcher
-                variant='title'
-                t={t}
-                vault={vault}
-                workspaceCwd={workspaceCwd}
-                busy={busy || loading}
-                onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
-              />
-            </div>
-            <div className='flex shrink-0 items-center gap-1'>
-              {actions}
-            </div>
-          </div>
-        ) : null}
-        <LibraryFilters
-          t={t}
-          surface={surface}
-          vault={vault}
-          workspaceCwd={workspaceCwd}
-          filter={filter}
-          tags={tags}
-          active={active}
-          busy={busy || loading}
-          viewMode={viewMode}
-          searchQuery={viewMode === 'graph' ? graphSearchQuery : filter.query}
-          onSearchChange={(next) => {
-            if (viewMode === 'graph') setGraphSearchQuery(next)
-            else setFilter(current => ({ ...current, query: next }))
-          }}
-          onChangeViewMode={(next) => { setViewMode(saveViewMode(next)) }}
-          onChange={(patch) => { setFilter(current => ({ ...current, ...patch })) }}
-          onClear={() => { setFilter(EMPTY_FILTER) }}
-          onDropPapersToFolder={handleMovePapers}
-          onSelectVault={selectVault !== undefined ? handleSelectVault : undefined}
-        />
-      </div>
-
-      {/* Card view header bar: keeps select-all and sort controls; search/actions live in the header & toolbar when on main. */}
-      {viewMode === 'card' ? (
-        <div className='flex shrink-0 items-center gap-2 border-b border-border/40 bg-background/75 px-3 py-1.5 text-xs'>
-          <SelectBox
-            checked={selectAllState === 'all'}
-            indeterminate={selectAllState === 'some'}
-            label={t(selectAllState === 'all' ? 'clearSelection' : 'selectAll')}
-            disabled={visibleSelectable.length === 0}
-            onChange={(checked) => { toggleSelectAll(checked) }}
+      <div className="desk-body" ref={container}>
+        {showNav && navigation}
+        <div className="desk-catalog">
+          <LibraryFilters
+            t={t} surface={surface} filter={filter} active={active} viewMode={viewMode} count={count}
+            showNav={showNav}
+            onToggleNav={() => setCollapsed(value => !value)}
+            compactNav={compact || (!papers.length && !folders.length) || !vault?.path ? navigation : undefined}
+            searchQuery={viewMode === 'graph' ? graphSearchQuery : filter.query}
+            onSearchChange={query => {
+              if (viewMode === 'graph') setGraphSearchQuery(query)
+              else setFilter(current => ({ ...current, query }))
+            }}
+            onChangeViewMode={next => setViewMode(saveViewMode(next))}
+            onChange={patch => setFilter(current => ({ ...current, ...patch }))}
+            onClear={() => { setFilter(EMPTY_FILTER); setGraphSearchQuery('') }}
+            actions={actions}
+            vaultSwitcher={surface === 'sidebar' ? (
+              <VaultSwitcher t={t} vault={vault} workspaceCwd={workspaceCwd} busy={busy || loading} compact
+                onSelectVault={selectVault ? handleSelectVault : undefined} />
+            ) : null}
           />
-          {surface !== 'main' ? (
-            <div className='relative min-w-0 flex-1'>
-              <Search className='pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground' aria-hidden />
-              <Input
-                type='search'
-                value={filter.query}
-                onChange={(event) => { setFilter(current => ({ ...current, query: event.target.value })) }}
-                aria-label={t('filter')}
-                placeholder={t('filter')}
-                className='h-6 border-transparent bg-muted/70 pr-2 pl-6 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:border-border/60 focus-visible:bg-card'
-              />
-            </div>
-          ) : (
-            <div className='flex-1' />
+          {found === null ? null : (
+            <DiscoverResults
+              key={found.keyword}
+              t={t}
+              keyword={found.keyword}
+              sourceLabel={found.sourceLabel}
+              items={found.items}
+              onClose={() => { setFound(null) }}
+              onImport={item => run(async () => {
+                await importId(item.id)
+                notify(t('importDone', { name: item.title }))
+                reload()
+              })}
+            />
           )}
-          <div className='flex items-center gap-1'>
-            {(['title', 'year', 'venue'] as BuiltinColumnKey[]).map((key) => {
-              const activeSort = sortKey === key
-              return (
-                <button
-                  key={key}
-                  type='button'
-                  onClick={() => { onSort(key) }}
-                  className={cn(
-                    controlReset,
-                    'inline-flex h-6 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-                    activeSort && 'bg-muted/70 font-medium text-foreground',
-                  )}
-                >
-                  <span>{t(COLUMN_META[key].labelKey)}</span>
-                  <SortIcon active={activeSort} dir={sortDir} />
-                </button>
-              )
-            })}
-          </div>
-          {surface !== 'main' ? (
-            <div className='flex items-center gap-0.5'>
-              {actions}
+
+          {/* Sorting and selection remain available in card mode. */}
+          {viewMode === 'card' ? (
+            <div className='flex shrink-0 items-center gap-2 border-b border-border/40 bg-background/75 px-3 py-1.5 text-xs'>
+              <SelectBox
+                checked={selectAllState === 'all'}
+                indeterminate={selectAllState === 'some'}
+                label={t(selectAllState === 'all' ? 'clearSelection' : 'selectAll')}
+                disabled={visibleSelectable.length === 0}
+                onChange={(checked) => { toggleSelectAll(checked) }}
+              />
+              <div className='flex-1' />
+              <div className='flex items-center gap-1'>
+                {(['title', 'year', 'venue'] as BuiltinColumnKey[]).map((key) => {
+                  const activeSort = sortKey === key
+                  return (
+                    <button
+                      key={key}
+                      type='button'
+                      onClick={() => { onSort(key) }}
+                      className={cn(
+                        controlReset,
+                        'inline-flex h-6 cursor-pointer items-center gap-0.5 rounded px-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+                        activeSort && 'bg-muted/70 font-medium text-foreground',
+                      )}
+                    >
+                      <span>{t(COLUMN_META[key].labelKey)}</span>
+                      <SortIcon active={activeSort} dir={sortDir} />
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           ) : null}
-        </div>
-      ) : null}
 
-      <div className='relative flex min-h-0 min-w-0 flex-1 flex-col'>
-        {viewMode === 'graph' ? (
-          vault !== null && vault.path === '' ? (
-            <div className='flex flex-1 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
-              {vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
-                <>
-                  <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
-                  <span className='max-w-md text-xs text-muted-foreground'>
-                    {t(isCliMissingError(vault.workspaceInitError) ? 'workspaceInitHint' : 'workspaceInitGenericHint')}
-                  </span>
-                  <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
-                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                </>
-              ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
-                <>
-                  <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
-                  <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
-                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                </>
-              ) : (
-                <>
-                  <span>{t('vaultMissing')}</span>
-                  <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                </>
-              )}
-            </div>
-          ) : (
-            <LibraryGraphView
-              t={t}
-              hasVault={vault === null ? true : vault.path !== ''}
-              vaultPath={vault?.path ?? ''}
-              papers={papers}
-              filtered={filtered}
-              filterActive={active}
-              compact={surface !== 'main'}
-              loadGraph={loadGraph}
-              loadThumbnail={loadThumbnail}
-              translateText={translateText}
-              openPaper={openPaper}
-              openNote={openNote}
-              importId={importId}
-              notify={notify}
-              notifyError={notifyError}
-              reloadTrigger={revision}
-              onPapersChanged={reload}
-              externalSearchQuery={graphSearchQuery}
-              onExternalSearchQueryChange={setGraphSearchQuery}
-            />
-          )
-        ) : (
-          <div data-library-scroll className='relative min-h-0 min-w-0 flex-1 overflow-auto' aria-busy={loading || busy}>
-            {viewMode === 'table' ? (
-              <table className='w-full min-w-[44rem] table-fixed border-collapse text-left text-sm' aria-multiselectable>
-                <colgroup>
-                  <col style={{ width: '2rem' }} />
-                  {COLUMN_ORDER.map((key) => {
-                    const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                    return <col key={key} style={width !== undefined ? { width: `${width}rem` } : undefined} />
-                  })}
-                  {customProperties.map((prop) => {
-                    const key = customColumnKey(prop.id)
-                    const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                    return <col key={key} style={{ width: `${width ?? 8}rem` }} />
-                  })}
-                  <col style={{ width: '5rem' }} />
-                </colgroup>
-                <LibraryTableHeader
-                  t={t}
-                  sortKey={sortKey}
-                  sortDir={sortDir}
-                  onSort={onSort}
-                  customProperties={customProperties}
-                  onResizeColumn={handleResizeColumn}
-                  onResetColumn={handleResetColumn}
-                  inputValue={filter.query}
-                  onInputChange={(query) => { setFilter(current => ({ ...current, query })) }}
-                  selection={selectAllState}
-                  canSelect={visibleSelectable.length !== 0}
-                  onSelectAll={toggleSelectAll}
-                  columnSettings={columnSettings}
-                  actions={surface === 'main' ? null : actions}
-                />
-                <tbody>
-                  {filtered.map(paper => (
-                    <LibraryPaperRow
-                      key={paper.key}
-                      paper={paper}
-                      ctx={ctx}
-                      busy={busy || loading}
-                      selected={selected.has(paper.openId)}
-                      folders={folders}
-                      customProperties={customProperties}
-                      copyFormats={copyFormats}
-                      actions={rowActions}
-                    />
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <LibraryCardView
-                t={t}
-                papers={cardPapers}
-                allPapers={papers}
-                folders={folders}
-                childFolders={cardChildFolders}
-                selected={selected}
-                busy={busy || loading}
-                copyFormats={copyFormats}
-                workspaceKey={vault?.path || workspaceCwd}
-                loadThumbnail={loadThumbnail}
-                actions={rowActions}
-                onNavigateFolder={(folderPath) => { setFilter(prev => ({ ...prev, folder: folderPath })) }}
-                onRenameFolder={(folder) => { setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name }) }}
-                onDeleteFolder={(folder) => { handleDeleteFolder(folder.path, folder.name) }}
-              />
-            )}
-
-            {!isEmptyView ? null : (
-              <div className='sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
-                {!loaded ? (
-                  <span>{t('loading')}</span>
-                ) : vault !== null && vault.path === '' ? (
-                  vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
+          <div className='relative flex min-h-0 min-w-0 flex-1 flex-col'>
+            {viewMode === 'graph' ? (
+              vault !== null && vault.path === '' ? (
+                <div className='flex flex-1 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
+                  {vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
                     <>
                       <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
                       <span className='max-w-md text-xs text-muted-foreground'>
@@ -998,51 +895,188 @@ export function LibraryPanel({
                       <span>{t('vaultMissing')}</span>
                       <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
                     </>
-                  )
+                  )}
+                </div>
+              ) : (
+                <LibraryGraphView
+                  t={t}
+                  hasVault={vault === null ? true : vault.path !== ''}
+                  vaultPath={vault?.path ?? ''}
+                  papers={papers}
+                  filtered={filtered}
+                  filterActive={active}
+                  compact={surface !== 'main'}
+                  loadGraph={loadGraph}
+                  loadThumbnail={loadThumbnail}
+                  translateText={translateText}
+                  openPaper={openPaper}
+                  openNote={openNote}
+                  importId={importId}
+                  notify={notify}
+                  notifyError={notifyError}
+                  reloadTrigger={revision}
+                  onPapersChanged={reload}
+                  externalSearchQuery={graphSearchQuery}
+                  onExternalSearchQueryChange={setGraphSearchQuery}
+                />
+              )
+            ) : (
+              <div data-library-scroll className='relative min-h-0 min-w-0 flex-1 overflow-auto' aria-busy={loading || busy}>
+                {isEmptyView ? null : viewMode === 'table' ? (
+                  <table data-default-columns={customProperties.length === 0 && !Object.keys(columnWidths).length || undefined}
+                    className='w-full min-w-[54rem] table-fixed border-collapse text-left text-sm' aria-multiselectable>
+                    <colgroup>
+                      <col style={{ width: '2rem' }} />
+                      {COLUMN_ORDER.map((key) => {
+                        const width = columnWidths[key] ?? defaultColumnWidthRem(key)
+                        return <col key={key} style={width !== undefined ? { width: `${width}rem` } : undefined} />
+                      })}
+                      {customProperties.map((prop) => {
+                        const key = customColumnKey(prop.id)
+                        const width = columnWidths[key] ?? defaultColumnWidthRem(key)
+                        return <col key={key} style={{ width: `${width ?? 8}rem` }} />
+                      })}
+                      <col style={{ width: '5rem' }} />
+                    </colgroup>
+                    <LibraryTableHeader
+                      t={t}
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      onSort={onSort}
+                      customProperties={customProperties}
+                      onResizeColumn={handleResizeColumn}
+                      onResetColumn={handleResetColumn}
+                      selection={selectAllState}
+                      canSelect={visibleSelectable.length !== 0}
+                      onSelectAll={toggleSelectAll}
+                      columnSettings={columnSettings}
+                    />
+                    <tbody>
+                      {filtered.map(paper => (
+                        <LibraryPaperRow
+                          key={paper.key}
+                          paper={paper}
+                          ctx={ctx}
+                          busy={busy || loading}
+                          selected={selected.has(paper.openId)}
+                          folders={folders}
+                          customProperties={customProperties}
+                          copyFormats={copyFormats}
+                          actions={rowActions}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
                 ) : (
-                  <>
-                    <span>{loadError !== '' ? loadError : papers.length === 0 ? t('empty') : t('noMatches')}</span>
-                    {loadError !== '' ? <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
-                      : active && papers.length !== 0 ? <Button variant='ghost' size='sm' onClick={() => { setFilter(EMPTY_FILTER) }}>{t('clearFilters')}</Button> : null}
-                  </>
+                  <LibraryCardView
+                    t={t}
+                    papers={cardPapers}
+                    allPapers={papers}
+                    folders={folders}
+                    childFolders={cardChildFolders}
+                    selected={selected}
+                    busy={busy || loading}
+                    copyFormats={copyFormats}
+                    workspaceKey={vault?.path || workspaceCwd}
+                    loadThumbnail={loadThumbnail}
+                    actions={rowActions}
+                    onNavigateFolder={(folderPath) => { setFilter(prev => ({ ...prev, folder: folderPath })) }}
+                    onRenameFolder={(folder) => { setFolderDraft({ kind: 'rename', path: folder.path, name: folder.name }) }}
+                    onDeleteFolder={(folder) => { handleDeleteFolder(folder.path, folder.name) }}
+                  />
                 )}
+
+                {!isEmptyView ? null : (
+                  <div className='desk-empty sticky left-0 flex min-h-48 flex-col items-center justify-center gap-2 px-6 py-12 text-center text-sm text-muted-foreground' role='status'>
+                    {!loaded ? (
+                      <span>{t('loading')}</span>
+                    ) : vault !== null && vault.path === '' ? (
+                      vault.workspaceInitError !== undefined && vault.workspaceInitError.trim() !== '' ? (
+                        <>
+                          <span className='font-medium text-foreground'>{t('workspaceInitTitle')}</span>
+                          <span className='max-w-md text-xs text-muted-foreground'>
+                            {t(isCliMissingError(vault.workspaceInitError) ? 'workspaceInitHint' : 'workspaceInitGenericHint')}
+                          </span>
+                          <span className='max-w-md text-xs text-muted-foreground/80'>{vault.workspaceInitError.trim()}</span>
+                          <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                        </>
+                      ) : (vault.workspacePath ?? workspaceCwd).trim() === '' ? (
+                        <>
+                          <span className='font-medium text-foreground'>{t('workspaceSelectTitle')}</span>
+                          <span className='max-w-md text-xs text-muted-foreground'>{t('workspaceSelectHint')}</span>
+                          <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                        </>
+                      ) : (
+                        <>
+                          <span>{t('vaultMissing')}</span>
+                          <Button variant='ghost' size='sm' disabled={loading} onClick={reload}>{t('refresh')}</Button>
+                        </>
+                      )
+                    ) : loadError ? (
+                      <><span>{loadError}</span><Button variant="ghost" size="sm" onClick={reload}>{t('refresh')}</Button></>
+                    ) : !papers.length && !active ? (
+                      <>
+                        <div className="desk-empty-icon"><LibraryBig /></div>
+                        <strong>{t('startLibrary')}</strong>
+                        <span>{t('dropToStart')}</span>
+                        <div className="desk-files">
+                          <button type="button" disabled={busy} onClick={() => commands.current?.importPdf()}><FileUp />{t('importPdf')}</button>
+                          <button type="button" disabled={busy} onClick={() => commands.current?.open('import')}>DOI / arXiv</button>
+                          <button type="button" disabled={busy} onClick={() => commands.current?.open('discover')}><Compass />{t('discoverAction')}</button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <SearchX className="size-6" />
+                        <strong>{t('noMatches')}</strong>
+                        {filter.query.trim() && (
+                          <Button size="sm" variant="secondary" disabled={busy} onClick={() => commands.current?.open('discover', filter.query.trim())}>
+                            {t('searchInstead', { query: filter.query.trim() })}
+                          </Button>
+                        )}
+                        <Button variant="ghost" size="sm" onClick={() => setFilter(EMPTY_FILTER)}>{t('clearFilters')}</Button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {selected.size === 0 && undoEntry === null ? null : <div className='h-16' aria-hidden />}
               </div>
             )}
 
-            {selected.size === 0 && undoEntry === null ? null : <div className='h-16' aria-hidden />}
+            <LibraryUndoBar
+              t={t}
+              entry={undoEntry}
+              busy={busy}
+              raised={viewMode !== 'graph' && selectedRows.length > 0}
+              onUndo={handleUndoTrash}
+              onDismiss={() => { setUndoEntry(null) }}
+            />
+
+            <LibrarySelectionBar
+              t={t}
+              count={viewMode === 'graph' ? 0 : selectedRows.length}
+              busy={busy}
+              copyLabel={`${t('copyCitation')} · ${formatLabel(quickCopy)}`}
+              vaultTags={tags}
+              folders={folders}
+              tagStateOf={batchTagState}
+              onToggleTag={batchToggleTag}
+              onMoveToFolder={(targetFolder) => { handleMovePapers(selectedRows.map(r => r.openId), targetFolder) }}
+              onNewFolderForMove={() => {
+                setPendingMoveRefs(selectedRows.map(r => r.openId))
+                setFolderDraft({ kind: 'create', parentFolder: filter.folder })
+              }}
+              onAddToChat={() => { sendToChat(selectedRows) }}
+              onCopyCitations={() => { copyCitation(selectedRows, quickCopy) }}
+              onExport={openExport}
+              onSetRead={batchSetRead}
+              onDelete={batchDelete}
+              onClear={() => { setSelected(new Set()) }}
+            />
           </div>
-        )}
 
-        <LibraryUndoBar
-          t={t}
-          entry={undoEntry}
-          busy={busy}
-          raised={viewMode !== 'graph' && selectedRows.length > 0}
-          onUndo={handleUndoTrash}
-          onDismiss={() => { setUndoEntry(null) }}
-        />
-
-        <LibrarySelectionBar
-          t={t}
-          count={viewMode === 'graph' ? 0 : selectedRows.length}
-          busy={busy}
-          copyLabel={`${t('copyCitation')} · ${formatLabel(quickCopy)}`}
-          vaultTags={tags}
-          folders={folders}
-          tagStateOf={batchTagState}
-          onToggleTag={batchToggleTag}
-          onMoveToFolder={(targetFolder) => { handleMovePapers(selectedRows.map(r => r.openId), targetFolder) }}
-          onNewFolderForMove={() => {
-            setPendingMoveRefs(selectedRows.map(r => r.openId))
-            setFolderDraft({ kind: 'create', parentFolder: filter.folder })
-          }}
-          onAddToChat={() => { sendToChat(selectedRows) }}
-          onCopyCitations={() => { copyCitation(selectedRows, quickCopy) }}
-          onExport={openExport}
-          onSetRead={batchSetRead}
-          onDelete={batchDelete}
-          onClear={() => { setSelected(new Set()) }}
-        />
+        </div>
       </div>
 
       <ExportDialog
@@ -1147,10 +1181,20 @@ export function LibraryPanel({
       />
     </LibraryPdfDropSurface>
   )
+  if (!research) return catalog
+  return (
+    <ResearchWorkspace {...reading} {...research} t={t} byId={byId} activeSession={getActiveSession?.() ?? ''}
+      openInChat={openInChat} notifyError={notifyError} ready={Boolean(vault?.path)}
+      vaultSwitcher={<VaultSwitcher variant="title" t={t} vault={vault} workspaceCwd={workspaceCwd}
+        busy={busy || loading} onSelectVault={selectVault ? handleSelectVault : undefined} />}
+    >
+      {catalog}
+    </ResearchWorkspace>
+  )
 }
 
 export function LibraryMainPanel(
-  props: PropsRuntime<'main'> & PropsLocale<'agentero.library'> & LibraryFace,
+  props: PropsRuntime<'main'> & PropsLocale<'agentero.library'> & LibraryFace & ResearchSlots & { getActiveSession(): string },
 ): ReactNode {
-  return <LibraryPanel {...props} surface='main' />
+  return <LibraryPanel {...props} research={props} surface='main' />
 }

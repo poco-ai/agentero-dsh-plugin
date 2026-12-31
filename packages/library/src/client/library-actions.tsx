@@ -1,6 +1,6 @@
-import { FileDown, FileInput, FileUp, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { Compass, FileDown, FileInput, FileUp, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { useRef, useState } from 'react'
+import { useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { Button } from './button'
 import { controlButtonClass } from './library-columns'
 import { LibraryMenuContent, LibraryMenuItem, LibraryPopoverContent } from './library-controls'
@@ -8,7 +8,14 @@ import { readImportableFiles } from './library-pdf-drop-surface'
 import { ONLINE_SEARCH_SCOPES, type LibraryT, type OnlineSearchScope, type PdfImportFile } from './papers'
 import { cn, controlReset } from './utils'
 
+export type LibraryCommands = {
+  importPdf(): void
+  open(mode: 'import' | 'discover', query?: string): void
+}
+
 type LibraryActionsProps = {
+  commands: Ref<LibraryCommands>
+  hasVault: boolean
   t: LibraryT
   busy: boolean
   onImport: (text: string) => Promise<boolean>
@@ -31,6 +38,8 @@ const SCOPE_LABEL_KEYS: Record<OnlineSearchScope, 'searchScopeAll' | 'searchScop
 /** Import drafts stay outside the catalog, so typing never re-renders paper rows. */
 export function LibraryActions({
   t,
+  commands,
+  hasVault,
   busy,
   onImport,
   onDiscover,
@@ -52,16 +61,24 @@ export function LibraryActions({
   const pdfInput = useRef<HTMLInputElement>(null)
   const importTrigger = useRef<HTMLButtonElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
-  const openDiscovery = useRef(false)
+  const discoveryTrigger = useRef<HTMLButtonElement>(null)
   const discovering = mode === 'discover'
   const usingMultiSearch = discovering && searchEngine === 'multi' && onSearchOnline !== undefined
   const value = discovering ? keyword : text
   const [progress, setProgress] = useState('')
   const cancel = useRef(false)
-  const disabled = busy || pending || progress !== ''
+  const disabled = !hasVault || busy || pending || progress !== ''
+  useImperativeHandle(commands, () => ({
+    importPdf() { pdfInput.current?.click() },
+    open(nextMode, query) {
+      setMode(nextMode)
+      if (query !== undefined) setKeyword(query)
+      setOpen(true)
+    },
+  }), [])
 
   return (
-    <div className='flex items-center justify-end gap-0.5'>
+    <div className='desk-actions'>
       <input
         ref={bibInput}
         type='file'
@@ -99,26 +116,31 @@ export function LibraryActions({
           })()
         }}
       />
-      {progress && <button type="button" onClick={() => { cancel.current = true }} title={t('cancel')}>
+      {progress && <button className="max-w-32 truncate" type="button" onClick={() => { cancel.current = true }} title={t('cancel')}>
         {progress} ×
       </button>}
       <Popover.Root open={open} onOpenChange={setOpen}>
-        <Popover.Trigger asChild>
-          <button
-            ref={importTrigger}
-            type='button'
-            className={controlButtonClass()}
-            aria-label={t('importAction')}
-            title={t('importAction')}
-            disabled={busy}
-            onClick={() => { setMode('import') }}
-          >
-            <Plus className='size-3.5' aria-hidden />
-          </button>
-        </Popover.Trigger>
-        <LibraryPopoverContent align='end' aria-label={t(discovering ? 'discoverAction' : 'importAction')} onCloseAutoFocus={(event) => {
+        <Popover.Anchor asChild>
+          <div className="flex items-center gap-1.5">
+            <button type="button" ref={discoveryTrigger} className="desk-discover"
+              title={t('discoverAction')} aria-label={t('discoverAction')} disabled={disabled}
+              aria-expanded={open && discovering} onClick={() => { setMode('discover'); setOpen(!open || !discovering) }}>
+              <Compass /><span>{t('discoverAction')}</span>
+            </button>
+            <button type="button" ref={importTrigger} className="desk-import"
+              title={t('importAction')} aria-label={t('importAction')} disabled={disabled}
+              aria-expanded={open && !discovering} onClick={() => { setMode('import'); setOpen(!open || discovering) }}>
+              <Plus /><span>{t('importAction')}</span>
+            </button>
+          </div>
+        </Popover.Anchor>
+        <LibraryPopoverContent align='end' className='w-96 p-3' onInteractOutside={event => {
+          const target = event.target
+          if (target instanceof Node && (importTrigger.current?.contains(target) || discoveryTrigger.current?.contains(target))) event.preventDefault()
+        }} aria-label={t(discovering ? 'discoverAction' : 'importAction')} onCloseAutoFocus={(event) => {
           event.preventDefault()
-          importTrigger.current?.focus({ preventScroll: true })
+          const trigger = discovering ? discoveryTrigger : importTrigger
+          trigger.current?.focus({ preventScroll: true })
         }}>
           <div className='flex items-center justify-between gap-1 px-1 pb-2' role='tablist'>
             <div className='flex items-center gap-1'>
@@ -135,19 +157,17 @@ export function LibraryActions({
                 </button>
               ))}
             </div>
-            <button
-              type='button'
-              disabled={disabled}
-              onClick={() => {
-                setOpen(false)
-                pdfInput.current?.click()
-              }}
-              className={cn(controlReset, 'inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10 disabled:opacity-50')}
-            >
-              <FileUp className='size-3' aria-hidden />
-              <span>{t('importPdf')}</span>
-            </button>
           </div>
+          {!discovering && (
+            <div className="desk-files">
+              <button type="button" disabled={disabled} onClick={() => { setOpen(false); pdfInput.current?.click() }}>
+                <FileUp />{t('importPdf')}
+              </button>
+              <button type="button" disabled={disabled} onClick={() => { setOpen(false); bibInput.current?.click() }}>
+                <FileInput />{t('importBib')}
+              </button>
+            </div>
+          )}
           {discovering && onSearchOnline !== undefined ? (
             <div className='flex flex-wrap items-center justify-between gap-1 px-1 pb-2 text-[11px]'>
               <div className='inline-flex items-center rounded border border-border/60 bg-muted/40 p-0.5'>
@@ -204,6 +224,11 @@ export function LibraryActions({
           >
             <textarea rows={discovering ? 1 : 3}
               autoFocus
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }}
               value={value}
               placeholder={t(usingMultiSearch ? 'searchOnlinePlaceholder' : discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
               aria-label={t(usingMultiSearch ? 'searchOnlinePlaceholder' : discovering ? 'discoverPlaceholder' : 'importPlaceholder')}
@@ -212,7 +237,7 @@ export function LibraryActions({
                 else setText(event.target.value)
               }}
               disabled={disabled}
-              className='min-w-0 flex-1 rounded border border-border bg-background p-1 text-xs'
+              className='min-w-0 flex-1 resize-none rounded-md border border-border bg-background px-2 py-1.5 text-sm'
             />
             <Button type='submit' size='sm' disabled={disabled || value.trim() === ''} aria-busy={pending}>
               {pending ? <Loader2 className='size-3.5 animate-spin' aria-hidden /> : discovering ? <Search className='size-3.5' aria-hidden /> : null}
@@ -232,34 +257,23 @@ export function LibraryActions({
         </DropdownMenu.Trigger>
         <LibraryMenuContent align='end' onCloseAutoFocus={(event) => {
           event.preventDefault()
-          if (openDiscovery.current) {
-            openDiscovery.current = false
-            setOpen(true)
-          } else {
-            menuTrigger.current?.focus({ preventScroll: true })
-          }
+          menuTrigger.current?.focus({ preventScroll: true })
         }}>
           <LibraryMenuItem disabled={busy} onSelect={onReload}>
             <RefreshCw aria-hidden />{t('refresh')}
           </LibraryMenuItem>
-          <LibraryMenuItem disabled={busy} onSelect={() => {
-            setMode('discover')
-            openDiscovery.current = true
-          }}>
-            <Search aria-hidden />{t('discoverAction')}
-          </LibraryMenuItem>
           <DropdownMenu.Separator className='my-1 h-px bg-border' />
-          <LibraryMenuItem disabled={busy} onSelect={() => { pdfInput.current?.click() }}>
+          <LibraryMenuItem disabled={disabled} onSelect={() => { pdfInput.current?.click() }}>
             <FileUp aria-hidden />{t('importPdf')}
           </LibraryMenuItem>
-          <LibraryMenuItem disabled={busy} onSelect={() => { bibInput.current?.click() }}>
+          <LibraryMenuItem disabled={disabled} onSelect={() => { bibInput.current?.click() }}>
             <FileInput aria-hidden />{t('importBib')}
           </LibraryMenuItem>
-          <LibraryMenuItem disabled={busy} onSelect={onExport}>
+          <LibraryMenuItem disabled={disabled} onSelect={onExport}>
             <FileDown aria-hidden />{t('exportLibrary')}
           </LibraryMenuItem>
           <DropdownMenu.Separator className='my-1 h-px bg-border' />
-          <LibraryMenuItem onSelect={onOpenTrash}>
+          <LibraryMenuItem disabled={disabled} onSelect={onOpenTrash}>
             <Trash2 aria-hidden />{t('trashTitle')}
           </LibraryMenuItem>
         </LibraryMenuContent>

@@ -1,3 +1,4 @@
+import type {} from '../../../workspace-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -578,7 +579,11 @@ export function apply(ctx: Context): void {
     name: 'main',
     key: MAIN_PANEL_ID,
     locale: NS,
-    inject: () => createRootFace(),
+    children: {
+      'agentero.workspace.reader': { kind: 'single', scope: 'root' },
+      'agentero.workspace.notes': { kind: 'single', scope: 'root' },
+    },
+    inject: () => ({ ...createRootFace(), getActiveSession: resolveActiveSessionId }),
   }, LibraryMainPanel)))
 
   ctx.effect(() => ctx.sidebarRightTabs.register({
