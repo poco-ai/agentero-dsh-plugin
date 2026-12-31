@@ -33,6 +33,7 @@
   ],
   "scripts": {
     "build": "node scripts/build-all.mjs",
+    "test": "tsc -p packages/host && node scripts/test.mjs",
     "typecheck": "node scripts/build-all.mjs --noEmit",
     "bump": "node scripts/bump-version.mjs",
     "release": "pnpm build && pnpm -r publish --registry=https://registry.npmjs.org"
