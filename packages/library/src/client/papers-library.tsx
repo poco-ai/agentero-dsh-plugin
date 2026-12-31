@@ -131,6 +131,7 @@ export function LibraryPanel({
   importPdfs,
   exportPapers,
   discover,
+  searchOnline,
   addTag,
   removeTag,
   deletePaper,
@@ -175,7 +176,7 @@ export function LibraryPanel({
   const [graphSearchQuery, setGraphSearchQuery] = useState('')
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [found, setFound] = useState<{ keyword: string, items: DiscoverItem[] } | null>(null)
+  const [found, setFound] = useState<{ keyword: string, sourceLabel?: string, items: DiscoverItem[] } | null>(null)
   const [sortKey, setSortKey] = useState<ColumnKey>('title')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
@@ -514,7 +515,8 @@ export function LibraryPanel({
     },
     onDownload(ref) {
       void run(async () => {
-        await download(ref)
+        const outcome = await download(ref)
+        if (outcome && !outcome.ok) throw new Error(outcome.message || t('downloadUnavailable'))
         notify(t('downloadStarted'))
         reload()
       })
@@ -691,6 +693,10 @@ export function LibraryPanel({
         reload()
       })}
       onDiscover={keyword => run(async () => { setFound({ keyword, items: await discover(keyword) }) })}
+      onSearchOnline={searchOnline && ((keyword, scope) => run(async () => {
+        const result = await searchOnline(keyword, scope)
+        setFound({ keyword, items: result.items, sourceLabel: t(result.fallback ? 'searchFallbackArxiv' : 'searchModeMulti') })
+      }))}
       onImportBib={file => run(async () => {
         await importBib(await file.text())
         notify(t('bibImported'))
@@ -738,6 +744,7 @@ export function LibraryPanel({
           key={found.keyword}
           t={t}
           keyword={found.keyword}
+          sourceLabel={found.sourceLabel}
           items={found.items}
           onClose={() => { setFound(null) }}
           onImport={item => run(async () => {

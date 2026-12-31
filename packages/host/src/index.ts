@@ -16,6 +16,8 @@ import {
   changeTag,
   deletePaper,
   discoverArxiv,
+  ONLINE_SEARCH_SCOPES,
+  searchOnlinePapers,
   downloadPaper,
   exportBib,
   exportPapers,
@@ -236,6 +238,7 @@ const EXPORT_PATH = '/agentero/api/export'
 const EXPORT_BIB_PATH = '/agentero/api/export/bib'
 
 /** Short arXiv ranking for one keyword. */
+const SEARCH_ONLINE_PATH = '/agentero/api/search/online'
 const DISCOVER_PATH = '/agentero/api/discover'
 
 /** Scaffolding a vault writes the catalog and bundled skills. */
@@ -2358,6 +2361,37 @@ async function handleDownload(
   await sendCatalog(res, await downloadPaper(settings, ref, children))
 }
 
+async function handleSearchOnline(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  children: Set<ChildProcess>,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const query = typeof body.query === 'string' ? body.query.trim() : ''
+  const scope = ONLINE_SEARCH_SCOPES.find(value => value === (body.scope ?? 'all'))
+  if (!query || !scope) {
+    sendJson(res, 400, { error: !query ? 'query is required' : 'invalid scope' })
+    return
+  }
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  res.once('close', abort)
+  try {
+    const result = await searchOnlinePapers(settings, {
+      query, scope, signal: controller.signal,
+      limit: typeof body.limit === 'number' ? body.limit : undefined,
+    }, children)
+    if (res.destroyed) return
+    if (result.status === 200) sendJson(res, 200, result.payload)
+    else sendJson(res, result.status, { error: result.error, code: result.code })
+  } finally {
+    res.off('close', abort)
+  }
+}
+
 async function handleDiscover(
   settings: HostSettings,
   req: IncomingMessage,
@@ -2724,6 +2758,10 @@ async function handleApi(
   }
   if (pathname === DOWNLOAD_PATH) {
     await handleDownload(settings, req, res, children)
+    return
+  }
+  if (pathname === SEARCH_ONLINE_PATH) {
+    await handleSearchOnline(settings, req, res, children)
     return
   }
   if (pathname === DISCOVER_PATH) {

@@ -20,6 +20,8 @@ import {
   postJson,
   readJson,
   requestExport,
+  requestOnlineSearch,
+  parseDownloadOutcome,
   sendJson,
   setPaperRead,
   trashItemsFrom,
@@ -452,6 +454,7 @@ export function apply(ctx: Context): void {
         return files.length
       },
       exportPapers(input) { return requestExport(input, request) },
+      searchOnline(query, scope) { return requestOnlineSearch(query, scope, request) },
       async discover(keyword) {
         return discoverItems(await post('/agentero/api/discover', { keyword }))
       },
@@ -466,7 +469,7 @@ export function apply(ctx: Context): void {
         return extractTrashId(res)
       },
       async download(ref) {
-        await post('/agentero/api/papers/download', { ref })
+        return parseDownloadOutcome(await post('/agentero/api/papers/download', { ref }))
       },
       setRead(ref, read, revision) { return setPaperRead(ref, read, revision, request) },
       async updatePaper(patch) {
