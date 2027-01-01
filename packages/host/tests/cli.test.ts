@@ -309,9 +309,9 @@ test('an unreadable current revision keeps the first refusal', async () => {
 })
 
 test('recommended version gate and enriched paper rows expose folders, tags, disk assets and sqlite supplements', async () => {
-  assert.equal(RECOMMENDED_CLI_VERSION, '0.20.5')
-  assert.equal(isRecommendedVersion('0.20.3'), false)
-  assert.equal(isRecommendedVersion('0.20.5'), true)
+  assert.equal(RECOMMENDED_CLI_VERSION, '0.22.0')
+  assert.equal(isRecommendedVersion('0.20.5'), false)
+  assert.equal(isRecommendedVersion('0.22.0'), true)
   assert.deepEqual(collectPaperFolders(['papers/top', 'papers/nlp/rag/p1', 'papers/cv/p2']), [
     'papers/cv',
     'papers/nlp',
