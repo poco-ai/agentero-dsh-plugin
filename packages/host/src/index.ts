@@ -72,7 +72,7 @@ import {
   type TranslateConfigSummary,
   type TranslationLlm,
 } from './translate.js'
-import { createTranslationCache } from './translation/cache.js'
+import { createTranslationCache, type PersistentTranslationCache } from './translation/cache.js'
 import {
   applyOpenAiCompatibleTranslatePreset,
   findOpenAiCompatibleTranslatePreset,
@@ -229,6 +229,7 @@ const MARK_ASSET_PATH = '/agentero/api/marks/asset'
 
 /** Translate PDF text and inspect/switch active translation engine. */
 const TRANSLATE_PATH = '/agentero/api/translate'
+const TRANSLATE_STAGE_PATH = '/agentero/api/translate/stage'
 const TRANSLATE_CONFIG_PATH = '/agentero/api/translate/config'
 
 /** Queue a citation into the still-selected dsh session. */
@@ -1988,8 +1989,43 @@ async function handleTranslate(
   const provider = typeof body.provider === 'string' && body.provider.trim() !== '' ? body.provider.trim() : undefined
   const model = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
   const noCache = body.noCache === true
-  const result = await translateForResponse(richTranslate, text, { target, provider, model, noCache }, res)
+  const reuseAcrossProviders = typeof body.reuseAcrossProviders === 'boolean' ? body.reuseAcrossProviders : undefined
+  const stageId = typeof body.stageId === 'string' && body.stageId.trim() !== '' ? body.stageId.trim() : undefined
+  const result = await translateForResponse(
+    richTranslate,
+    text,
+    { target, provider, model, noCache, reuseAcrossProviders, stageId },
+    res,
+  )
   sendJson(res, 200, result)
+}
+
+async function handleTranslateStage(
+  settings: HostSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+  cache: PersistentTranslationCache | undefined,
+): Promise<void> {
+  if (!requirePost(req, res) || !requireVault(settings, res)) return
+  const body = await readObject(req, res)
+  if (body === undefined) return
+  const action = typeof body.action === 'string' ? body.action.trim() : ''
+  const stageId = typeof body.stageId === 'string' ? body.stageId.trim() : ''
+  if ((action !== 'commit' && action !== 'discard') || stageId === '') {
+    sendJson(res, 400, { error: 'invalid body' })
+    return
+  }
+  if (!cache) {
+    sendJson(res, 200, { ok: true, committed: 0 })
+    return
+  }
+  if (action === 'commit') {
+    const committed = await cache.commitStage(settings.vault, stageId)
+    sendJson(res, 200, { ok: true, committed })
+    return
+  }
+  await cache.discardStage(settings.vault, stageId)
+  sendJson(res, 200, { ok: true })
 }
 
 async function handleTranslateConfig(
@@ -2527,6 +2563,7 @@ async function handleApi(
   connection?: ConnectionAdmissionLike,
   loadAvailableVaults?: VaultDiscoveryLoader,
   invalidateVaultDiscovery?: () => void,
+  translationCache?: PersistentTranslationCache,
 ): Promise<void> {
   if (peer === undefined || peer === null) {
     if (typeof connection?.requestRejection === 'function') {
@@ -2796,6 +2833,10 @@ async function handleApi(
   }
   if (pathname === TRANSLATE_CONFIG_PATH) {
     await handleTranslateConfig(req, res, () => getTranslateConfig(settings), updateTranslateConfig)
+    return
+  }
+  if (pathname === TRANSLATE_STAGE_PATH) {
+    await handleTranslateStage(settings, req, res, translationCache)
     return
   }
   if (pathname === TRANSLATE_PATH) {
@@ -3096,6 +3137,7 @@ export function apply(ctx: Context, config?: Config): void {
         getConnection(),
         loadAvailableVaults,
         invalidateVaultDiscovery,
+        sharedTranslationCache,
       ).catch((error: unknown) => {
         if (res.headersSent) return
         const message = error instanceof Error ? error.message : String(error)

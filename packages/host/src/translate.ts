@@ -95,6 +95,14 @@ export interface TranslateRunOptions {
   provider?: string
   model?: string
   noCache?: boolean
+  /**
+   * Reuse a cached translation for the same `(text, targetLang)` across providers.
+   * When omitted, cross-provider hits (different provider or model) are reused with
+   * `staleProvider: true`, while same-provider prompt/glossary/extraBody edits miss.
+   */
+  reuseAcrossProviders?: boolean
+  /** Stage the written translation under `stageId` instead of overwriting the live cache. */
+  stageId?: string
 }
 
 export interface TranslateRunResult {
@@ -104,6 +112,11 @@ export interface TranslateRunResult {
   provider: string
   model: string
   cached: boolean
+  /** True when the returned translation came from a different provider/model or mixed providers. */
+  staleProvider?: boolean
+  cachedProvider?: string
+  cachedModel?: string
+  mixed?: boolean
 }
 
 export type RichTranslateText = (
@@ -656,16 +669,43 @@ export function createRichTranslator(
       glossary: backend.glossary,
       extraBody: backend.extraBody,
     }
+    const stageId = typeof runOpts.stageId === 'string' && runOpts.stageId.trim() !== ''
+      ? runOpts.stageId.trim()
+      : undefined
     if (runOpts.noCache !== true) {
-      const hit = await cache.get(vault, cacheKey)
-      if (hit !== undefined) {
+      const exactHit = await cache.getEntry(vault, cacheKey)
+      if (exactHit !== undefined) {
         return {
-          text: hit,
+          text: exactHit.text,
           sourceLang: 'auto',
           targetLang,
           provider: backend.providerId,
           model: backend.modelId,
           cached: true,
+          staleProvider: exactHit.mixed === true,
+          cachedProvider: exactHit.provider,
+          cachedModel: exactHit.model,
+          ...(exactHit.mixed ? { mixed: true } : {}),
+        }
+      }
+      if (runOpts.reuseAcrossProviders !== false) {
+        const langHit = await cache.getByLanguage(vault, text, targetLang)
+        if (langHit !== undefined) {
+          const differentProvider = langHit.provider !== backend.providerId || langHit.model !== backend.modelId
+          if (runOpts.reuseAcrossProviders === true || differentProvider) {
+            return {
+              text: langHit.text,
+              sourceLang: 'auto',
+              targetLang,
+              provider: langHit.provider || backend.providerId,
+              model: langHit.model || backend.modelId,
+              cached: true,
+              staleProvider: differentProvider || langHit.mixed === true,
+              cachedProvider: langHit.provider,
+              cachedModel: langHit.model,
+              ...(langHit.mixed ? { mixed: true } : {}),
+            }
+          }
         }
       }
     }
@@ -676,7 +716,7 @@ export function createRichTranslator(
       (chunk) => backend.runChunk(chunk, targetLang, operationSignal),
       operationSignal,
     )
-    await cache.set(vault, cacheKey, translated)
+    await cache.set(vault, cacheKey, translated, stageId === undefined ? undefined : { stageId })
     return {
       text: translated,
       sourceLang: 'auto',
@@ -684,6 +724,9 @@ export function createRichTranslator(
       provider: backend.providerId,
       model: backend.modelId,
       cached: false,
+      staleProvider: false,
+      cachedProvider: backend.providerId,
+      cachedModel: backend.modelId,
     }
   }
 }
