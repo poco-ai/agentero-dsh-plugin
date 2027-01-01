@@ -8,14 +8,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import {
   analyzePaperAssets,
-  checkVault,
   downloadPaperPdf,
   fetchPaperNote,
   getPaperRelations,
   managePaperFolder,
   movePapersToFolder,
   parseDownloadPayload,
-  repairVault,
   searchOnlinePapers,
 } from '../lib/catalog.js'
 import { cliStatus, supportsPaperSearch } from '../lib/cli-install.js'
@@ -168,7 +166,7 @@ process.exit(0)
   }
 })
 
-test('v0.20.5 CLI helpers & HTTP routes: searchOnlinePapers, downloadPaperPdf hints, paper note fetch, vault check doctor_issues, vault repair', async () => {
+test('v0.20.5 CLI helpers & HTTP routes: searchOnlinePapers, downloadPaperPdf hints, paper note fetch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'agentero-v0205-api-'))
   const vault = path.join(root, 'vault')
   await mkdir(path.join(vault, '.agentero'), { recursive: true })
@@ -178,7 +176,7 @@ test('v0.20.5 CLI helpers & HTTP routes: searchOnlinePapers, downloadPaperPdf hi
 
   const logFile = path.join(root, 'argv.jsonl')
   const modeFile = path.join(root, 'mode.json')
-  await writeFile(modeFile, JSON.stringify({ vaultHasIssues: true, searchEnabled: true }))
+  await writeFile(modeFile, JSON.stringify({ searchEnabled: true }))
 
   const bin = await writeExecutable(
     path.join(root, 'agentero-0205.mjs'),
@@ -244,30 +242,6 @@ if (rest[0] === 'paper' && rest[1] === 'note' && rest[2] === 'fetch') {
   const sep = rest.indexOf('--')
   const ref = sep >= 0 ? rest[sep + 1] : rest[3]
   console.log(JSON.stringify({ path: ref + '/NOTES.md', revision: 'rev-note-1', bytes: 420 }))
-  process.exit(0)
-}
-if (rest[0] === 'vault' && rest[1] === 'check') {
-  if (mode.vaultHasIssues) {
-    console.error(JSON.stringify({
-      error: {
-        code: 'doctor_issues',
-        message: 'vault checks found issues',
-        details: {
-          ok: false,
-          findings: [{ id: 'links', outcome: 'issue', message: 'links check found issues', details: { missing: 1 } }],
-        },
-      },
-    }))
-    process.exit(1)
-  }
-  console.log(JSON.stringify({ ok: true, findings: [] }))
-  process.exit(0)
-}
-if (rest[0] === 'vault' && rest[1] === 'repair') {
-  const apply = rest.includes('--apply')
-  const sep = rest.indexOf('--')
-  const area = sep >= 0 ? rest[sep + 1] : rest[rest.length - 1]
-  console.log(JSON.stringify({ applied: apply, items: [{ id: area, outcome: apply ? 'applied' : 'preview', details: {} }] }))
   process.exit(0)
 }
 console.error(JSON.stringify({ error: { code: 'usage', message: 'unexpected: ' + rest.join(' ') } }))
@@ -347,48 +321,19 @@ process.exit(2)
     assert.equal(noteJson.path, 'papers/alpha/NOTES.md')
     assert.equal(noteJson.revision, 'rev-note-1')
 
-    // 5. GET /agentero/api/vault/check handles doctor_issues exit code 1 gracefully as 200 structured findings
-    const checkIssuesRes = await fetch(`${base}/agentero/api/vault/check?area=links&under=notes`, { headers })
-    assert.equal(checkIssuesRes.status, 200)
-    const checkIssues = await checkIssuesRes.json()
-    assert.equal(checkIssues.ok, false)
-    assert.equal(checkIssues.findings.length, 1)
-    assert.equal(checkIssues.findings[0].id, 'links')
-
-    await writeFile(modeFile, JSON.stringify({ vaultHasIssues: false, searchEnabled: true }))
-    const checkCleanRes = await fetch(`${base}/agentero/api/vault/check`, { headers })
-    assert.equal(checkCleanRes.status, 200)
-    const checkClean = await checkCleanRes.json()
-    assert.equal(checkClean.ok, true)
-    assert.deepEqual(checkClean.findings, [])
-
-    // 6. POST /agentero/api/vault/repair preview (--dry-run) and --apply
-    const previewRes = await fetch(`${base}/agentero/api/vault/repair`, {
-      method: 'POST', headers, body: JSON.stringify({ area: 'duplicate-records' }),
-    })
-    assert.equal(previewRes.status, 200)
-    const previewJson = await previewRes.json()
-    assert.equal(previewJson.applied, false)
-    assert.equal(previewJson.items[0].id, 'duplicate-records')
-    assert.equal(previewJson.items[0].outcome, 'preview')
-
-    const applyRes = await fetch(`${base}/agentero/api/vault/repair`, {
-      method: 'POST', headers, body: JSON.stringify({ area: 'aliases', apply: true }),
-    })
-    assert.equal(applyRes.status, 200)
-    const applyJson = await applyRes.json()
-    assert.equal(applyJson.applied, true)
-    assert.equal(applyJson.items[0].outcome, 'applied')
-
     // Direct helper smoke checks
-    const directCheck = await checkVault({ vault, agenteroBin: bin }, { area: 'catalog' }, new Set())
-    assert.equal(directCheck.status, 200)
-    const directRepair = await repairVault({ vault, agenteroBin: bin }, { area: 'annotations', dryRun: true }, new Set())
-    assert.equal(directRepair.status, 200)
     const directNote = await fetchPaperNote({ vault, agenteroBin: bin }, 'papers/alpha', new Set())
     assert.equal(directNote.status, 200)
     const directDl = await downloadPaperPdf({ vault, agenteroBin: bin }, 'papers/alpha', new Set())
     assert.equal(directDl.status, 200)
+
+    // Verify retired vault check / repair routes return 404
+    const removedCheckRes = await fetch(`${base}/agentero/api/vault/check`, { headers })
+    assert.equal(removedCheckRes.status, 404)
+    const removedRepairRes = await fetch(`${base}/agentero/api/vault/repair`, {
+      method: 'POST', headers, body: JSON.stringify({ area: 'aliases' }),
+    })
+    assert.equal(removedRepairRes.status, 404)
 
     // Verify every invoked command passed --no-input
     const loggedArgvs = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line))

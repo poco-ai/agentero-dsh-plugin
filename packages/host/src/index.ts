@@ -14,13 +14,7 @@ import { bookmarkNodesFrom, writePdfBookmarks } from './bookmarks-write.js'
 import {
   analyzePaperAssets,
   changeTag,
-  checkVault,
   fetchPaperNote,
-  repairVault,
-  VAULT_CHECK_AREAS,
-  VAULT_REPAIR_AREAS,
-  type VaultCheckArea,
-  type VaultRepairArea,
   deletePaper,
   ONLINE_SEARCH_SCOPES,
   searchOnlinePapers,
@@ -179,8 +173,6 @@ interface HostSettings {
 
 /** Prefix owned by this plugin. Longer paths under it are answered here. */
 const API_PREFIX = '/agentero/api'
-const VAULT_CHECK_PATH = '/agentero/api/vault/check'
-const VAULT_REPAIR_PATH = '/agentero/api/vault/repair'
 const PAPERS_NOTE_FETCH_PATH = '/agentero/api/papers/note/fetch'
 const VAULT_PATH = '/agentero/api/vault'
 const VAULT_PICK_PATH = '/agentero/api/vault/pick'
@@ -598,14 +590,6 @@ function queryParam(req: IncomingMessage, name: string): string | null {
     return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get(name)
   } catch {
     return null
-  }
-}
-
-function queryParamsAll(req: IncomingMessage, name: string): string[] {
-  try {
-    return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.getAll(name)
-  } catch {
-    return []
   }
 }
 
@@ -2447,67 +2431,6 @@ async function handlePaperNoteFetch(
   sendJson(res, 200, result.payload)
 }
 
-async function handleVaultCheck(
-  settings: HostSettings,
-  req: IncomingMessage,
-  res: ServerResponse,
-  children: Set<ChildProcess>,
-): Promise<void> {
-  if (req.method !== 'GET') {
-    res.statusCode = 405
-    res.setHeader('allow', 'GET')
-    res.end()
-    return
-  }
-  if (!requireVault(settings, res)) return
-  const rawAreas = queryParamsAll(req, 'area')
-    .flatMap(part => part.split(','))
-    .map(part => part.trim())
-    .filter(Boolean)
-  for (const area of rawAreas) {
-    if (!(VAULT_CHECK_AREAS as readonly string[]).includes(area)) {
-      sendJson(res, 400, { error: `invalid check area: ${area}` })
-      return
-    }
-  }
-  const under = queryParam(req, 'under')?.trim() ?? ''
-  const result = await withRequestAbort(res, signal => checkVault(settings, {
-    ...(rawAreas.length > 0 ? { area: rawAreas as VaultCheckArea[] } : {}),
-    ...(under !== '' ? { under } : {}),
-    signal,
-  }, children))
-  if (result.status !== 200) {
-    sendJson(res, result.status, { error: result.error })
-    return
-  }
-  sendJson(res, 200, result.payload)
-}
-
-async function handleVaultRepair(
-  settings: HostSettings,
-  req: IncomingMessage,
-  res: ServerResponse,
-  children: Set<ChildProcess>,
-): Promise<void> {
-  if (!requirePost(req, res) || !requireVault(settings, res)) return
-  const body = await readObject(req, res)
-  if (body === undefined) return
-  const area = typeof body.area === 'string' ? body.area.trim() : ''
-  if (!(VAULT_REPAIR_AREAS as readonly string[]).includes(area)) {
-    sendJson(res, 400, { error: 'invalid repair area' })
-    return
-  }
-  const apply = body.apply === true
-  const dryRun = body.dryRun === true
-  const result = await withRequestAbort(res, signal =>
-    repairVault(settings, { area: area as VaultRepairArea, apply, dryRun, signal }, children))
-  if (result.status !== 200) {
-    sendJson(res, result.status, { error: result.error })
-    return
-  }
-  sendJson(res, 200, result.payload)
-}
-
 async function handleSearchOnline(
   settings: HostSettings,
   req: IncomingMessage,
@@ -2907,14 +2830,6 @@ async function handleApi(
   }
   if (pathname === PAPERS_NOTE_FETCH_PATH) {
     await handlePaperNoteFetch(settings, req, res, children)
-    return
-  }
-  if (pathname === VAULT_CHECK_PATH) {
-    await handleVaultCheck(settings, req, res, children)
-    return
-  }
-  if (pathname === VAULT_REPAIR_PATH) {
-    await handleVaultRepair(settings, req, res, children)
     return
   }
   if (pathname === SEARCH_ONLINE_PATH) {

@@ -3,7 +3,7 @@ import type { CatalogSettings } from './catalog.js'
 import { resolveCliBin } from './cli-install.js'
 import { runCliJson } from './cli-run.js'
 
-/** Local CLI command timeout (search, read, annotations, files, tables, vault). */
+/** Local CLI command timeout (search, read, annotations, files, vault). */
 export const TOOL_CLI_MS = 30_000
 
 /** Network-backed or heavy CLI command timeout (import, download, extract, analyze, online search). */
