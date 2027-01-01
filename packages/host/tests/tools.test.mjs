@@ -39,16 +39,8 @@ const EXPECTED_TOOLS = [
   'agentero_add_annotation',
   'agentero_update_annotation',
   'agentero_remove_annotation',
-  // Research Tables & DuckDB Analytics (5)
-  'agentero_table_query',
-  'agentero_table_upsert',
-  'agentero_table_patch',
-  'agentero_analytics_query',
-  'agentero_analytics_export',
-  // Vault Diagnostics & Translate (4)
+  // Vault Info & Translate (2)
   'agentero_vault_info',
-  'agentero_vault_check',
-  'agentero_vault_repair',
   'agentero_translate',
 ]
 
@@ -107,21 +99,6 @@ if (rest[0] === 'paper' && rest[1] === 'export' && rest.includes('--help')) {
 }
 if (rest[0] === 'search' && behavior.failSearch) {
   console.error(JSON.stringify({ error: { code: 'search_failed', message: 'search index unavailable' } }))
-  process.exit(1)
-}
-if (rest[0] === 'vault' && rest[1] === 'check' && behavior.doctorIssues) {
-  console.error(JSON.stringify({
-    error: {
-      code: 'doctor_issues',
-      message: 'found 2 vault issues',
-      details: {
-        findings: [
-          { area: 'links', severity: 'warning', path: 'notes/a.md', message: 'broken wikilink' },
-          { area: 'catalog', severity: 'error', path: 'papers/orphan', message: 'missing record' },
-        ],
-      },
-    },
-  }))
   process.exit(1)
 }
 if (rest[0] === 'paper' && rest[1] === 'list') {
@@ -387,7 +364,7 @@ test('upgraded core tools: list filters, import --into, read --lines, write_note
   }
 })
 
-test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-log migration, doctor_issues, vault-free calls, translate, and AbortSignal', async () => {
+test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-log migration, vault-free calls, translate, and AbortSignal', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'agentero-tools-new-'))
   try {
     const vault = path.join(dir, 'vault')
@@ -398,7 +375,7 @@ test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-lo
       'utf8',
     )
 
-    const { cliPath, readLog, clearLog } = await createRecordingStubCli(dir, { doctorIssues: true })
+    const { cliPath, readLog, clearLog } = await createRecordingStubCli(dir)
     const { ctx, registered } = createRegistryCtx()
     const dispose = registerAgenteroTools(ctx, { vault, agenteroBin: cliPath }, new Set())
 
@@ -550,64 +527,11 @@ test('all new CLI-backed tools emit exact flags, stdin, --json-input, reading-lo
         'annotation', 'remove', '--if-revision', 'r3', '--', 'papers/nlp/p1', 'm1',
       ])
 
-      // Research tables & DuckDB analytics
-      await clearLog()
-      await registered.get('agentero_table_query').execute({ path: 'data/exp.table.json', field: 'split', equals: '"test"', archived: true, limit: 25 })
-      assert.deepEqual((await readLog())[0].args, [
-        '--vault', vault, '--json', '--no-input',
-        'table', 'query', '--field', 'split', '--equals', '"test"', '--archived', '--limit', '25', '--', 'data/exp.table.json',
-      ])
-
-      await clearLog()
-      const rows = [{ id: 'r1', acc: 0.92 }]
-      await registered.get('agentero_table_upsert').execute({ path: 'data/exp.table.json', rows, ifRevision: '4', requestId: 'u1', dryRun: true })
-      assert.deepEqual((await readLog())[0].args, [
-        '--vault', vault, '--json', '--no-input',
-        'table', 'upsert', '--json-input', JSON.stringify(rows), '--if-revision', '4', '--request-id', 'u1', '--dry-run', '--', 'data/exp.table.json',
-      ])
-
-      await clearLog()
-      const cells = [{ row: 'r1', field: 'acc', value: 0.95 }]
-      await registered.get('agentero_table_patch').execute({ path: 'data/exp.table.json', cells, ifRevision: '5' })
-      assert.deepEqual((await readLog())[0].args, [
-        '--vault', vault, '--json', '--no-input',
-        'table', 'patch', '--json-input', JSON.stringify(cells), '--if-revision', '5', '--', 'data/exp.table.json',
-      ])
-
-      await clearLog()
-      await registered.get('agentero_analytics_query').execute({ sql: 'SELECT COUNT(*) FROM exp', limit: 100 })
-      assert.deepEqual((await readLog())[0].args, [
-        '--vault', vault, '--json', '--no-input',
-        'analytics', 'query', '--limit', '100', '--', 'SELECT COUNT(*) FROM exp',
-      ])
-
-      await clearLog()
-      await registered.get('agentero_analytics_export').execute({ path: 'data/exp.table.json', dest: 'data/exp.parquet' })
-      assert.deepEqual((await readLog())[0].args, [
-        '--vault', vault, '--json', '--no-input',
-        'analytics', 'export', '--', 'data/exp.table.json', 'data/exp.parquet',
-      ])
-
-      // Vault diagnostics (`vault info`, `vault check` with `doctor_issues`, `vault repair` dry-run vs apply)
+      // Vault info (`vault info`)
       await clearLog()
       const vInfo = await registered.get('agentero_vault_info').execute({})
       assert.equal(vInfo.paper_count, 2)
       assert.deepEqual((await readLog())[0].args, ['--vault', vault, '--json', '--no-input', 'vault', 'info'])
-
-      await clearLog()
-      const vCheck = await registered.get('agentero_vault_check').execute({ areas: ['links'], under: 'notes' })
-      assert.equal(vCheck.ok, false)
-      assert.equal(vCheck.findings.length, 2)
-      assert.deepEqual((await readLog())[0].args, ['--vault', vault, '--json', '--no-input', 'vault', 'check', '--area', 'links', '--under', 'notes'])
-
-      await clearLog()
-      const vRepairPreview = await registered.get('agentero_vault_repair').execute({ area: 'aliases' })
-      assert.equal(vRepairPreview.applied, false)
-      const vRepairApply = await registered.get('agentero_vault_repair').execute({ area: 'duplicate-records', apply: true })
-      assert.equal(vRepairApply.applied, true)
-      const repairCalls = await readLog()
-      assert.deepEqual(repairCalls[0].args, ['--vault', vault, '--json', '--no-input', 'vault', 'repair', '--dry-run', '--', 'aliases'])
-      assert.deepEqual(repairCalls[1].args, ['--vault', vault, '--json', '--no-input', 'vault', 'repair', '--apply', '--', 'duplicate-records'])
 
       // AbortSignal propagation (pre-aborted signal fails immediately without hanging)
       const ac = new AbortController()
