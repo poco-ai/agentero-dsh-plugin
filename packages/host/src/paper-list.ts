@@ -358,6 +358,53 @@ const SQLITE_SUPPLEMENT_COLUMNS = [
   'bibtex_key', 'zotero_item_type', 'creators_json',
 ] as const
 
+/**
+ * Highest catalog SQLite schema version this read-only reader understands.
+ * Matches upstream Agentero `v0.22.0` (`SCHEMA_VERSION = 15`); newer schemas
+ * remain readable only when `schema_meta.min_compatible_version <= 15`.
+ */
+export const SUPPORTED_CATALOG_SCHEMA_VERSION = 15
+
+function parseStrictNonNegativeInt(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return undefined
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value <= 0x7fff_ffff ? value : undefined
+}
+
+/**
+ * Mirror upstream `crates/agentero-core/src/sqlite.rs` (`read_schema_version` +
+ * `check_schema_compatibility`) for read-only catalog access.
+ * - Missing `schema_meta` table or `schema_version` row yields version `0` (compatible).
+ * - Invalid `schema_version` returns `false` so callers fall back to CLI.
+ * - When `version > supported`, require `min_compatible_version` in `1..=version`
+ *   and `<= supported`; missing/invalid/out-of-range markers conservatively default
+ *   to `version`.
+ */
+function isCatalogSchemaCompatible(db: DatabaseSync, supported = SUPPORTED_CATALOG_SCHEMA_VERSION): boolean {
+  const tableRow = db.prepare(
+    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta') AS present",
+  ).get() as { present?: unknown } | undefined
+  if (Number(tableRow?.present) !== 1) return true
+
+  const versionRow = db.prepare(
+    "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+  ).get() as { value?: unknown } | undefined
+  if (versionRow === undefined) return true
+
+  const version = parseStrictNonNegativeInt(versionRow.value)
+  if (version === undefined) return false
+  if (version <= supported) return true
+
+  const minRow = db.prepare(
+    "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'",
+  ).get() as { value?: unknown } | undefined
+  const parsedMin = minRow !== undefined ? parseStrictNonNegativeInt(minRow.value) : undefined
+  const minimum = parsedMin !== undefined && parsedMin >= 1 && parsedMin <= version
+    ? parsedMin
+    : version
+  return minimum <= supported
+}
+
 export function readCatalogSupplements(vault: string): Map<string, SqliteSupplement> {
   const map = new Map<string, SqliteSupplement>()
   if (vault.trim() === '') return map
@@ -365,6 +412,7 @@ export function readCatalogSupplements(vault: string): Map<string, SqliteSupplem
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(dbFile, { readOnly: true })
+    if (!isCatalogSchemaCompatible(db)) return map
     const columns = new Set(
       (db.prepare('PRAGMA table_info(papers)').all() as Array<{ name?: unknown }>)
         .map(row => (typeof row.name === 'string' ? row.name : ''))

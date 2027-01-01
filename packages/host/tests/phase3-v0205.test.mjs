@@ -20,7 +20,7 @@ import { cliStatus, supportsPaperSearch } from '../lib/cli-install.js'
 import { collectPages, pagedCommand, runAgentero, runCliJson } from '../lib/cli-run.js'
 import { HOST_PACKAGE_VERSION, hostUserAgent, RECOMMENDED_CLI_VERSION } from '../lib/cli-version.js'
 import { apply as applyHost } from '../lib/index.js'
-import { queryEnrichedPapers, readCatalogSupplements } from '../lib/paper-list.js'
+import { queryEnrichedPapers, readCatalogSupplements, SUPPORTED_CATALOG_SCHEMA_VERSION } from '../lib/paper-list.js'
 import { getPaperReferences } from '../lib/pdf-citations.js'
 import {
   migrateReadingLogPaths,
@@ -421,6 +421,90 @@ test('paper-list.ts dynamically probes SQLite columns so partial schemas degrade
     assert.equal(enriched.exportRecords[0].bibtexKey, 'smith2026partial')
   } finally {
     await rm(vault, { recursive: true, force: true })
+  }
+})
+
+test('readCatalogSupplements checks schema_meta.schema_version and min_compatible_version before querying papers', async () => {
+  assert.equal(SUPPORTED_CATALOG_SCHEMA_VERSION, 15)
+
+  const cases = [
+    { name: 'no schema_meta table (legacy default 0)', meta: undefined, expectSupp: true },
+    { name: 'empty schema_meta table (missing schema_version yields 0)', meta: [], expectSupp: true },
+    { name: 'exact supported v15', meta: [['schema_version', '15'], ['min_compatible_version', '15']], expectSupp: true },
+    { name: 'newer v16 with min_compatible_version=15', meta: [['schema_version', '16'], ['min_compatible_version', '15']], expectSupp: true },
+    { name: 'newer v16 without min_compatible_version', meta: [['schema_version', '16']], expectSupp: false },
+    { name: 'newer v17 with min_compatible_version=16', meta: [['schema_version', '17'], ['min_compatible_version', '16']], expectSupp: false },
+    { name: 'newer v16 with out-of-range min_compatible_version=0', meta: [['schema_version', '16'], ['min_compatible_version', '0']], expectSupp: false },
+    { name: 'newer v16 with out-of-range min_compatible_version=99', meta: [['schema_version', '16'], ['min_compatible_version', '99']], expectSupp: false },
+    { name: 'newer v16 with invalid min_compatible_version', meta: [['schema_version', '16'], ['min_compatible_version', 'abc']], expectSupp: false },
+    { name: 'invalid schema_version string', meta: [['schema_version', '15abc']], expectSupp: false },
+    { name: 'negative schema_version', meta: [['schema_version', '-1']], expectSupp: false },
+  ]
+
+  for (const tc of cases) {
+    const vault = await mkdtemp(path.join(tmpdir(), 'agentero-sqlite-schema-'))
+    try {
+      await mkdir(path.join(vault, '.agentero'), { recursive: true })
+      const db = new DatabaseSync(path.join(vault, '.agentero', 'catalog.sqlite'))
+      db.exec(`
+        CREATE TABLE papers (
+          path TEXT PRIMARY KEY,
+          authors_json TEXT,
+          date TEXT,
+          publication TEXT,
+          doi TEXT,
+          arxiv_id TEXT,
+          status TEXT,
+          abstract TEXT,
+          citation_count INTEGER
+        );
+        INSERT INTO papers (path, authors_json, date, publication, doi, arxiv_id, status, abstract, citation_count)
+        VALUES ('papers/p1', '["SQLite Author"]', '2026', 'NeurIPS', '', '', '', 'SQLite abstract', 42);
+      `)
+      if (tc.meta !== undefined) {
+        db.exec('CREATE TABLE schema_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);')
+        const insert = db.prepare('INSERT INTO schema_meta (key, value) VALUES (?, ?)')
+        for (const [key, value] of tc.meta) insert.run(key, value)
+      }
+      db.close()
+
+      const supps = readCatalogSupplements(vault)
+      assert.equal(supps.has('papers/p1'), tc.expectSupp, tc.name)
+
+      // When incompatible, queryEnrichedPapers must fall back cleanly to CLI `paper get`
+      if (!tc.expectSupp) {
+        let getCalls = 0
+        const call = async (args) => {
+          if (args[0] === 'paper' && args[1] === 'list') {
+            return {
+              ok: true,
+              raw: '{}',
+              data: {
+                items: [{ id: 'p1', path: 'papers/p1', title: 'Fallback Paper', state: 'unread', tags: [], revision: 'rev-1' }],
+                next_cursor: null,
+              },
+            }
+          }
+          if (args[0] === 'paper' && args[1] === 'get') {
+            getCalls += 1
+            return {
+              ok: true,
+              raw: '{}',
+              data: { authors: ['CLI Author'], date: '2025', venue: 'ICLR', doi: '', arxiv: '', status: '', abstract: 'CLI abstract' },
+            }
+          }
+          return { ok: true, raw: '{}', data: { items: [], next_cursor: null } }
+        }
+        const enriched = await queryEnrichedPapers(call, vault)
+        assert.ok(enriched.ok, tc.name)
+        assert.equal(getCalls, 1, `${tc.name}: expected CLI paper get fallback`)
+        assert.deepEqual(enriched.rows[0].authors, ['CLI Author'], tc.name)
+        assert.equal(enriched.rows[0].venue, 'ICLR', tc.name)
+        assert.equal(enriched.rows[0].citationCount, undefined, tc.name)
+      }
+    } finally {
+      await rm(vault, { recursive: true, force: true })
+    }
   }
 })
 
