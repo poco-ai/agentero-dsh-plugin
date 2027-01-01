@@ -53,6 +53,15 @@ export async function supportsExtendedExport(bin: string): Promise<boolean> {
 export async function supportsPaperSearch(bin: string): Promise<boolean> {
   return probeHelpFlags('paperSearch', bin, ['paper', 'search', '--help'], ['--scope', '--limit'])
 }
+
+export async function supportsPaperProperty(bin: string): Promise<boolean> {
+  return probeHelpFlags(
+    'paperProperty',
+    bin,
+    ['paper', 'property', 'set', '--help'],
+    ['--create-option', '--clear', '--if-revision', '--request-id'],
+  )
+}
 const LATEST_TTL_MS = 10 * 60_000
 
 let latest: { version: string, at: number } | undefined
@@ -68,6 +77,8 @@ export interface CliStatus {
   extendedExport: boolean
   /** True when the CLI supports multi-source `paper search` (`--scope`, `--limit`). */
   paperSearch?: boolean
+  /** True when the CLI supports `paper property` (`list`, `create`, `set`). */
+  paperProperty?: boolean
   /** Oldest CLI this plugin can drive. */
   minimumVersion: string
   /** Executable the Host runs when `available`. */
@@ -551,15 +562,20 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
         ? { version: managedVersion, bin: managedPath, source: 'managed' }
         : null
   const shimPath = managedShimPath()
-  const [extendedExport, paperSearch] = resolved !== null
-    ? await Promise.all([supportsExtendedExport(resolved.bin), supportsPaperSearch(resolved.bin)])
-    : [false, false]
+  const [extendedExport, paperSearch, paperProperty] = resolved !== null
+    ? await Promise.all([
+      supportsExtendedExport(resolved.bin),
+      supportsPaperSearch(resolved.bin),
+      supportsPaperProperty(resolved.bin),
+    ])
+    : [false, false, false]
   return {
     available: resolved !== null,
     supported: resolved !== null && isSupportedVersion(resolved.version),
     version: resolved?.version ?? null,
     extendedExport,
     paperSearch,
+    paperProperty,
     minimumVersion: MIN_CLI_VERSION,
     bin: resolved?.bin ?? null,
     source: resolved?.source ?? null,
