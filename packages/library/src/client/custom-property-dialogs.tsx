@@ -58,6 +58,8 @@ export function CustomPropertyDialog({
   onSave: (nextList: CustomPropertyDef[]) => Promise<boolean>
 }): ReactNode {
   const open = draft !== null
+  const isCliManaged = draft?.mode === 'edit' && draft.property.source === 'cli'
+  const hasCliProperties = existingProperties.some(prop => prop.source === 'cli')
   const [name, setName] = useState('')
   const [type, setType] = useState<CustomPropertyType>('text')
   const [optionsText, setOptionsText] = useState('')
@@ -78,21 +80,36 @@ export function CustomPropertyDialog({
   }, [draft])
 
   const submit = async (): Promise<void> => {
-    if (draft === null || saving || name.trim() === '') return
+    if (draft === null || saving || isCliManaged || name.trim() === '') return
     setSaving(true)
     const options = type === 'select' ? parseOptionsInput(optionsText) : undefined
     let nextList: CustomPropertyDef[]
     if (draft.mode === 'edit') {
       nextList = existingProperties.map(item =>
         item.id === draft.property.id
-          ? { id: item.id, name: name.trim(), type, ...(options && options.length > 0 ? { options } : {}) }
+          ? {
+            id: item.id,
+            name: name.trim(),
+            type,
+            ...(options && options.length > 0 ? { options } : {}),
+            ...(item.source !== undefined ? { source: item.source } : {}),
+          }
           : item,
       )
     } else {
       const id = createPropertyId(name.trim(), existingProperties.map(p => p.id))
+      const source = hasCliProperties
+        ? (type === 'select' || type === 'text' ? 'cli' : 'local')
+        : undefined
       nextList = [
         ...existingProperties,
-        { id, name: name.trim(), type, ...(options && options.length > 0 ? { options } : {}) },
+        {
+          id,
+          name: name.trim(),
+          type,
+          ...(options && options.length > 0 ? { options } : {}),
+          ...(source !== undefined ? { source } : {}),
+        },
       ]
     }
     try {
@@ -143,7 +160,7 @@ export function CustomPropertyDialog({
               <Input
                 autoFocus
                 value={name}
-                disabled={saving}
+                disabled={saving || isCliManaged}
                 placeholder={t('propertyNamePlaceholder')}
                 onChange={(e) => { setName(e.target.value) }}
                 className='h-7 text-xs'
@@ -161,7 +178,7 @@ export function CustomPropertyDialog({
                       key={choice}
                       type='button'
                       aria-pressed={active}
-                      disabled={saving}
+                      disabled={saving || isCliManaged}
                       onClick={() => { setType(choice) }}
                       className={cn(
                         controlReset,
@@ -182,7 +199,7 @@ export function CustomPropertyDialog({
                 <span className='text-muted-foreground'>{t('propertyOptions')}</span>
                 <Input
                   value={optionsText}
-                  disabled={saving}
+                  disabled={saving || isCliManaged}
                   placeholder={t('propertyOptionsPlaceholder')}
                   onChange={(e) => { setOptionsText(e.target.value) }}
                   className='h-7 text-xs'
@@ -190,11 +207,19 @@ export function CustomPropertyDialog({
               </label>
             ) : null}
 
+            {isCliManaged ? (
+              <p className='m-0 text-caption text-muted-foreground'>{t('propertyManagedInDesktop')}</p>
+            ) : hasCliProperties && draft?.mode === 'create' ? (
+              <p className='m-0 text-caption text-muted-foreground'>
+                {t(type === 'select' || type === 'text' ? 'propertySyncDesktopHint' : 'propertyLocalOnlyHint')}
+              </p>
+            ) : null}
+
             <div className='flex items-center justify-end gap-2 pt-1'>
               <Button type='button' variant='outline' size='sm' disabled={saving} onClick={onClose}>
                 {t('cancel')}
               </Button>
-              <Button type='submit' size='sm' disabled={saving || name.trim() === ''}>
+              <Button type='submit' size='sm' disabled={saving || isCliManaged || name.trim() === ''}>
                 {saving ? <Loader2 className='size-3.5 animate-spin' aria-hidden /> : null}
                 {t(draft?.mode === 'edit' ? 'saveChanges' : 'create')}
               </Button>
@@ -285,16 +310,26 @@ export function LibraryColumnSettingsPopover({
             <div className='flex flex-col gap-1'>
               {customProperties.map((prop) => {
                 const Icon = TYPE_ICONS[prop.type]
+                const cliManaged = prop.source === 'cli'
+                const showSourceBadge = customProperties.some(item => item.source === 'cli') && prop.source !== undefined
                 return (
                   <div key={prop.id} className='flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-muted/60'>
                     <Icon className='size-3.5 shrink-0 text-muted-foreground' aria-hidden />
                     <span className='min-w-0 flex-1 truncate'>{prop.name}</span>
+                    {showSourceBadge ? (
+                      <span
+                        data-property-source={prop.source}
+                        className='shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] leading-none text-muted-foreground'
+                      >
+                        {t(cliManaged ? 'propertySourceDesktop' : 'propertySourceLocal')}
+                      </span>
+                    ) : null}
                     <button
                       type='button'
-                      disabled={busy}
+                      disabled={busy || cliManaged}
                       className={controlButtonClass('size-5')}
                       aria-label={`${t('editPropertyColumn')}: ${prop.name}`}
-                      title={t('editPropertyColumn')}
+                      title={cliManaged ? t('propertyManagedInDesktop') : t('editPropertyColumn')}
                       onClick={() => {
                         setOpen(false)
                         onOpenEditProperty(prop)
@@ -304,10 +339,10 @@ export function LibraryColumnSettingsPopover({
                     </button>
                     <button
                       type='button'
-                      disabled={busy}
+                      disabled={busy || cliManaged}
                       className={controlButtonClass('size-5 hover:text-destructive')}
                       aria-label={`${t('deletePropertyColumn')}: ${prop.name}`}
-                      title={t('deletePropertyColumn')}
+                      title={cliManaged ? t('propertyManagedInDesktop') : t('deletePropertyColumn')}
                       onClick={() => { onDeleteProperty(prop) }}
                     >
                       <Trash2 className='size-3' aria-hidden />

@@ -28,11 +28,14 @@ export type CustomPropertyType = 'text' | 'number' | 'select' | 'checkbox' | 'ur
 
 export const CUSTOM_PROPERTY_TYPES: readonly CustomPropertyType[] = ['text', 'number', 'select', 'checkbox', 'url']
 
+export type CustomPropertySource = 'cli' | 'local'
+
 export interface CustomPropertyDef {
   id: string
   name: string
   type: CustomPropertyType
   options?: string[]
+  source?: CustomPropertySource
 }
 
 export interface VenueMetrics {
@@ -60,6 +63,8 @@ export interface PaperUpdatePatch {
   state?: 'read' | 'unread'
   abstract?: string
   customProperties?: Record<string, unknown>
+  createOption?: boolean
+  requestId?: string
 }
 
 export interface TrashItem {
@@ -832,7 +837,17 @@ export function customPropertiesFrom(body: unknown): CustomPropertyDef[] {
     const options = Array.isArray(item.options)
       ? item.options.filter((opt): opt is string => typeof opt === 'string' && opt.trim() !== '').map(opt => opt.trim())
       : undefined
-    out.push(options !== undefined && options.length > 0 ? { id, name, type, options } : { id, name, type })
+    const rawSource = text(item, 'source')
+    const source: CustomPropertySource | undefined = rawSource === 'cli' || rawSource === 'local'
+      ? rawSource
+      : undefined
+    out.push({
+      id,
+      name,
+      type,
+      ...(options !== undefined && options.length > 0 ? { options } : {}),
+      ...(source !== undefined ? { source } : {}),
+    })
   }
   return out
 }
