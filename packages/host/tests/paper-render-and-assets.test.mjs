@@ -3,9 +3,12 @@ import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { analyzePaperAssets } from '../lib/catalog.js'
 import { cliStatus, supportsPaperRender } from '../lib/cli-install.js'
+import { isPaperAssetManifestPath, listPaperNotes, listVaultNoteTree, listVaultNotes } from '../lib/notes-files.js'
 import { getPaperRegions, resolveSafeRegionImage } from '../lib/pdf-citations.js'
 import { registerTools } from '../lib/tools.js'
+import { buildVaultGraphSnapshot } from '../lib/vault-graph.js'
 import { readNoteAsset } from '../lib/wiki-notes.js'
 
 const TINY_PNG = Buffer.from(
@@ -243,6 +246,85 @@ test('categorized region images resolve safely within vault boundaries and serve
     assert.equal(escapedAsset.status, 404)
     const traversalAsset = await readNoteAsset(vault, 'papers/atlas/images/figures/../../../../secret.png')
     assert.equal(traversalAsset.status, 404)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('.paper-md-assets.json is hidden from vault/note listings, file list tool, and graph scans, and untouched by paper analyze refresh', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agentero-manifest-protect-'))
+  try {
+    const vault = path.join(dir, 'vault')
+    const paperDir = path.join(vault, 'papers', 'atlas')
+    const manifestPath = path.join(paperDir, 'source', '.paper-md-assets.json')
+    const manifestBody = JSON.stringify({ version: 1, owned: ['images/figures/fig-1.png'] }, null, 2) + '\n'
+    await mkdir(path.join(vault, 'notes'), { recursive: true })
+    await mkdir(path.join(paperDir, 'source'), { recursive: true })
+    await writeFile(path.join(vault, 'notes', 'hello.md'), '# Hello\n\nBody.\n', 'utf8')
+    await writeFile(path.join(vault, 'notes', '.paper-md-assets.json'), manifestBody, 'utf8')
+    await writeFile(path.join(paperDir, 'NOTES.md'), '# Atlas Notes\n', 'utf8')
+    await writeFile(path.join(paperDir, 'PAPER.md'), '---\ntitle: Atlas\n---\n\nOriginal body\n', 'utf8')
+    await writeFile(path.join(paperDir, '.paper-md-assets.json'), manifestBody, 'utf8')
+    await writeFile(manifestPath, manifestBody, 'utf8')
+
+    assert.equal(isPaperAssetManifestPath('.paper-md-assets.json'), true)
+    assert.equal(isPaperAssetManifestPath('papers/atlas/source/.paper-md-assets.json'), true)
+    assert.equal(isPaperAssetManifestPath('papers/atlas/source/layout.json'), false)
+
+    // Note listings hide manifest
+    const notes = await listVaultNotes(vault)
+    assert.deepEqual(notes.map(n => n.path), ['notes/hello.md'])
+    const noteTree = await listVaultNoteTree(vault)
+    assert.deepEqual(noteTree.notes.map(n => n.path), ['notes/hello.md'])
+    const paperNotes = await listPaperNotes(vault, 'papers/atlas')
+    assert.deepEqual(paperNotes.notes.map(n => n.name), ['NOTES.md'])
+
+    // Graph scan hides manifest
+    const missingCli = path.join(dir, 'no-cli')
+    const graph = await buildVaultGraphSnapshot(vault, { vault, agenteroBin: missingCli }, new Set())
+    assert.ok(graph.nodes.every(n => !String(n.path ?? n.id).includes('paper-md-assets')))
+
+    // agentero_list_files filters manifest even when hidden=true, and analyzePaperAssets leaves it untouched
+    const cliBin = await writeExecutable(
+      path.join(dir, 'stub.mjs'),
+      `#!/usr/bin/env node
+import fs from 'node:fs'
+import path from 'node:path'
+const args = process.argv.slice(2)
+if (args.includes('file') && args.includes('list')) {
+  console.log(JSON.stringify({
+    items: [
+      { path: 'papers/atlas/source/layout.json', name: 'layout.json', kind: 'file' },
+      { path: 'papers/atlas/source/.paper-md-assets.json', name: '.paper-md-assets.json', kind: 'file' },
+      { path: 'papers/atlas/NOTES.md', name: 'NOTES.md', kind: 'file' },
+    ],
+    next_cursor: null,
+  }))
+  process.exit(0)
+}
+if (args.includes('paper') && args.includes('analyze')) {
+  const vault = args[args.indexOf('--vault') + 1]
+  fs.writeFileSync(path.join(vault, 'papers', 'atlas', 'PAPER.md'), 'Refreshed body without frontmatter\\n', 'utf8')
+  console.log(JSON.stringify({ partial: false, assets: [{ id: 'body', outcome: 'available' }] }))
+  process.exit(0)
+}
+process.exit(2)
+`,
+    )
+    const { ctx, registered } = createRegistryCtx()
+    const dispose = registerTools(ctx, { vault, agenteroBin: cliBin }, new Set())
+    try {
+      const listed = await registered.get('agentero_list_files').execute({ path: 'papers/atlas/source', hidden: true })
+      assert.deepEqual(listed.items.map(i => i.name), ['layout.json', 'NOTES.md'])
+    } finally {
+      dispose()
+    }
+
+    const analyzed = await analyzePaperAssets({ vault, agenteroBin: cliBin }, 'papers/atlas', true, new Set())
+    assert.equal(analyzed.status, 200)
+    assert.equal(await readFile(manifestPath, 'utf8'), manifestBody)
+    const refreshedPaperMd = await readFile(path.join(paperDir, 'PAPER.md'), 'utf8')
+    assert.match(refreshedPaperMd, /^---\ntitle: Atlas\n---/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

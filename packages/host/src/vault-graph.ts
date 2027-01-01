@@ -9,7 +9,7 @@ import {
   normalizeTitleKey,
   type CatalogSettings,
 } from './catalog.js'
-import { within } from './notes-files.js'
+import { isPaperAssetManifestPath, within } from './notes-files.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { pickMainPdfFilename } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -923,7 +923,7 @@ async function scanStandaloneNotes(vaultReal: string): Promise<ScannedMarkdownDo
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || isPaperAssetManifestPath(entry.name)) continue
       const fullLex = path.join(dirReal, entry.name)
       let real: string
       try {
@@ -978,7 +978,7 @@ async function scanPaperNotes(
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || isPaperAssetManifestPath(entry.name)) continue
       const fullLex = path.join(dirReal, entry.name)
       let real: string
       try {
