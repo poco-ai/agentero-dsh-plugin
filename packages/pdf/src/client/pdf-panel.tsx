@@ -33,10 +33,11 @@ import { TranslateCard } from './translate-card'
 import {
   FALLBACK_TRANSLATE_CONFIG,
   targetLangLabel,
-  translationIdentity,
+  translationLanguageIdentity,
   type PdfVariant,
   type TranslateConfig,
   type TranslateConfigPatch,
+  type TranslateResponseMeta,
 } from './translate-config'
 import { IDLE_EXPORT_STATUS, type PdfExportStatus } from './translate-controls'
 import {
@@ -161,6 +162,13 @@ export interface PdfInjected {
   ) => Promise<{ path: string }>
   /** Translate one passage; rejects with the host error message. */
   translate: (text: string, signal?: AbortSignal, options?: TranslateOptions) => Promise<string>
+  /** Optional rich translate endpoint returning cache provenance metadata. */
+  translateRich?: (
+    text: string,
+    options: { to?: string, signal?: AbortSignal, noCache?: boolean, stageId?: string, reuseAcrossProviders?: boolean },
+  ) => Promise<TranslateResponseMeta>
+  commitTranslateStage?: (stageId: string) => Promise<void>
+  discardTranslateStage?: (stageId: string) => Promise<void>
   /** Active engine, target language and the engines the reader may switch to. */
   loadTranslateConfig: () => Promise<TranslateConfig>
   saveTranslateConfig: (patch: TranslateConfigPatch) => Promise<TranslateConfig>
@@ -274,6 +282,9 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
     ask,
     saveBookmarks,
     translate,
+    translateRich,
+    commitTranslateStage,
+    discardTranslateStage,
     loadLayout,
     loadOcrLayout,
     loadRegions,
@@ -439,7 +450,14 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
     (text: string, signal?: AbortSignal) => translate(text, signal, { to: targetLang }),
     [translate, targetLang],
   )
-  const identity = paperPath === '' || !configReady || !fingerprint ? '' : translationIdentity(docScope, config)
+  const translatePassageRich = useMemo(() => {
+    if (translateRich === undefined) return undefined
+    return (
+      text: string,
+      options: { signal?: AbortSignal, noCache?: boolean, stageId?: string, reuseAcrossProviders?: boolean },
+    ) => translateRich(text, { ...options, to: targetLang })
+  }, [translateRich, targetLang])
+  const identity = paperPath === '' || !configReady || !fingerprint ? '' : translationLanguageIdentity(docScope, targetLang)
   const snapshot = useTranslationSnapshot(identity)
   const sync = useMemo(() => createCompareSync(), [docScope, mode === 'compare'])
   const orientation = compareOrientation(areaWidth)
@@ -759,7 +777,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
     const controller = new AbortController()
     exportAbortRef.current = controller
     const { signal } = controller
-    const exportId = identity !== '' ? identity : translationIdentity(docScope, config)
+    const exportId = identity !== '' ? identity : translationLanguageIdentity(docScope, targetLang)
     const filename = translatedPdfFilename(paperPath, targetLang)
 
     setExportStatus({
@@ -1307,6 +1325,11 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
                 saveBookmarks={(nodes) => saveBookmarks(paperPath, nodes)}
                 outlineOpen={activeLeftPanel === 'outline'}
                 translate={translateText}
+                translateRich={translatePassageRich}
+                activeProvider={config.provider}
+                activeModel={config.model}
+                onCommitStage={commitTranslateStage}
+                onDiscardStage={discardTranslateStage}
                 loadLayout={loadLayout}
                 loadOcrLayout={loadOcrLayout}
                 translationIdentity={identity}
@@ -1415,6 +1438,8 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
               live: mode === 'translated' || liveCompare,
               onPause: () => { snapshot.run?.pause() },
               onRetry: () => { snapshot.run?.retry() },
+              onRetranslateStale: () => { snapshot.run?.startRetranslate() },
+              onCancelRetranslate: () => { snapshot.run?.cancelRetranslate() },
               config,
               configError,
               onPatchConfig: patchConfig,

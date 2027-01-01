@@ -5,6 +5,7 @@ import { Button } from './button'
 import { cn } from './cn'
 import { PDF_CHROME_CHIP } from './pdf-chrome-surface'
 import {
+  PdfTranslateStaleButton,
   PdfViewModeSwitch,
   TranslateMenu,
   TranslateProgress,
@@ -31,6 +32,8 @@ export interface PdfToolbarTranslation {
   live: boolean
   onPause: () => void
   onRetry: () => void
+  onRetranslateStale?: () => void
+  onCancelRetranslate?: () => void
   config: TranslateConfig
   configError: string
   onPatchConfig: (patch: { targetLang?: string, provider?: string, presetId?: string }) => Promise<void>
@@ -79,9 +82,22 @@ export function PdfToolbar({
               snapshot={translation.snapshot}
               onPause={translation.onPause}
               onRetry={translation.onRetry}
+              onCancelRetranslate={translation.onCancelRetranslate}
               t={t}
             />
           ) : null}
+          {translation.mode !== 'original'
+            && translation.live
+            && !translation.snapshot.running
+            && !translation.snapshot.retranslating
+            && translation.snapshot.staleProvider
+            && translation.onRetranslateStale !== undefined ? (
+              <PdfTranslateStaleButton
+                mixed={translation.snapshot.mixedProvider}
+                onClick={translation.onRetranslateStale}
+                t={t}
+              />
+            ) : null}
           <PdfViewModeSwitch mode={translation.mode} onSelect={translation.onSelectMode} t={t} />
           <TranslateMenu
             config={translation.config}

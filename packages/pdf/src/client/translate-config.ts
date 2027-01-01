@@ -128,6 +128,50 @@ export function translationIdentity(paperKey: string, config: Pick<TranslateConf
   return [paperKey, config.targetLang, config.provider, config.presetId ?? '', config.model].join('\u0000')
 }
 
+/**
+ * Language-scoped identity shared across providers for the same paper and
+ * target language, enabling cross-provider cache reuse with provenance checks.
+ */
+export function translationLanguageIdentity(paperKey: string, targetLang: string): string {
+  return [paperKey, 'lang', targetLang].join('\u0000')
+}
+
+/** Provider/model provenance key used to compare cached entries against the active engine. */
+export function translationProviderKey(config: Pick<TranslateConfig, 'provider' | 'model' | 'presetId'>): string {
+  return [config.provider, config.presetId ?? '', config.model].join('\u0000')
+}
+
+export interface TranslateResponseMeta {
+  text: string
+  provider?: string
+  model?: string
+  cached?: boolean
+  staleProvider?: boolean
+  cachedProvider?: string
+  cachedModel?: string
+  mixed?: boolean
+}
+
+export function parseTranslateResponse(body: unknown): TranslateResponseMeta | undefined {
+  const raw = record(record(body)?.data) ?? record(body)
+  const translated = text(raw?.text)
+  if (raw === undefined || translated.trim() === '') return undefined
+  const provider = text(raw.provider)
+  const model = text(raw.model)
+  const cachedProvider = text(raw.cachedProvider)
+  const cachedModel = text(raw.cachedModel)
+  return {
+    text: translated,
+    ...(provider === '' ? {} : { provider }),
+    ...(model === '' ? {} : { model }),
+    ...(typeof raw.cached === 'boolean' ? { cached: raw.cached } : {}),
+    ...(typeof raw.staleProvider === 'boolean' ? { staleProvider: raw.staleProvider } : {}),
+    ...(cachedProvider === '' ? {} : { cachedProvider }),
+    ...(cachedModel === '' ? {} : { cachedModel }),
+    ...(raw.mixed === true ? { mixed: true } : {}),
+  }
+}
+
 export function targetLangLabel(code: string): string {
   return TARGET_LANGS.find(lang => lang.code === code)?.label ?? code
 }
