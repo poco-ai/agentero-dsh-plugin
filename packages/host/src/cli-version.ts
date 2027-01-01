@@ -9,11 +9,13 @@ export const MIN_CLI_VERSION = '0.18.0'
 
 /**
  * Advisory target version for full feature parity.
+ * Upstream retired `table`, `analytics`, and `vault check/repair` in v0.21.0
+ * and added `paper property` / `schema_meta` compatibility checks through v0.22.0.
  * Extended `paper export` (`--folder`/`--style`/`--flat`) shipped in 0.20.4;
  * `paper search`, structured `paper download` failure hints, `--fields`, and
  * `--dry-run` shipped in 0.20.5. Probe optional capabilities independently.
  */
-export const RECOMMENDED_CLI_VERSION = '0.20.5'
+export const RECOMMENDED_CLI_VERSION = '0.22.0'
 
 const require = createRequire(import.meta.url)
 
