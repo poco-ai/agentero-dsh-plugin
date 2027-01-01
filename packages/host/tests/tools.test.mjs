@@ -22,6 +22,9 @@ const EXPECTED_TOOLS = [
   'agentero_get_paper',
   'agentero_update_paper',
   'agentero_tag_paper',
+  'agentero_paper_property_list',
+  'agentero_paper_property_create',
+  'agentero_paper_property_set',
   'agentero_paper_relations',
   'agentero_paper_regions',
   'agentero_download_paper',
@@ -95,6 +98,10 @@ if (rest[0] === 'paper' && rest[1] === 'search' && rest.includes('--help')) {
 }
 if (rest[0] === 'paper' && rest[1] === 'export' && rest.includes('--help')) {
   console.log('Usage: agentero paper export [OPTIONS]\\n  --format <format>\\n  --style <style>\\n  --paper <paper>\\n  --folder <folder>\\n  --flat\\n  --tag <tag>\\n  --output <output>')
+  process.exit(0)
+}
+if (rest[0] === 'paper' && rest[1] === 'property' && rest[2] === 'set' && rest.includes('--help')) {
+  console.log('Usage: agentero paper property set [OPTIONS] <paper> <property> [value]\\n  --create-option\\n  --clear\\n  --if-revision <rev>\\n  --request-id <key>')
   process.exit(0)
 }
 if (rest[0] === 'search' && behavior.failSearch) {

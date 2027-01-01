@@ -340,7 +340,7 @@ export async function saveSyncedPropertiesSchema(
   const localIds = new Set(existingLocal.map(col => col.id))
 
   const toCreate: CustomPropertyColumn[] = []
-  const nextLocal: CustomPropertyColumn[] = []
+  const incomingLocal: CustomPropertyColumn[] = []
 
   for (const col of incoming) {
     if (cliIds.has(col.id) || cliNames.has(col.name.toLowerCase())) {
@@ -352,7 +352,26 @@ export async function saveSyncedPropertiesSchema(
       toCreate.push(col)
       continue
     }
-    nextLocal.push(col)
+    incomingLocal.push(col)
+  }
+
+  // Keep shadowed legacy entries that were deduplicated out of the CLI-merged view
+  // so creating/editing unrelated columns never deletes legacy data in place.
+  const incomingLocalById = new Map(incomingLocal.map(col => [col.id, col]))
+  const nextLocal: CustomPropertyColumn[] = []
+  for (const existing of existingLocal) {
+    if (cliIds.has(existing.id) || cliNames.has(existing.name.toLowerCase())) {
+      nextLocal.push(existing)
+      continue
+    }
+    const replacement = incomingLocalById.get(existing.id)
+    if (replacement !== undefined) {
+      nextLocal.push(replacement)
+      incomingLocalById.delete(existing.id)
+    }
+  }
+  for (const remaining of incomingLocalById.values()) {
+    nextLocal.push(remaining)
   }
 
   const updatedCliItems = [...listed.items]

@@ -124,6 +124,20 @@ test('custom properties parse schema, generate safe unique ids, and format inlin
 
   const [row] = papersFrom({ items: [{ id: 'p1', customProperties: { priority: 'High', done: true } }] })
   assert.deepEqual(row.customProperties, { priority: 'High', done: true })
+
+  const synced = customPropertiesFrom({
+    mode: 'cli',
+    properties: [
+      { id: 'prop_dir', name: 'Direction', type: 'select', options: ['Planning'], source: 'cli' },
+      { id: 'rating', name: 'Rating', type: 'number', source: 'local' },
+      { id: 'legacy', name: 'Legacy', type: 'text', source: 'bogus' },
+    ],
+  })
+  assert.deepEqual(synced, [
+    { id: 'prop_dir', name: 'Direction', type: 'select', options: ['Planning'], source: 'cli' },
+    { id: 'rating', name: 'Rating', type: 'number', source: 'local' },
+    { id: 'legacy', name: 'Legacy', type: 'text' },
+  ])
 })
 
 test('author input parser supports comma, newline, semicolon, and CJK separators', () => {
