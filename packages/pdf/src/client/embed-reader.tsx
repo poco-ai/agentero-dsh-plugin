@@ -68,7 +68,7 @@ import {
   SourceSentencePairingOverlay,
 } from './translation/page-overlay'
 import type { SentenceHoverBus } from './translation/sentence-pairing'
-import { usePageTranslation, type TranslatedPage } from './translation/use-page-translation'
+import { usePageTranslation, type RichTranslate, type TranslatedPage } from './translation/use-page-translation'
 import {
   PDF_PAGE_RASTER_DARK_CLASS,
   PDF_PAPER_SHELL_CLASS,
@@ -118,6 +118,13 @@ export interface EmbedReaderProps {
   outlineOpen?: boolean
   /** Translate one paragraph through the host. */
   translate: (text: string, signal?: AbortSignal) => Promise<string>
+  /** Optional rich translator returning provenance and supporting staged retranslation. */
+  translateRich?: RichTranslate
+  /** Active translation provider/model used to flag stale cached translations. */
+  activeProvider?: string
+  activeModel?: string
+  onCommitStage?: (stageId: string) => Promise<void>
+  onDiscardStage?: (stageId: string) => Promise<void>
   loadLayout: (ref: string, signal?: AbortSignal) => Promise<unknown>
   /** Optional OCR layout loader for scanned PDF text-layer projection (`source/layout-index.json` / CLI regions). */
   loadOcrLayout?: (ref: string, signal?: AbortSignal) => Promise<unknown>
@@ -556,6 +563,11 @@ function ReaderChrome(props: ReaderChromeProps): ReactNode {
     engine,
     loadLayout: signal => loadLayout(paperRef, signal),
     translate,
+    translateRich: props.translateRich,
+    activeProvider: props.activeProvider,
+    activeModel: props.activeModel,
+    onCommitStage: props.onCommitStage,
+    onDiscardStage: props.onDiscardStage,
   })
   const showTranslation = props.showTranslation
   const pages = translation.pages

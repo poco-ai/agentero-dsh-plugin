@@ -27,7 +27,7 @@ import {
   type PaintMark,
   type PdfInjected,
 } from './pdf-panel'
-import { parsePdfVariants, parseTranslateConfig } from './translate-config'
+import { parsePdfVariants, parseTranslateConfig, parseTranslateResponse } from './translate-config'
 import {
   isAbsolutePath,
   joinPath,
@@ -663,6 +663,45 @@ export function apply(ctx: Context): void {
         const translated = data?.text
         if (typeof translated !== 'string' || translated.trim() === '') throw new Error('')
         return translated
+      },
+      async translateRich(text, options) {
+        const payload: Record<string, unknown> = { text }
+        if (options.to !== undefined) payload.to = options.to
+        if (options.noCache === true) payload.noCache = true
+        if (options.stageId !== undefined && options.stageId !== '') payload.stageId = options.stageId
+        if (typeof options.reuseAcrossProviders === 'boolean') payload.reuseAcrossProviders = options.reuseAcrossProviders
+        const response = await req('/agentero/api/translate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: options.signal,
+          cache: 'no-store',
+        })
+        const parsed = await parseBody(response)
+        if (!response.ok) throw new Error(errorText(parsed) ?? '')
+        const meta = parseTranslateResponse(parsed)
+        if (meta === undefined) throw new Error('')
+        return meta
+      },
+      async commitTranslateStage(stageId) {
+        const response = await req('/agentero/api/translate/stage', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'commit', stageId }),
+          cache: 'no-store',
+        })
+        const parsed = await parseBody(response)
+        if (!response.ok) throw new Error(errorText(parsed) ?? '')
+      },
+      async discardTranslateStage(stageId) {
+        const response = await req('/agentero/api/translate/stage', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'discard', stageId }),
+          cache: 'no-store',
+        })
+        const parsed = await parseBody(response)
+        if (!response.ok) throw new Error(errorText(parsed) ?? '')
       },
       async loadTranslateConfig() {
         const response = await req('/agentero/api/translate/config', { cache: 'no-store' })

@@ -4,6 +4,7 @@ import { extractReflowDocument } from './extract'
 import { browserReflowFontResolver } from './fonts'
 import { layoutReflowDocument, type ReflowFontResolver } from './layout'
 import { parseLayoutRegions, regionsFromRuns, type PdfLayoutRegion } from './regions'
+import type { TextCacheProvenance } from './text-cache'
 import { listTranslatableLayoutRegions } from './translatable'
 import { validReflowTranslation, type Paragraph, type ReflowPage } from './types'
 import {
@@ -23,6 +24,22 @@ import { translateParagraph } from './translate-paragraph'
 export { translationRun, type TranslatedPage, type TranslationRun, type TranslationSnapshot } from './run-store'
 
 type Translate = (text: string, signal?: AbortSignal) => Promise<string>
+
+export interface RichTranslateResponse {
+  text: string
+  provider?: string
+  model?: string
+  cached?: boolean
+  staleProvider?: boolean
+  cachedProvider?: string
+  cachedModel?: string
+  mixed?: boolean
+}
+
+export type RichTranslate = (
+  text: string,
+  options: { signal?: AbortSignal, noCache?: boolean, stageId?: string, reuseAcrossProviders?: boolean },
+) => Promise<RichTranslateResponse>
 
 function noopSubscribe(): () => void {
   return () => {}
@@ -115,7 +132,7 @@ async function extractPage(
 }
 
 export interface PageTranslationOptions {
-  /** Run identity (paper × target × engine); empty disables the runner. */
+  /** Run identity (paper × target language); empty disables the runner. */
   identity: string
   active: boolean
   currentPage: number
@@ -123,6 +140,16 @@ export interface PageTranslationOptions {
   engine: PdfEngine
   loadLayout: (signal?: AbortSignal) => Promise<unknown>
   translate: Translate
+  /** Optional rich translator returning provider provenance and supporting staged retranslation. */
+  translateRich?: RichTranslate
+  /** Active provider id used to detect stale cached translations. */
+  activeProvider?: string
+  /** Active model id used to detect stale cached translations. */
+  activeModel?: string
+  /** Commit a completed staged full retranslation atomically on the host. */
+  onCommitStage?: (stageId: string) => Promise<void>
+  /** Discard an aborted or failed staged full retranslation on the host. */
+  onDiscardStage?: (stageId: string) => Promise<void>
 }
 
 /**
@@ -133,21 +160,55 @@ export interface PageTranslationOptions {
  * as-is by 对照 (motif 3d4fa8318).
  */
 export function usePageTranslation(options: PageTranslationOptions): TranslationSnapshot & { run: TranslationRun | undefined } {
-  const { identity, active, currentPage, document, engine } = options
+  const { identity, active, currentPage, document, engine, activeProvider, activeModel } = options
   const snapshot = useTranslationSnapshot(identity)
-  const { run, paused, generation } = snapshot
+  const { run, paused, generation, retranslating, retranslateGeneration } = snapshot
   const currentRef = useRef(currentPage)
   currentRef.current = currentPage
   const loadRef = useRef(options.loadLayout)
   loadRef.current = options.loadLayout
   const translateRef = useRef(options.translate)
   translateRef.current = options.translate
+  const translateRichRef = useRef(options.translateRich)
+  translateRichRef.current = options.translateRich
+  const commitStageRef = useRef(options.onCommitStage)
+  commitStageRef.current = options.onCommitStage
+  const discardStageRef = useRef(options.onDiscardStage)
+  discardStageRef.current = options.onDiscardStage
 
   useEffect(() => {
-    if (run === undefined || !active || !document || paused) return undefined
+    if (run === undefined || activeProvider === undefined || activeProvider === '') return
+    run.setActiveProvider(activeProvider, activeModel)
+  }, [run, activeProvider, activeModel])
+
+  useEffect(() => {
+    if (run === undefined || !active || !document || paused || retranslating) return undefined
     const controller = new AbortController()
     const { signal } = controller
-    const translate: Translate = (text, requestSignal) => translateRef.current(text, requestSignal ?? signal)
+    const callTranslate = async (text: string, requestSignal?: AbortSignal): Promise<string> => {
+      const rich = translateRichRef.current
+      if (rich !== undefined) {
+        const res = await rich(text, { signal: requestSignal ?? signal, reuseAcrossProviders: true })
+        const prov = res.cachedProvider ?? res.provider ?? activeProvider
+        const mdl = res.cachedModel ?? res.model ?? activeModel
+        if (prov) {
+          run.recordProvenance({
+            provider: prov,
+            ...(mdl ? { model: mdl } : {}),
+            ...(res.mixed ? { mixed: true } : {}),
+          }, res.staleProvider === true)
+        }
+        return res.text
+      }
+      const out = await translateRef.current(text, requestSignal ?? signal)
+      if (activeProvider) {
+        run.recordProvenance({
+          provider: activeProvider,
+          ...(activeModel ? { model: activeModel } : {}),
+        })
+      }
+      return out
+    }
     let fonts: ReflowFontResolver | undefined
     let streak = 0
 
@@ -157,7 +218,7 @@ export function usePageTranslation(options: PageTranslationOptions): Translation
         const cached = run.cache.get(paragraph.protectedText)
         const result = cached !== undefined && validReflowTranslation(paragraph, cached)
           ? cached
-          : await translateParagraph(paragraph, translate, signal)
+          : await translateParagraph(paragraph, callTranslate, signal)
         signal.throwIfAborted()
         const state = run.pages.get(pageIndex)!
         const next = new Map(state.translations).set(paragraph.id, result)
@@ -241,7 +302,124 @@ export function usePageTranslation(options: PageTranslationOptions): Translation
       controller.abort()
       run.cache.flush()
     }
-  }, [run, active, document, engine, paused, generation])
+  }, [run, active, document, engine, paused, generation, retranslating, activeProvider, activeModel])
+
+  // Staged full retranslation: writes to a disposable stage and swaps atomically only on full success.
+  useEffect(() => {
+    if (run === undefined || !active || !document || !retranslating) return undefined
+    const controller = new AbortController()
+    const { signal } = controller
+    const stageId = `retranslate-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const stagedCache = run.cache.stage()
+    const stagedPages = new Map<number, TranslatedPage>()
+    let committed = false
+    let resolvedProvider = activeProvider ?? ''
+    let resolvedModel = activeModel
+
+    const callStaged = async (text: string, requestSignal?: AbortSignal): Promise<string> => {
+      const rich = translateRichRef.current
+      if (rich !== undefined) {
+        const res = await rich(text, { signal: requestSignal ?? signal, noCache: true, stageId })
+        if (res.provider) resolvedProvider = res.provider
+        if (res.model) resolvedModel = res.model
+        return res.text
+      }
+      return translateRef.current(text, requestSignal ?? signal)
+    }
+
+    const go = async (): Promise<void> => {
+      await window.document.fonts.ready
+      signal.throwIfAborted()
+      const fonts = browserReflowFontResolver()
+      if (run.regions === undefined) {
+        const regions = parseLayoutRegions(await loadRef.current(signal))
+        signal.throwIfAborted()
+        run.regions = regions
+        run.items = listTranslatableLayoutRegions(regions)
+      }
+      const total = document.pages.length
+      run.total = total
+      run.retranslateProgress = { done: 0, total }
+      run.publish()
+
+      let doneCount = 0
+      let hadFailure = false
+      for (let pageIndex = 0; pageIndex < total; pageIndex += 1) {
+        signal.throwIfAborted()
+        const existing = run.pages.get(pageIndex)
+        const base = existing !== undefined
+          ? { ...existing, translations: new Map<string, string>(), layouts: [], failed: new Set<string>(), error: '', done: false }
+          : await extractPage(engine, document, pageIndex, run, signal) ?? emptyPage(pageIndex)
+        const nextTranslations = new Map<string, string>()
+        const nextFailed = new Set<string>()
+        let pageError = ''
+        if (base.source.paragraphs.length > 0) {
+          await runPool(base.source.paragraphs, PARAGRAPH_CONCURRENCY, signal, async (paragraph) => {
+            try {
+              const result = await translateParagraph(paragraph, callStaged, signal)
+              signal.throwIfAborted()
+              const layouts = layoutReflowDocument(
+                { version: 1, pages: [base.source] },
+                new Map(nextTranslations).set(paragraph.id, result),
+                fonts,
+              )[0]?.paragraphs ?? []
+              if (layouts.find(layout => layout.id === paragraph.id)?.fits !== true) {
+                throw new Error('Translation does not fit its page region')
+              }
+              nextTranslations.set(paragraph.id, result)
+              stagedCache.set(paragraph.protectedText, result)
+            } catch (cause) {
+              if (isAbort(cause, signal)) throw cause
+              nextFailed.add(paragraph.id)
+              pageError = messageOf(cause)
+              hadFailure = true
+            }
+          })
+        }
+        const layouts = layoutReflowDocument({ version: 1, pages: [base.source] }, nextTranslations, fonts)[0]?.paragraphs ?? []
+        stagedPages.set(pageIndex, { ...base, translations: nextTranslations, layouts, failed: nextFailed, error: pageError, done: true })
+        doneCount += 1
+        run.retranslateProgress = { done: doneCount, total }
+        run.publish()
+      }
+
+      signal.throwIfAborted()
+      if (hadFailure) {
+        stagedCache.discard()
+        await discardStageRef.current?.(stageId).catch(() => undefined)
+        run.cancelRetranslate()
+        return
+      }
+      await commitStageRef.current?.(stageId)
+      const meta: TextCacheProvenance = {
+        provider: resolvedProvider || 'current',
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+      }
+      stagedCache.commit(meta)
+      committed = true
+      run.commitRetranslate(stagedPages, meta)
+    }
+
+    void go().catch((cause: unknown) => {
+      if (!committed) {
+        stagedCache.discard()
+        void discardStageRef.current?.(stageId).catch(() => undefined)
+        run.cancelRetranslate()
+      }
+      if (!isAbort(cause, signal)) {
+        run.error = messageOf(cause)
+        run.publish()
+      }
+    })
+
+    return () => {
+      controller.abort()
+      if (!committed) {
+        stagedCache.discard()
+        void discardStageRef.current?.(stageId).catch(() => undefined)
+      }
+    }
+  }, [run, active, document, engine, retranslating, retranslateGeneration, activeProvider, activeModel])
 
   return snapshot
 }
