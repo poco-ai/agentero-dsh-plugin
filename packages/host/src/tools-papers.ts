@@ -3,6 +3,7 @@ import {
   ONLINE_SEARCH_SCOPES,
   searchOnlinePapers,
 } from './catalog.js'
+import { resolveCliBin, supportsPaperProperty } from './cli-install.js'
 import { invalidatePaperDetailCache } from './paper-list.js'
 import {
   boolArg,
@@ -16,6 +17,7 @@ import {
   stringsArg,
   textResult,
   TOOL_NETWORK_MS,
+  type ToolExecutionContext,
   type ToolsRuntime,
 } from './tools-shared.js'
 
@@ -27,6 +29,15 @@ const ANALYZE_TARGETS = ['all', 'body', 'layout'] as const
 const BIB_FORMATS = ['auto', 'bibtex', 'biblatex', 'ris'] as const
 const RELATION_DIRECTIONS = ['references', 'cited-by', 'related'] as const
 const TAG_ACTIONS = ['list', 'add', 'remove', 'set'] as const
+const PROPERTY_TYPES = ['select', 'text'] as const
+
+async function requirePaperPropertyCli(rt: ToolsRuntime, exec?: ToolExecutionContext): Promise<void> {
+  const active = await rt.effectiveSettings(exec)
+  const bin = await resolveCliBin(active.agenteroBin)
+  if (!await supportsPaperProperty(bin)) {
+    throw new Error('agentero paper property is not supported by this CLI version (requires v0.22.0+)')
+  }
+}
 
 export function registerPaperTools(rt: ToolsRuntime): void {
   rt.register({
@@ -209,6 +220,118 @@ export function registerPaperTools(rt: ToolsRuntime): void {
       if (clear) cliArgs.push('--clear')
       cliArgs.push('--', paper, ...tags)
       const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper tag set')
+      invalidatePaperDetailCache()
+      return data
+    },
+  })
+
+  rt.register({
+    name: 'agentero_paper_property_list',
+    description: 'List vault custom property definitions (select/text) and options via `agentero paper property list`. Pass paper to include that paper’s assigned values.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        paper: { type: 'string', description: 'Optional paper ID or vault-relative paper folder to include its values.' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      await requirePaperPropertyCli(rt, exec)
+      const cliArgs = ['paper', 'property', 'list']
+      const paper = stringArg(args, 'paper')
+      if (paper !== '') cliArgs.push('--paper', paper)
+      const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper property list')
+      return data
+    },
+  })
+
+  rt.register({
+    name: 'agentero_paper_property_create',
+    description: 'Create a shared vault custom property column (select or text) via `agentero paper property create`.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Property display name.' },
+        type: {
+          type: 'string',
+          enum: [...PROPERTY_TYPES],
+          description: 'Property type: select (default) or text.',
+        },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Initial option names (select properties only).',
+        },
+        requestId: { type: 'string', description: 'Optional idempotency key for safe retries.' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      await requirePaperPropertyCli(rt, exec)
+      const name = stringArg(args, 'name')
+      if (name === '') throw new Error('name is required')
+      const type = enumArg(args, 'type', PROPERTY_TYPES)
+      const options = stringsArg(args, 'options')
+      if (type === 'text' && options.length > 0) {
+        throw new Error('options are only supported for select properties')
+      }
+      const cliArgs = ['paper', 'property', 'create']
+      if (type !== undefined) cliArgs.push('--type', type)
+      for (const option of options) {
+        cliArgs.push('--options', option)
+      }
+      const requestId = stringArg(args, 'requestId')
+      if (requestId !== '') cliArgs.push('--request-id', requestId)
+      cliArgs.push('--', name)
+      const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper property create')
+      invalidatePaperDetailCache()
+      return data
+    },
+  })
+
+  rt.register({
+    name: 'agentero_paper_property_set',
+    description: 'Set or clear a shared custom property value on a paper via `agentero paper property set`. Forwards `--if-revision` and `--request-id` for conflict detection and safe retries.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['paper', 'property'],
+      properties: {
+        paper: { type: 'string', description: 'Paper ID or vault-relative paper folder.' },
+        property: { type: 'string', description: 'Custom property ID or display name.' },
+        value: { type: 'string', description: 'Option ID/name (select) or text value (text).' },
+        clear: { type: 'boolean', description: 'When true, clear the property value on this paper.' },
+        createOption: { type: 'boolean', description: 'When true, create a missing option automatically on a select property.' },
+        ifRevision: { type: 'string', description: 'Optional optimistic concurrency revision.' },
+        requestId: { type: 'string', description: 'Optional idempotency key for safe retries.' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      await requirePaperPropertyCli(rt, exec)
+      const paper = stringArg(args, 'paper')
+      const property = stringArg(args, 'property')
+      if (paper === '') throw new Error('paper is required')
+      if (property === '') throw new Error('property is required')
+      const value = stringArg(args, 'value')
+      const clear = boolArg(args, 'clear', false)
+      if (clear && value !== '') throw new Error('Cannot pass value and clear together')
+      if (!clear && value === '') throw new Error('value or clear=true is required')
+
+      const cliArgs = ['paper', 'property', 'set']
+      if (boolArg(args, 'createOption', false)) cliArgs.push('--create-option')
+      if (clear) cliArgs.push('--clear')
+      const ifRevision = stringArg(args, 'ifRevision')
+      if (ifRevision !== '') cliArgs.push('--if-revision', ifRevision)
+      const requestId = stringArg(args, 'requestId')
+      if (requestId !== '') cliArgs.push('--request-id', requestId)
+      cliArgs.push('--', paper, property)
+      if (!clear) cliArgs.push(value)
+
+      const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper property set')
       invalidatePaperDetailCache()
       return data
     },
