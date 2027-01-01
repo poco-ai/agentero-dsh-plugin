@@ -69,26 +69,27 @@ function satisfiesRange(version, range) {
   })
 }
 
-test('engines.dsh accepts DSH 0.2.x and 0.3.x and rejects 0.4.0', () => {
+test('engines.dsh accepts DSH 0.2–0.4 and rejects 0.5 prereleases', () => {
   const rootPkg = readJson(join(repoRoot, 'package.json'))
   const dshRange = rootPkg.engines?.dsh
   assert.equal(typeof dshRange, 'string')
 
-  for (const accepted of ['0.2.1-rc.5', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.4', '0.3.0', '0.3.9']) {
+  for (const accepted of ['0.2.1-rc.5', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.4', '0.3.0', '0.3.9', '0.4.0-rc.2', '0.4.0', '0.4.1-alpha.1']) {
     assert.equal(satisfiesRange(accepted, dshRange), true, `Expected engines.dsh (${dshRange}) to accept ${accepted}`)
   }
-  for (const rejected of ['0.2.0', '0.2.1-rc.4', '0.4.0-alpha.1', '0.4.0']) {
+  for (const rejected of ['0.2.0', '0.2.1-rc.4', '0.5.0-alpha.1', '0.5.0']) {
     assert.equal(satisfiesRange(rejected, dshRange), false, `Expected engines.dsh (${dshRange}) to reject ${rejected}`)
   }
 })
 
-test('all subpackages accept Cordis 4.0.6-alpha.2 and 4.2.1', () => {
+test('all subpackages accept Cordis versions shipped with supported DSH hosts', () => {
   for (const pkgName of ['host', 'library', 'notes', 'pdf']) {
     const pkg = readJson(join(repoRoot, 'packages', pkgName, 'package.json'))
     const cordisRange = pkg.peerDependencies?.['@deepseek-ai/cordis']
     assert.equal(typeof cordisRange, 'string', `${pkgName} missing @deepseek-ai/cordis peerDependency`)
-    assert.equal(satisfiesRange('4.0.6-alpha.2', cordisRange), true, `${pkgName} cordis peer should accept 4.0.6-alpha.2`)
-    assert.equal(satisfiesRange('4.2.1', cordisRange), true, `${pkgName} cordis peer should accept 4.2.1`)
+    for (const version of ['4.0.6-alpha.2', '4.2.1', '4.3.0']) {
+      assert.equal(satisfiesRange(version, cordisRange), true, `${pkgName} cordis peer should accept ${version}`)
+    }
     assert.equal(satisfiesRange('5.0.0', cordisRange), false, `${pkgName} cordis peer should reject 5.0.0`)
   }
 })

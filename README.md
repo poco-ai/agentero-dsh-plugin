@@ -38,7 +38,7 @@
 
 ## 安装
 
-需要 dsh 0.2.x 或 0.3.x（`engines.dsh`: `>=0.2.1-rc.5 <0.4.0-0`）、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
+需要 dsh 0.2.x、0.3.x 或 0.4.x（`engines.dsh`: `>=0.2.1-rc.5 <0.5.0-0`）、Node.js 24.9+、一个 Agentero Vault，以及 Agentero CLI 0.20+（兼容 0.18+）。
 
 插件已发布到 npm，直接安装：
 
@@ -52,7 +52,7 @@ dsh plugin --profile web add agentero-dsh
 dsh web --no-open
 ```
 
-看到 `[agentero] plugin loaded` 后打开终端打印的链接。插件默认跟随当前会话的工作区目录（workspace），自动识别或初始化该工作区下的 Agentero Vault；无需每次手动配置。如需安装 CLI 或查看当前知识库状态，可在侧边栏「插件」中打开 `agentero-dsh`，点击 `agentero-host` 行的「配置」，或从「更多」→「设置」→「Agentero」进入同一份配置表单：
+看到 `[agentero] plugin loaded` 后打开终端打印的链接。插件默认跟随当前会话的工作目录，自动识别或初始化该目录下的 Agentero Vault。在 DSH 0.4 中，如果会话没有提供目录，插件会读取工作区默认环境的主目录（第一个文件夹）。如需安装 CLI 或查看当前知识库状态，可在侧边栏「插件」中打开 `agentero-dsh`，点击 `agentero-host` 行的「配置」，或从「更多」→「设置」→「Agentero」进入同一份配置表单：
 
 - **Agentero CLI**：点右侧「安装」会从 GitHub Release 下载与本机匹配的官方 CLI（优先使用 curl 并自动回退至 Node `fetch`），校验 SHA-256 后连同配套的 PDFium 写入用户目录，并把可执行文件路径填好。安装位置与桌面端共用，桌面端已经装过 CLI 时直接复用；版本低于 0.18 时这里会提示更新。
 - **自动工作区知识库与兜底目录**：切换到带有工作区目录的会话时，插件会自动定位或通过 `agentero vault create` 初始化该目录的 Vault（若尚未安装 CLI，文献面板和设置页会提示先安装 CLI，装好后自动恢复）；也可在设置页手动指定兜底 Vault 目录，在无工作区会话时启用。

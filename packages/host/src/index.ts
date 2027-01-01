@@ -436,12 +436,14 @@ function extractSessionSummaries(listed: unknown): SessionSummaryLike[] {
 }
 
 interface WorkspaceRegistryEntryLike {
+  readonly defaultEnvironmentId?: string
   readonly path?: unknown
   readonly cwd?: unknown
   readonly sessionIds?: readonly unknown[]
 }
 
 interface WorkspaceRegistryLike {
+  readonly environments?: { mainDirectory(id: string): string | undefined }
   list?(): readonly WorkspaceRegistryEntryLike[]
 }
 
@@ -459,13 +461,23 @@ export interface SessionServiceLookupLike {
   sessionController?: SessionControllerLike
 }
 
-/**
- * Resolve a DSH session's workspace `cwd` across:
- * 1. Live in-memory `agents.get(sessionId)?.session?.header?.cwd`
- * 2. `ctx.get('workspaceRegistry')?.list()` (`sessionIds` -> `path`)
- * 3. Cold `ctx.get('sessionQuery')?.observeSession(sessionId)` (disposing handle)
- * 4. `ctx.get('sessionController')?.list(...)` fallback
- */
+/** DSH 0.4 moved the workspace's main directory into its default environment. */
+function registryWorkspaceCwd(registry: WorkspaceRegistryLike | undefined, sessionId?: string): string | undefined {
+  const entries = registry?.list?.()
+  if (!Array.isArray(entries)) return undefined
+  for (const entry of entries) {
+    if (sessionId !== undefined && !entry.sessionIds?.includes(sessionId)) continue
+    if (entry.defaultEnvironmentId) {
+      const directory = registry?.environments?.mainDirectory(entry.defaultEnvironmentId)
+      if (directory?.trim()) return directory.trim()
+    }
+    if (typeof entry.path === 'string' && entry.path.trim()) return entry.path.trim()
+    if (typeof entry.cwd === 'string' && entry.cwd.trim()) return entry.cwd.trim()
+  }
+  return undefined
+}
+
+/** A session can keep its own cwd when its workspace's main directory changes. */
 export async function resolveSessionWorkspaceCwd(
   ctx: SessionServiceLookupLike | undefined,
   agents: unknown,
@@ -490,25 +502,6 @@ export async function resolveSessionWorkspaceCwd(
     } catch {
       return undefined
     }
-  }
-
-  try {
-    const registry = getService('workspaceRegistry') as WorkspaceRegistryLike | undefined
-    const entries = registry?.list?.()
-    if (Array.isArray(entries)) {
-      for (const entry of entries) {
-        if (
-          typeof entry?.path === 'string'
-          && entry.path.trim() !== ''
-          && Array.isArray(entry.sessionIds)
-          && entry.sessionIds.includes(id)
-        ) {
-          return entry.path.trim()
-        }
-      }
-    }
-  } catch {
-    // Optional workspaceRegistry
   }
 
   try {
@@ -542,7 +535,11 @@ export async function resolveSessionWorkspaceCwd(
     // Optional sessionController
   }
 
-  return undefined
+  try {
+    return registryWorkspaceCwd(getService('workspaceRegistry') as WorkspaceRegistryLike | undefined, id)
+  } catch {
+    return undefined
+  }
 }
 
 interface CliInstallState {
@@ -3044,21 +3041,10 @@ export function apply(ctx: Context, config?: Config): void {
       }
       try {
         const registry = (ctx as unknown as { get?: (key: string) => unknown }).get?.('workspaceRegistry') as WorkspaceRegistryLike | undefined
-        const entries = registry?.list?.()
-        if (Array.isArray(entries)) {
-          for (const entry of entries) {
-            const candidate = typeof entry?.path === 'string' && entry.path.trim() !== ''
-              ? entry.path.trim()
-              : typeof entry?.cwd === 'string' && entry.cwd.trim() !== ''
-                ? entry.cwd.trim()
-                : ''
-            if (candidate !== '') return candidate
-          }
-        }
+        return registryWorkspaceCwd(registry)
       } catch {
-        // Optional workspaceRegistry
+        return undefined
       }
-      return undefined
     }
 
     let discoveryCache: { at: number, cliVaults: { path: string, name?: string }[] } | undefined
