@@ -35,8 +35,8 @@ import {
   type PaperRelationDirection,
 } from './catalog.js'
 import { loadSystemCjkFont } from './cjk-font.js'
-import { cliStatus, installManagedCli, resolveCliBin } from './cli-install.js'
-import { runCliJson } from './cli-run.js'
+import { cliStatus, installManagedCli, resolveCliBin, supportsPaperProperty } from './cli-install.js'
+import { runCliJson, type CliCall } from './cli-run.js'
 import { deleteMark, readMarks, updateMark, writeMark, type MarkKind, type MarkRect } from './marks-store.js'
 import {
   createVaultNote,
@@ -89,7 +89,7 @@ import {
   type WorkspaceVaultResolution,
 } from './vault.js'
 import { buildVaultGraphSnapshot } from './vault-graph.js'
-import { readCustomPropertiesSchema, writeCustomPropertiesSchema } from './venue-metrics.js'
+import { readSyncedPropertiesSchema, saveSyncedPropertiesSchema } from './paper-properties.js'
 import { listWikiTargets, readNoteAsset, resolveWikiTarget, saveNoteAsset } from './wiki-notes.js'
 
 /** Cordis plugin name. The loader row id matches this name. */
@@ -740,6 +740,8 @@ async function handlePapersUpdate(
     ...(state !== undefined ? { state } : {}),
     ...(typeof body.abstract === 'string' ? { abstract: body.abstract } : {}),
     ...(customProperties !== undefined ? { customProperties } : {}),
+    ...(body.createOption === true ? { createOption: true } : {}),
+    ...(typeof body.requestId === 'string' && body.requestId.trim() !== '' ? { requestId: body.requestId.trim() } : {}),
   }, children)
 
   if (result.status !== 200) {
@@ -753,6 +755,7 @@ async function handlePapersProperties(
   settings: HostSettings,
   req: IncomingMessage,
   res: ServerResponse,
+  children: Set<ChildProcess>,
 ): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'PUT') {
     res.statusCode = 405
@@ -761,15 +764,28 @@ async function handlePapersProperties(
     return
   }
   if (!requireVault(settings, res)) return
+  const bin = await resolveCliBin(settings.agenteroBin)
+  const hasCli = await supportsPaperProperty(bin)
+  const call: CliCall = (args, label) => runCliJson(
+    bin,
+    ['--vault', settings.vault, '--json', '--no-input', ...args],
+    20_000,
+    children,
+    label,
+  )
   if (req.method === 'GET') {
-    const properties = await readCustomPropertiesSchema(settings.vault)
-    sendJson(res, 200, { properties })
+    const payload = await readSyncedPropertiesSchema(call, settings.vault, hasCli)
+    sendJson(res, 200, payload)
     return
   }
   const body = await readObject(req, res)
   if (body === undefined) return
-  const properties = await writeCustomPropertiesSchema(settings.vault, body)
-  sendJson(res, 200, { properties })
+  const result = await saveSyncedPropertiesSchema(call, settings.vault, hasCli, body)
+  if (result.status !== 200) {
+    sendJson(res, result.status, { error: result.error })
+    return
+  }
+  sendJson(res, 200, result.payload)
 }
 
 async function handlePapersFolders(
@@ -2679,7 +2695,7 @@ async function handleApi(
     return
   }
   if (pathname === PAPERS_PROPERTIES_PATH) {
-    await handlePapersProperties(settings, req, res)
+    await handlePapersProperties(settings, req, res, children)
     return
   }
   if (pathname === PAPERS_FOLDERS_PATH) {

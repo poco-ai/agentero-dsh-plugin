@@ -3,11 +3,16 @@ import type { ChildProcess } from 'node:child_process'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { resolveCliBin } from './cli-install.js'
+import { resolveCliBin, supportsPaperProperty } from './cli-install.js'
 import type { CatalogSettings } from './catalog.js'
 import { CLI_PAGE_LIMIT, collectPages, runCliJson, type CliCall, type CliFailure } from './cli-run.js'
 import { listVaultPdfVariants } from './pdf-file.js'
 import type { ExportablePaperRecord } from './paper-export.js'
+import {
+  listCliProperties,
+  resolveDesktopPropertyValuesById,
+  type CliPropertyItem,
+} from './paper-properties.js'
 import {
   extractCustomPropertiesFromFrontmatter,
   parsePaperFrontmatter,
@@ -104,6 +109,8 @@ export interface PaperListOptions {
   limit?: number
   /** Optional cancellation signal forwarded to CLI subprocesses. */
   signal?: AbortSignal
+  /** When true, read shared desktop property definitions via `paper property list`. */
+  supportsPaperProperty?: boolean
 }
 
 /** What `paper list` carries: identity, reading state, tag names, and a revision. */
@@ -654,22 +661,36 @@ export async function queryEnrichedPapers(
     readCustomPropertiesSchema(vault),
     readPaperReadingLog(vault),
   ])
-  // Read desktop option IDs without copying display names into PAPER.md.
+  // Read desktop property definitions via CLI when supported; fall back to read-only sidecar on older CLIs.
+  let cliPropertyDefs: CliPropertyItem[] | undefined
   const labels = new Map<string, { name: string, options: Map<string, string> }>()
-  try {
-    const file = path.join(vault, '.agentero', 'properties.json')
-    const stat = await lstat(file)
-    if (stat.isFile() && stat.size < 2_000_000) {
-      for (const def of JSON.parse(await readFile(file, 'utf8')).properties) {
-        if (typeof def.id !== 'string' || typeof def.name !== 'string') continue
-        const options = new Map<string, string>()
-        for (const opt of def.options ?? []) {
-          if (typeof opt.id === 'string' && typeof opt.name === 'string') options.set(opt.id, opt.name)
-        }
-        labels.set(def.id, { name: def.name, options })
+  if (options.supportsPaperProperty) {
+    const cliProps = await listCliProperties(call)
+    if (cliProps.ok) {
+      cliPropertyDefs = cliProps.items
+      for (const def of cliProps.items) {
+        const optMap = new Map<string, string>()
+        for (const opt of def.options) optMap.set(opt.id, opt.name)
+        labels.set(def.id, { name: def.name, options: optMap })
       }
     }
-  } catch { /* Desktop definitions are optional. */ }
+  }
+  if (cliPropertyDefs === undefined) {
+    try {
+      const file = path.join(vault, '.agentero', 'properties.json')
+      const stat = await lstat(file)
+      if (stat.isFile() && stat.size < 2_000_000) {
+        for (const def of JSON.parse(await readFile(file, 'utf8')).properties) {
+          if (typeof def.id !== 'string' || typeof def.name !== 'string') continue
+          const opts = new Map<string, string>()
+          for (const opt of def.options ?? []) {
+            if (typeof opt.id === 'string' && typeof opt.name === 'string') opts.set(opt.id, opt.name)
+          }
+          labels.set(def.id, { name: def.name, options: opts })
+        }
+      }
+    } catch { /* Desktop definitions are optional. */ }
+  }
   const definedPropIds = new Set(customSchema.map(prop => prop.id))
   const diskAssets = await mapConcurrent(selected, DETAIL_CONCURRENCY, (brief, idx) => {
     return probeDiskPaperAssets(vault, brief.path, found[idx], definedPropIds)
@@ -726,7 +747,12 @@ export async function queryEnrichedPapers(
         const def = labels.get(id)
         return [def ? def.name + ' (' + id + ')' : id, def?.options.get(String(value)) ?? value]
       })),
-      customProperties: assets.customProperties,
+      customProperties: cliPropertyDefs !== undefined
+        ? {
+          ...assets.customProperties,
+          ...resolveDesktopPropertyValuesById(supp?.desktop, cliPropertyDefs),
+        }
+        : assets.customProperties,
     }
     rows.push(enriched)
     exportRecords.push({
@@ -792,9 +818,10 @@ export async function listEnrichedPapers(
   options: PaperListOptions = {},
 ): Promise<EnrichedPaperList> {
   const bin = await resolveCliBin(settings.agenteroBin)
+  const hasPaperProperty = options.supportsPaperProperty ?? await supportsPaperProperty(bin)
   return queryEnrichedPapers(
     (args, label) => runCliJson(bin, ['--vault', settings.vault, '--json', '--no-input', ...args], CALL_TIMEOUT_MS, children, label, undefined, options.signal),
     settings.vault,
-    options,
+    { ...options, supportsPaperProperty: hasPaperProperty },
   )
 }

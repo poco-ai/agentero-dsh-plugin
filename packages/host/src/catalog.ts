@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { resolveCliBin, supportsExtendedExport, supportsPaperSearch } from './cli-install.js'
+import { resolveCliBin, supportsExtendedExport, supportsPaperProperty, supportsPaperSearch } from './cli-install.js'
 import { CLI_PAGE_LIMIT, collectPages, pagedCommand, runCliJson, type CliCall, type CliJson } from './cli-run.js'
 import { hostUserAgent } from './cli-version.js'
 import { within } from './notes-files.js'
@@ -18,6 +18,7 @@ import {
   type ExportScope,
 } from './paper-export.js'
 import { invalidatePaperDetailCache, listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
+import { applyCliPropertyChanges } from './paper-properties.js'
 import {
   extractRawFrontmatterBlock,
   migrateReadingLogPaths,
@@ -524,6 +525,8 @@ export interface PaperUpdateInput {
   state?: 'read' | 'unread'
   abstract?: string
   customProperties?: Record<string, unknown>
+  createOption?: boolean
+  requestId?: string
 }
 
 export function buildPaperUpdateCliFlags(patch: PaperUpdateInput): string[] {
@@ -594,10 +597,15 @@ async function resolvePaperFolderOnDisk(vault: string, refOrPath: string): Promi
   return null
 }
 
+export interface UpdatePaperWithCallOptions {
+  supportsPaperProperty?: boolean
+}
+
 export async function updatePaperWithCall(
   call: CliCall,
   vault: string,
   patch: PaperUpdateInput,
+  options: UpdatePaperWithCallOptions = {},
 ): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 409 | 502, error: string }> {
   const ref = patch.ref.trim()
   if (ref === '') return { status: 400, error: 'ref is required' }
@@ -608,7 +616,9 @@ export async function updatePaperWithCall(
       return createHash('sha256').update(await readFile(file)).digest('hex')
     } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'invalid' }
   }
-  if (patch.paperRevision && (patch.abstract !== undefined || patch.customProperties !== undefined)) {
+  const hasCliProperties = options.supportsPaperProperty === true
+  const mayWritePaperMdWithoutCli = patch.abstract !== undefined || (!hasCliProperties && patch.customProperties !== undefined)
+  if (patch.paperRevision && mayWritePaperMdWithoutCli) {
     const dir = await resolvePaperFolderOnDisk(vault, ref)
     if (!dir || await checkPaper(path.join(dir, 'PAPER.md')) !== patch.paperRevision) {
       return { status: 409, error: 'PAPER.md changed. Reload before saving.' }
@@ -617,18 +627,18 @@ export async function updatePaperWithCall(
   const cliFlags = buildPaperUpdateCliFlags(patch)
   let cliPaperData: Record<string, unknown> | undefined
   let resolvedPaperRel = ''
+  let currentRevision = patch.revision?.trim() ?? ''
 
   if (cliFlags.length > 0) {
-    let revision = patch.revision?.trim() ?? ''
-    if (revision === '') {
+    if (currentRevision === '') {
       const current = await call(['paper', 'get', '--', ref], 'agentero paper get')
       if (!current.ok) {
         return { status: 502, error: current.failure.message }
       }
-      revision = revisionOf(current.data) ?? ''
+      currentRevision = revisionOf(current.data) ?? ''
       resolvedPaperRel = textOf(recordOf(current.data)?.path)
     }
-    if (revision === '') {
+    if (currentRevision === '') {
       return { status: 502, error: 'could not determine paper revision' }
     }
 
@@ -636,7 +646,7 @@ export async function updatePaperWithCall(
       ['paper', 'update', ...cliFlags, '--if-revision', rev, '--', ref],
       'agentero paper update',
     )
-    const updated = await runUpdate(revision)
+    const updated = await runUpdate(currentRevision)
     if (!updated.ok && updated.failure.code === 'revision_conflict') {
       return { status: 409, error: 'Paper changed. Reload before saving.' }
     }
@@ -644,12 +654,50 @@ export async function updatePaperWithCall(
       return { status: 502, error: updated.failure.message }
     }
     cliPaperData = recordOf(updated.data)
-    if (cliPaperData !== undefined && textOf(cliPaperData.path) !== '') {
-      resolvedPaperRel = textOf(cliPaperData.path)
+    if (cliPaperData !== undefined) {
+      if (textOf(cliPaperData.path) !== '') resolvedPaperRel = textOf(cliPaperData.path)
+      if (textOf(cliPaperData.revision) !== '') currentRevision = textOf(cliPaperData.revision)
     }
-  } else {
-    // Only frontmatter fields (`abstract` / `customProperties`) changed; try resolving paper folder on disk or via `paper get`.
-    const onDisk = await resolvePaperFolderOnDisk(vault, ref)
+  }
+
+  let localCustomProperties: Record<string, unknown> | undefined = patch.customProperties
+  let cliPropertiesUpdated = 0
+  if (hasCliProperties && patch.customProperties !== undefined) {
+    const cliPropRes = await applyCliPropertyChanges(call, resolvedPaperRel || ref, patch.customProperties, {
+      ...(currentRevision !== '' ? { initialRevision: currentRevision } : {}),
+      ...(patch.createOption === true ? { createOption: true } : {}),
+      ...(patch.requestId !== undefined ? { requestId: patch.requestId } : {}),
+    })
+    if (!cliPropRes.ok) {
+      invalidatePaperDetailCache()
+      return {
+        status: cliPropRes.status,
+        error: cliFlags.length > 0 ? `Catalog saved. ${cliPropRes.error}` : cliPropRes.error,
+      }
+    }
+    cliPropertiesUpdated = cliPropRes.updatedCount
+    if (cliPropRes.updatedRevision !== '') {
+      currentRevision = cliPropRes.updatedRevision
+      if (cliPaperData !== undefined) cliPaperData = { ...cliPaperData, revision: currentRevision }
+    }
+    localCustomProperties = Object.keys(cliPropRes.localChanges).length > 0
+      ? cliPropRes.localChanges
+      : undefined
+  }
+
+  const needsPaperMdWrite = patch.abstract !== undefined || localCustomProperties !== undefined
+  if (needsPaperMdWrite && patch.paperRevision && !mayWritePaperMdWithoutCli) {
+    const dir = await resolvePaperFolderOnDisk(vault, resolvedPaperRel || ref)
+    if (!dir || await checkPaper(path.join(dir, 'PAPER.md')) !== patch.paperRevision) {
+      invalidatePaperDetailCache()
+      const prefix = (cliFlags.length > 0 || cliPropertiesUpdated > 0) ? 'Catalog saved. ' : ''
+      return { status: 409, error: `${prefix}PAPER.md changed. Reload before saving.` }
+    }
+  }
+
+  if (cliFlags.length === 0 && needsPaperMdWrite) {
+    // Only frontmatter fields (`abstract` / local `customProperties`) changed; try resolving paper folder on disk or via `paper get`.
+    const onDisk = await resolvePaperFolderOnDisk(vault, resolvedPaperRel || ref)
     if (onDisk === null) {
       const current = await call(['paper', 'get', '--', ref], 'agentero paper get')
       if (current.ok) {
@@ -659,10 +707,12 @@ export async function updatePaperWithCall(
     }
   }
 
-  if (patch.abstract !== undefined || patch.customProperties !== undefined) {
+  if (needsPaperMdWrite) {
     const paperDirReal = await resolvePaperFolderOnDisk(vault, resolvedPaperRel || ref)
     if (paperDirReal === null) {
-      return cliFlags.length ? { status: 409, error: 'Catalog saved. PAPER.md missing.' } : { status: 404, error: 'paper folder not found' }
+      return (cliFlags.length > 0 || cliPropertiesUpdated > 0)
+        ? { status: 409, error: 'Catalog saved. PAPER.md missing.' }
+        : { status: 404, error: 'paper folder not found' }
     }
     const file = path.join(paperDirReal, 'PAPER.md')
     const tmp = file + '.' + randomUUID() + '.tmp'
@@ -670,7 +720,10 @@ export async function updatePaperWithCall(
       const expected = patch.paperRevision ?? await checkPaper(file)
       if (expected === 'invalid' || await checkPaper(file) !== expected) throw new Error('PAPER.md changed')
       const existing = expected === 'missing' ? '' : await readFile(file, 'utf8')
-      const next = updatePaperFrontmatter(existing, patch)
+      const next = updatePaperFrontmatter(existing, {
+        ...(patch.abstract !== undefined ? { abstract: patch.abstract } : {}),
+        ...(localCustomProperties !== undefined ? { customProperties: localCustomProperties } : {}),
+      })
       if (next !== existing) {
         await writeFile(tmp, next, { flag: 'wx', mode: expected === 'missing' ? 0o600 : (await lstat(file)).mode })
         if (await checkPaper(file) !== expected) throw new Error('PAPER.md changed')
@@ -678,7 +731,10 @@ export async function updatePaperWithCall(
       }
     } catch (error) {
       invalidatePaperDetailCache()
-      return { status: 409, error: (cliFlags.length ? 'Catalog saved. ' : '') + 'PAPER.md not saved. ' + String(error) }
+      return {
+        status: 409,
+        error: ((cliFlags.length > 0 || cliPropertiesUpdated > 0) ? 'Catalog saved. ' : '') + 'PAPER.md not saved. ' + String(error),
+      }
     } finally { await rm(tmp, { force: true }).catch(() => undefined) }
   }
 
@@ -691,7 +747,10 @@ export async function updatePaperWithCall(
     status: 200,
     payload: {
       ok: true,
-      ...(cliPaperData ?? { ref: resolvedPaperRel || ref }),
+      ...(cliPaperData ?? {
+        ref: resolvedPaperRel || ref,
+        ...(currentRevision !== '' ? { revision: currentRevision } : {}),
+      }),
     },
   }
 }
@@ -702,6 +761,7 @@ export async function updatePaperMetadata(
   children: Set<ChildProcess>,
 ): Promise<{ status: 200, payload: Record<string, unknown> } | { status: 400 | 404 | 409 | 502, error: string }> {
   const bin = await resolveCliBin(settings.agenteroBin)
+  const hasPaperProperty = await supportsPaperProperty(bin)
   const call: CliCall = (args, label) => runCliJson(
     bin,
     ['--vault', settings.vault, '--json', '--no-input', ...args],
@@ -709,7 +769,7 @@ export async function updatePaperMetadata(
     children,
     label,
   )
-  return updatePaperWithCall(call, settings.vault, patch)
+  return updatePaperWithCall(call, settings.vault, patch, { supportsPaperProperty: hasPaperProperty })
 }
 
 // ---------------------------------------------------------------------------
