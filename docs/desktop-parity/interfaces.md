@@ -71,16 +71,16 @@
 
 | 命令 | main 参数 | 0.18.0 / 0.20.3 | 插件调用点 | 后续 |
 |---|---|---|---|---|
-| `table query` | `path* row field equals archived limit cursor` | 有 / 有 | 未直调 | 研究表，先读后写 |
-| `table upsert` | `path* input* if-revision* request-id` | 有 / 有 | 未直调 | 研究表，先读后写 |
-| `table patch` | `path* input* if-revision* request-id` | 有 / 有 | 未直调 | 研究表，先读后写 |
+| `table query`（已移除） | v0.21.0 上游已移除 | 有 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
+| `table upsert`（已移除） | v0.21.0 上游已移除 | 有 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
+| `table patch`（已移除） | v0.21.0 上游已移除 | 有 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
 
 ### analytics
 
 | 命令 | main 参数 | 0.18.0 / 0.20.3 | 插件调用点 | 后续 |
 |---|---|---|---|---|
-| `analytics query` | `sql* limit` | 无 / 有 | 未直调 | 预设查询，限制导出范围 |
-| `analytics export` | `path* dest*` | 无 / 有 | 未直调 | 预设查询，限制导出范围 |
+| `analytics query`（已移除） | v0.21.0 上游已移除 | 无 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
+| `analytics export`（已移除） | v0.21.0 上游已移除 | 无 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
 
 ### feed
 
@@ -106,8 +106,8 @@
 | `vault list` | `—` | 有 / 有 | 未直调 | 库选择与健康检查 |
 | `vault info` | `—` | 有 / 有 | 未直调 | 库选择与健康检查 |
 | `vault create` | `directory* name` | 有 / 有 | [index L1970](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/index.ts#L1970)、[index L2660](https://github.com/poco-ai/agentero-dsh-plugin/blob/d6e5b951894e59c2436cff76ada06acb939076ed/packages/host/src/index.ts#L2660) | 限制隐式初始化 |
-| `vault check` | `area under` | 有 / 有 | 未直调 | 库选择与健康检查 |
-| `vault repair` | `area* apply` | 有 / 有 | 未直调 | 先预览再批准 |
+| `vault check`（已移除） | v0.21.0 上游已移除 | 有 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
+| `vault repair`（已移除） | v0.21.0 上游已移除 | 有 / 有（历史版本） | 已移除 | 不再规划 CLI 接入 |
 
 ### sync
 
