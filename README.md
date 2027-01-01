@@ -90,7 +90,7 @@ agentero --help
 ## 交流反馈
 
 <p align="center">
-  <img src="assets/community-qr.png" alt="Agentero 交流群二维码" width="240" />
+  <img src="https://raw.githubusercontent.com/poco-ai/Agentero/main/docs/public/assets/community-qr.png" alt="Agentero 交流群二维码" width="240" />
   <br/>
   <sub>扫码加入微信群；也可以到 <a href="https://github.com/poco-ai/Agentero/issues">Agentero Issues</a> 反馈。二维码 7 天内有效。</sub>
 </p>
