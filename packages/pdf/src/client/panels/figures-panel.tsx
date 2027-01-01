@@ -17,6 +17,10 @@ export interface PdfFigureRegionItem {
   pageIndex: number
   bbox: NormalizedRegion
   title?: string
+  /** Optional vault-relative path to a pre-materialized PNG crop. */
+  image?: string
+  /** Optional host asset URL for rendering a pre-materialized PNG crop. */
+  imageUrl?: string
 }
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -104,12 +108,29 @@ export function parseFigureRegions(raw: unknown): PdfFigureRegionItem[] {
         : typeof rec.text === 'string' && /^(?:fig(?:ure)?|table|alg(?:orithm)?)\b/i.test(rec.text.trim())
           ? rec.text.trim()
           : undefined
+    const rawImage = typeof rec.image === 'string' && rec.image.trim() !== ''
+      ? rec.image.trim().replaceAll('\\', '/')
+      : undefined
+    const image = rawImage !== undefined
+      && !rawImage.includes('..')
+      && !rawImage.startsWith('/')
+      && /(?:^|\/)images\/(?:figures|tables|algorithms|formulas)\/[^/]+\.(?:png|jpe?g|webp)$/i.test(rawImage)
+      ? rawImage
+      : undefined
+    const rawImageUrl = typeof rec.imageUrl === 'string' && rec.imageUrl.trim().startsWith('/agentero/api/notes/asset?')
+      ? rec.imageUrl.trim()
+      : undefined
+    const imageUrl = rawImageUrl ?? (image !== undefined
+      ? `/agentero/api/notes/asset?${new URLSearchParams({ path: image }).toString()}`
+      : undefined)
     out.push({
       id: typeof rec.id === 'string' && rec.id !== '' ? rec.id : `fig-${pageIndex}-${idx}`,
       category,
       pageIndex,
       bbox,
       ...(title === undefined ? {} : { title }),
+      ...(image === undefined ? {} : { image }),
+      ...(imageUrl === undefined ? {} : { imageUrl }),
     })
   })
 
@@ -242,6 +263,45 @@ export function FiguresPanel({
   const [loading, setLoading] = useState(true)
   const [items, setItems] = useState<PdfFigureRegionItem[]>([])
   const [thumbs, setThumbs] = useState<Record<string, CapturedRegionImage | null>>({})
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, true>>({})
+
+  useEffect(() => {
+    const fallbackTargets = items.filter(
+      item => item.imageUrl !== undefined && failedImageIds[item.id] && !(item.id in thumbs),
+    )
+    if (fallbackTargets.length === 0 || bytes === undefined) return undefined
+    const controller = new AbortController()
+    const { signal } = controller
+    void (async () => {
+      const engine = await loadPdfEngine()
+      signal.throwIfAborted()
+      const doc = await engine.openDocumentBuffer({
+        id: `figures-fallback-${crypto.randomUUID()}`,
+        content: bytes.slice(0),
+      }).toPromise()
+      try {
+        for (const item of fallbackTargets) {
+          if (signal.aborted) break
+          try {
+            const crop = await renderPdfRegionCrop({
+              engine,
+              document: doc,
+              pageIndex: item.pageIndex,
+              region: item.bbox,
+              maxEdgePx: 720,
+              preferredScale: 1.8,
+            })
+            if (!signal.aborted) setThumbs(prev => ({ ...prev, [item.id]: crop }))
+          } catch {
+            if (!signal.aborted) setThumbs(prev => ({ ...prev, [item.id]: null }))
+          }
+        }
+      } finally {
+        await engine.closeDocument(doc).toPromise().catch(() => undefined)
+      }
+    })().catch(() => undefined)
+    return () => { controller.abort() }
+  }, [items, failedImageIds, thumbs, bytes])
 
   useEffect(() => {
     if (paperPath === '' || bytes === undefined) {
@@ -253,6 +313,7 @@ export function FiguresPanel({
     const { signal } = controller
     setLoading(true)
     setThumbs({})
+    setFailedImageIds({})
 
     void (async () => {
       let parsed: PdfFigureRegionItem[] = []
@@ -267,6 +328,16 @@ export function FiguresPanel({
         } catch {
           parsed = []
         }
+      }
+
+      // Only render PDFium crops for items lacking a pre-materialized region image.
+      const itemsNeedingCrop = parsed.filter(item => item.imageUrl === undefined)
+      if (itemsNeedingCrop.length === 0) {
+        if (!signal.aborted) {
+          setItems(parsed)
+          setLoading(false)
+        }
+        return
       }
 
       const engine = await loadPdfEngine()
@@ -284,14 +355,15 @@ export function FiguresPanel({
         setItems(parsed)
         setLoading(false)
 
+        const targets = parsed.filter(item => item.imageUrl === undefined)
         // Render thumbnails with bounded concurrency = 2
         let cursor = 0
-        const workers = Array.from({ length: Math.min(2, parsed.length) }, async () => {
+        const workers = Array.from({ length: Math.min(2, targets.length) }, async () => {
           while (!signal.aborted) {
             const idx = cursor
             cursor += 1
-            if (idx >= parsed.length) return
-            const item = parsed[idx]
+            if (idx >= targets.length) return
+            const item = targets[idx]
             if (!item) return
             try {
               const crop = await renderPdfRegionCrop({
@@ -348,6 +420,7 @@ export function FiguresPanel({
   const renderCard = (item: PdfFigureRegionItem, index: number): ReactNode => {
     const page = item.pageIndex + 1
     const thumb = thumbs[item.id]
+    const usePrebuiltImage = item.imageUrl !== undefined && !failedImageIds[item.id]
     const fallbackTitle = item.category === 'table'
       ? t('figuresTableItem').replace('{n}', String(index + 1))
       : item.category === 'formula'
@@ -373,14 +446,24 @@ export function FiguresPanel({
             <span className="absolute top-1.5 right-1.5 z-10 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground backdrop-blur-sm">
               {t('commentPage').replace('{page}', String(page))}
             </span>
-            {thumb ? (
+            {usePrebuiltImage ? (
+              <img
+                src={item.imageUrl}
+                alt={label}
+                className="max-h-full max-w-full object-contain"
+                draggable={false}
+                onError={() => {
+                  setFailedImageIds(prev => (prev[item.id] ? prev : { ...prev, [item.id]: true }))
+                }}
+              />
+            ) : thumb ? (
               <img
                 src={thumb.dataUrl}
                 alt={label}
                 className="max-h-full max-w-full object-contain"
                 draggable={false}
               />
-            ) : thumb === undefined ? (
+            ) : thumb === undefined && !failedImageIds[item.id] ? (
               <Loader2 className="size-4 animate-spin text-muted-foreground/60" aria-hidden />
             ) : (
               <ImageIcon className="size-5 text-muted-foreground/50" aria-hidden />

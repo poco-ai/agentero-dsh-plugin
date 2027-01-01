@@ -537,11 +537,31 @@ export function apply(ctx: Context): void {
         try { return JSON.parse(text) as unknown } catch { return undefined }
       },
       async loadRegions(ref, signal) {
-        const response = await req(`/agentero/api/pdf/regions?ref=${encodeURIComponent(ref)}`, { signal, cache: 'no-store' })
+        const [vaultInfo, response] = await Promise.all([
+          vaultFor(sessionId).catch(() => undefined),
+          req(`/agentero/api/pdf/regions?ref=${encodeURIComponent(ref)}`, { signal, cache: 'no-store' }),
+        ])
         if (response.status === 404) return undefined
         const parsed = await parseBody(response)
         if (!response.ok) throw new Error(errorText(parsed) ?? '')
-        return parsed
+        const root = recordOf(parsed)
+        const data = recordOf(root?.data) ?? root
+        const items = Array.isArray(data?.items) ? data.items : undefined
+        if (!items) return parsed
+        const cwd = sessionCwd(sessionId)
+        const scope = vaultInfo?.scope ?? ''
+        const enriched = items.map((entry) => {
+          const rec = recordOf(entry)
+          if (!rec || typeof rec.image !== 'string' || rec.image.trim() === '') return entry
+          const params = new URLSearchParams({ path: rec.image.trim() })
+          if (scope !== '') params.set('scope', scope)
+          if (cwd !== undefined) params.set('workspace', cwd)
+          return { ...rec, imageUrl: `/agentero/api/notes/asset?${params.toString()}` }
+        })
+        if (root?.data && typeof root.data === 'object') {
+          return { ...root, data: { ...data, items: enriched } }
+        }
+        return { ...(root ?? {}), items: enriched }
       },
       async loadReferences(ref, signal) {
         const response = await req(`/agentero/api/pdf/references?ref=${encodeURIComponent(ref)}`, { signal, cache: 'no-store' })

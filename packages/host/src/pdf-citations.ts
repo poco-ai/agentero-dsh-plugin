@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import {
   buildVaultPaperMatcher,
@@ -12,6 +12,7 @@ import {
 import { resolveCliBin } from './cli-install.js'
 import { pagedCommand, runCliJson } from './cli-run.js'
 import { hostUserAgent } from './cli-version.js'
+import { within } from './notes-files.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { resolvePaperDirFromRef } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -44,6 +45,95 @@ function numberOf(value: unknown): number | undefined {
 // ---------------------------------------------------------------------------
 // 1. Paper Regions (`GET /agentero/api/pdf/regions?ref=<paper>`)
 
+export const REGION_IMAGE_SUBDIRS = ['figures', 'tables', 'algorithms', 'formulas'] as const
+export type RegionImageSubdir = (typeof REGION_IMAGE_SUBDIRS)[number]
+
+const SAFE_REGION_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i
+
+/** Map a layout region kind or section label to one of the four categorized `images/` subdirectories. */
+export function regionImageSubdir(rawKindOrSection: string | undefined): RegionImageSubdir | undefined {
+  if (rawKindOrSection === undefined) return undefined
+  const key = rawKindOrSection.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/_body$/, '')
+  if (key === 'image' || key === 'figure' || key === 'fig' || key === 'chart' || key === 'picture' || key === 'diagram') {
+    return 'figures'
+  }
+  if (key === 'table' || key === 'tab' || key === 'tabular') {
+    return 'tables'
+  }
+  if (key === 'algorithm' || key === 'alg' || key === 'code' || key === 'pseudocode') {
+    return 'algorithms'
+  }
+  if (key === 'formula' || key === 'equation' || key === 'interline_equation' || key === 'display_formula') {
+    return 'formulas'
+  }
+  return undefined
+}
+
+async function verifyPaperImageFile(
+  vaultRoot: string,
+  paperReal: string,
+  candidateAbs: string,
+): Promise<string | undefined> {
+  try {
+    const real = await realpath(candidateAbs)
+    if (!within(vaultRoot, real, false) || !within(paperReal, real, false)) return undefined
+    const stat = await lstat(real)
+    if (!stat.isFile()) return undefined
+    const rel = path.relative(vaultRoot, real).split(path.sep).join('/')
+    return SAFE_REGION_IMAGE_EXT_RE.test(rel) ? rel : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve a pre-materialized region crop image strictly within `paperReal` and `vaultRoot`.
+ * Prefers an explicit `rawImage` returned by the CLI/sidecar, then falls back to
+ * `{paper}/images/{figures,tables,algorithms,formulas}/<id>.png`.
+ */
+export async function resolveSafeRegionImage(
+  vaultRoot: string,
+  paperReal: string,
+  paperRel: string,
+  rawImage: string | undefined,
+  itemId: string,
+  kind: string,
+  section?: string,
+): Promise<string | undefined> {
+  let rootReal: string
+  let imagesReal: string
+  try {
+    rootReal = await realpath(vaultRoot)
+    imagesReal = await realpath(path.join(paperReal, 'images'))
+  } catch {
+    return undefined
+  }
+  if (!within(rootReal, imagesReal, false)) return undefined
+
+  if (rawImage !== undefined && rawImage.trim() !== '') {
+    const cleaned = rawImage.trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '')
+    if (!cleaned.includes('\0') && !cleaned.split('/').some(seg => seg === '' || seg === '.' || seg === '..')
+      && SAFE_REGION_IMAGE_EXT_RE.test(cleaned)) {
+      let withinPaper: string | undefined
+      if (cleaned.startsWith(`${paperRel}/images/`)) {
+        withinPaper = cleaned.slice(paperRel.length + 1)
+      } else if (cleaned.startsWith('images/')) {
+        withinPaper = cleaned
+      }
+      if (withinPaper !== undefined) {
+        const hit = await verifyPaperImageFile(rootReal, imagesReal, path.join(paperReal, ...withinPaper.split('/')))
+        if (hit !== undefined) return hit
+      }
+    }
+  }
+
+  const subdir = regionImageSubdir(section) ?? regionImageSubdir(kind)
+  if (subdir !== undefined && /^[A-Za-z0-9._-]+$/.test(itemId) && !itemId.includes('..')) {
+    return verifyPaperImageFile(rootReal, imagesReal, path.join(imagesReal, subdir, `${itemId}.png`))
+  }
+  return undefined
+}
+
 export interface PaperRegionItem {
   id: string
   region: string
@@ -52,6 +142,7 @@ export interface PaperRegionItem {
   page: number
   pageIndex: number
   cite?: string
+  image?: string
   bbox?: { x: number, y: number, w: number, h: number }
   score?: number
   title?: string
@@ -87,6 +178,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
   const score = numberOf(rec.score)
   const title = textOf(rec.title ?? rec.label) || undefined
   const caption = textOf(rec.caption ?? rec.text ?? rec.quote) || undefined
+  const image = textOf(rec.image) || undefined
 
   return {
     id,
@@ -96,11 +188,39 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
     page,
     pageIndex,
     ...(textOf(rec.cite) ? { cite: textOf(rec.cite) } : {}),
+    ...(image !== undefined ? { image } : {}),
     ...(bbox !== undefined ? { bbox } : {}),
     ...(score !== undefined ? { score } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(caption !== undefined ? { caption } : {}),
   }
+}
+
+async function attachVerifiedRegionImages(
+  vault: string,
+  ref: string,
+  items: PaperRegionItem[],
+): Promise<PaperRegionItem[]> {
+  if (items.length === 0) return items
+  const resolved = await resolvePaperDirFromRef(vault, ref)
+  if (resolved.status !== 200) {
+    // Strip unverified raw `image` paths when the paper folder cannot be resolved on disk.
+    return items.map(({ image: _drop, ...rest }) => rest)
+  }
+  return Promise.all(items.map(async (item) => {
+    const safeImage = await resolveSafeRegionImage(
+      resolved.root,
+      resolved.paperReal,
+      resolved.paperRel,
+      item.image,
+      item.id,
+      item.kind,
+      item.section,
+    )
+    if (safeImage !== undefined) return { ...item, image: safeImage }
+    const { image: _drop, ...rest } = item
+    return rest
+  }))
 }
 
 async function readRegionsFromDiskSidecar(vault: string, ref: string): Promise<PaperRegionItem[]> {
@@ -121,7 +241,9 @@ async function readRegionsFromDiskSidecar(vault: string, ref: string): Promise<P
       const items = list
         .map((item, index) => normalizeRegionItem(item, index))
         .filter((item): item is PaperRegionItem => item !== null)
-      if (items.length > 0) return items.slice(0, 200)
+      if (items.length > 0) {
+        return attachVerifiedRegionImages(vault, ref, items.slice(0, 200))
+      }
     } catch {
       // Try next sidecar
     }
@@ -152,7 +274,7 @@ export async function getPaperRegions(
       .map((item, index) => normalizeRegionItem(item, index))
       .filter((item): item is PaperRegionItem => item !== null)
     if (items.length > 0) {
-      return { status: 200, payload: { items } }
+      return { status: 200, payload: { items: await attachVerifiedRegionImages(settings.vault, cleanRef, items) } }
     }
   }
 

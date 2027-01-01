@@ -62,6 +62,10 @@ export async function supportsPaperProperty(bin: string): Promise<boolean> {
     ['--create-option', '--clear', '--if-revision', '--request-id'],
   )
 }
+
+export async function supportsPaperRender(bin: string): Promise<boolean> {
+  return probeHelpFlags('paperRender', bin, ['paper', 'render', '--help'], ['--region', '--page', '--box'])
+}
 const LATEST_TTL_MS = 10 * 60_000
 
 let latest: { version: string, at: number } | undefined
@@ -79,6 +83,8 @@ export interface CliStatus {
   paperSearch?: boolean
   /** True when the CLI supports `paper property` (`list`, `create`, `set`). */
   paperProperty?: boolean
+  /** True when the CLI supports `paper render` (`--region`, `--page`, `--box`). */
+  paperRender?: boolean
   /** Oldest CLI this plugin can drive. */
   minimumVersion: string
   /** Executable the Host runs when `available`. */
@@ -562,13 +568,14 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
         ? { version: managedVersion, bin: managedPath, source: 'managed' }
         : null
   const shimPath = managedShimPath()
-  const [extendedExport, paperSearch, paperProperty] = resolved !== null
+  const [extendedExport, paperSearch, paperProperty, paperRender] = resolved !== null
     ? await Promise.all([
       supportsExtendedExport(resolved.bin),
       supportsPaperSearch(resolved.bin),
       supportsPaperProperty(resolved.bin),
+      supportsPaperRender(resolved.bin),
     ])
-    : [false, false, false]
+    : [false, false, false, false]
   return {
     available: resolved !== null,
     supported: resolved !== null && isSupportedVersion(resolved.version),
@@ -576,6 +583,7 @@ export async function cliStatus(settings: { agenteroBin: string }): Promise<CliS
     extendedExport,
     paperSearch,
     paperProperty,
+    paperRender,
     minimumVersion: MIN_CLI_VERSION,
     bin: resolved?.bin ?? null,
     source: resolved?.source ?? null,
