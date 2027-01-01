@@ -413,7 +413,7 @@ export function LibraryPanel({
     await updatePaper({
       ref: paper.openId,
       ...(paper.revision !== '' ? { revision: paper.revision } : {}),
-      customProperties: nextProps,
+      customProperties: { [propId]: value },
     })
     setPapers(current => current.map(row =>
       row.openId === paper.openId ? { ...row, customProperties: nextProps } : row,
@@ -435,6 +435,7 @@ export function LibraryPanel({
   }), [notify, reload, run, saveProperties, t])
 
   const deletePropertyColumn = useCallback((prop: CustomPropertyDef): void => {
+    if (prop.source === 'cli') return
     if (!window.confirm(t('confirmDeleteProperty', { name: prop.name }))) return
     const nextList = customProperties.filter(item => item.id !== prop.id)
     void run(async () => {

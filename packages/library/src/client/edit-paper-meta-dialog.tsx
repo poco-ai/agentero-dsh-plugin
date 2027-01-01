@@ -82,6 +82,14 @@ export function EditPaperMetaDialog({
   const submit = async (): Promise<void> => {
     if (paper === null || draft === null || !canSubmit) return
     setSaving(true)
+    const changedCustomProps: Record<string, unknown> = {}
+    for (const prop of customProperties) {
+      const before = paper.customProperties[prop.id]
+      const after = draft.customProps[prop.id]
+      if (JSON.stringify(before ?? '') !== JSON.stringify(after ?? '')) {
+        changedCustomProps[prop.id] = after
+      }
+    }
     const patch: PaperUpdatePatch = {
       ref: paper.openId,
       paperRevision: paper.paperRevision,
@@ -94,7 +102,7 @@ export function EditPaperMetaDialog({
       doi: draft.doi.trim(),
       arxivId: draft.arxivId.trim(),
       ...(draft.abstract.trim() !== paper.abstract.trim() ? { abstract: draft.abstract.trim() } : {}),
-      ...(customProperties.length > 0 && JSON.stringify(draft.customProps) !== JSON.stringify(paper.customProperties) ? { customProperties: draft.customProps } : {}),
+      ...(Object.keys(changedCustomProps).length > 0 ? { customProperties: changedCustomProps } : {}),
     }
     try {
       const ok = await onSave(patch)
@@ -232,9 +240,11 @@ export function EditPaperMetaDialog({
                   />
                 </label>
 
-                {Object.entries(paper?.desktopProperties ?? {}).map(([label, value]) => (
-                  <p key={label} className="text-xs text-muted-foreground">Desktop · {label} — {String(value)}</p>
-                ))}
+                {Object.entries(paper?.desktopProperties ?? {})
+                  .filter(([label]) => !customProperties.some(prop => label === prop.id || label.endsWith(` (${prop.id})`)))
+                  .map(([label, value]) => (
+                    <p key={label} className="text-xs text-muted-foreground">Desktop · {label} — {String(value)}</p>
+                  ))}
                 {customProperties.length === 0 ? null : (
                   <div className='mt-1 flex flex-col gap-2 border-t border-border/60 pt-2.5'>
                     <span className='text-xs font-medium text-muted-foreground'>{t('customPropsSection')}</span>
