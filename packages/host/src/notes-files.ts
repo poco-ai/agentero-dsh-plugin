@@ -40,6 +40,16 @@ const ALREADY_EXISTS = 'already exists'
 
 const RESERVED_PAPER_DIRS = new Set(['marks', 'source', 'translations', 'attachments', 'assets', 'images'])
 
+/** Internal body-parse asset manifest written beside `PAPER.md` under `{paper}/source/`. */
+export const PAPER_MD_ASSETS_FILENAME = '.paper-md-assets.json'
+
+/** True when a filename or vault-relative path points at the internal `.paper-md-assets.json` manifest. */
+export function isPaperAssetManifestPath(rawPath: string): boolean {
+  const normalized = rawPath.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+  if (normalized === '') return false
+  return path.posix.basename(normalized).toLowerCase() === PAPER_MD_ASSETS_FILENAME
+}
+
 function ioCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
   return typeof error.code === 'string' ? error.code : undefined
@@ -148,7 +158,7 @@ async function walkNotes(dir: string, relPosix: string, out: NoteListItem[], fol
   const files: string[] = []
   const dirs: string[] = []
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
+    if (entry.isSymbolicLink() || isPaperAssetManifestPath(entry.name)) continue
     if (entry.isDirectory()) {
       if (entry.name.startsWith('.')) continue
       dirs.push(entry.name)
@@ -241,7 +251,7 @@ export async function listPaperNotes(
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
       if (items.length >= NOTE_LIMIT) return
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || isPaperAssetManifestPath(entry.name)) continue
       if (entry.isDirectory()) {
         if (RESERVED_PAPER_DIRS.has(entry.name)) continue
         const nextName = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`

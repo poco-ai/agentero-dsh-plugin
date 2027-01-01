@@ -1,4 +1,5 @@
 import { fetchPaperNote } from './catalog.js'
+import { isPaperAssetManifestPath } from './notes-files.js'
 import { invalidatePaperDetailCache } from './paper-list.js'
 import {
   boolArg,
@@ -7,6 +8,7 @@ import {
   numberArg,
   objectSchema,
   rawStringArg,
+  record,
   runVaultCli,
   stringArg,
   stringsArg,
@@ -96,6 +98,19 @@ export function registerFileAndAnnotationTools(rt: ToolsRuntime): void {
       const targetPath = stringArg(args, 'path')
       if (targetPath !== '') cliArgs.push('--', targetPath)
       const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero file list')
+      const rec = record(data)
+      if (rec !== undefined && Array.isArray(rec.items)) {
+        const filtered = rec.items.filter((entry) => {
+          const item = record(entry)
+          if (item === undefined) return true
+          const itemPath = typeof item.path === 'string' ? item.path : ''
+          const itemName = typeof item.name === 'string' ? item.name : ''
+          return !isPaperAssetManifestPath(itemPath) && !isPaperAssetManifestPath(itemName)
+        })
+        if (filtered.length !== rec.items.length) {
+          return { ...rec, items: filtered }
+        }
+      }
       return data
     },
   })
