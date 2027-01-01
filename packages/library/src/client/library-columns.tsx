@@ -11,31 +11,11 @@ import {
   type VenueMetricPrefs,
   type VenueMetrics,
 } from './papers'
+import type { BuiltinColumnKey, ColumnKey } from './library-column-layout'
 import { PaperTags } from './tag-composer'
 import { cn, controlReset } from './utils'
 
 export type SortDir = 'asc' | 'desc'
-
-export const COLUMN_ORDER = ['title', 'authors', 'venue', 'year', 'tags'] as const
-
-export type BuiltinColumnKey = (typeof COLUMN_ORDER)[number]
-
-export type ColumnKey = BuiltinColumnKey | `prop:${string}`
-
-export function customColumnKey(propId: string): `prop:${string}` {
-  return `prop:${propId}`
-}
-
-export function defaultColumnWidthRem(key: ColumnKey): number | undefined {
-  switch (key) {
-    case 'title': return undefined
-    case 'authors': return 9.5
-    case 'venue': return 10.5
-    case 'year': return 4.5
-    case 'tags': return 9
-    default: return 8
-  }
-}
 
 export interface CellCtx {
   t: LibraryT
