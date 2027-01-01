@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
@@ -6,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { resolveCliBin, supportsPaperProperty } from './cli-install.js'
 import type { CatalogSettings } from './catalog.js'
 import { CLI_PAGE_LIMIT, collectPages, runCliJson, type CliCall, type CliFailure } from './cli-run.js'
+import { paperMarkdownRevision, sanitizePaperMarkdownText } from './notes-files.js'
 import { listVaultPdfVariants } from './pdf-file.js'
 import type { ExportablePaperRecord } from './paper-export.js'
 import {
@@ -562,9 +562,10 @@ async function probeDiskPaperAssets(
       if (hasPaperMd) {
         try {
           const rawPaperMd = await readFile(path.join(dirLexical, 'PAPER.md'), 'utf8')
-          paperRevision = createHash('sha256').update(rawPaperMd).digest('hex')
-          if (rawPaperMd.startsWith('---') || rawPaperMd.startsWith('\ufeff---')) {
-            const parsed = parsePaperFrontmatter(rawPaperMd)
+          paperRevision = paperMarkdownRevision(rawPaperMd)
+          const safePaperMd = sanitizePaperMarkdownText(rawPaperMd)
+          if (safePaperMd.startsWith('---') || safePaperMd.startsWith('\ufeff---')) {
+            const parsed = parsePaperFrontmatter(safePaperMd)
             if (parsed.hasFrontmatter) {
               frontmatterFields = parsed.fields
               if (typeof parsed.fields.abstract === 'string' && parsed.fields.abstract.trim() !== '') {

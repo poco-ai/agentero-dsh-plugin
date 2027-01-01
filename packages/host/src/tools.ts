@@ -5,7 +5,7 @@ import { exportPapers, importId, type CatalogSettings } from './catalog.js'
 import { resolveCliBin } from './cli-install.js'
 import { runCliJson } from './cli-run.js'
 import { readMarks } from './marks-store.js'
-import { listPaperNotes, listVaultNotes, noteRevision, readVaultFile, saveAtRevision } from './notes-files.js'
+import { listPaperNotes, listVaultNotes, noteRevision, paperMarkdownRevision, readVaultFile, sanitizePaperMarkdownText, saveAtRevision } from './notes-files.js'
 import { listEnrichedPapers } from './paper-list.js'
 import { registerDataAndSystemTools } from './tools-data.js'
 import { registerFileAndAnnotationTools } from './tools-files.js'
@@ -472,7 +472,7 @@ export function registerTools(
 
   register({
     name: 'agentero_read_paper',
-    description: 'Read original paper body, specific physical PDF pages, line ranges, layout regions, notes, or metadata by paper ref or citation via `agentero read`.',
+    description: 'Read original paper body, physical PDF pages (text layer first, falling back to layout when absent or unreadable), pure layout overlays (`--part layout`), line ranges, layout regions, notes, or metadata by paper ref or citation via `agentero read`. Returns unified v0.22.0 citation revisions; attachment PDFs under `attachments/` support page-only citations (`#page=N`).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -519,7 +519,29 @@ export function registerTools(
 
       const bin = await resolveCliBin(active.agenteroBin)
       const result = await runCliJson(bin, cliArgs, TOOL_CLI_MS, children, 'agentero read', undefined, exec?.signal)
-      if (!result.ok) throw new Error(result.failure.message)
+      if (!result.ok) {
+        // CLI 0.22 rejects NUL before it emits JSON. Recover only unqualified paper
+        // bodies, leaving selectors and citation verification to the CLI.
+        if (result.failure.code === 'usage' && result.failure.message.startsWith('binary input is not a text source')
+          && (!part || part === 'auto' || part === 'body')
+          && !page && !lines && !section && !region && !quote && !cursor
+          && !/[#:\\]/.test(source) && (source.startsWith('papers/') || !source.includes('/'))) {
+          const ref = source.startsWith('papers/') ? source : `papers/${source}`
+          const file = await readVaultFile(active.vault, ref.endsWith('/PAPER.md') ? ref : `${ref}/PAPER.md`)
+          if (file.status === 200 && file.text.includes('\0')) {
+            const text = sanitizePaperMarkdownText(file.text)
+            return {
+              source: file.path, revision: paperMarkdownRevision(file.text),
+              text: text.slice(0, maxChars), truncated: text.length > maxChars, evidence: [],
+            }
+          }
+        }
+        throw new Error(result.failure.message)
+      }
+      const dataRec = record(result.data)
+      if (dataRec !== undefined && typeof dataRec.text === 'string' && dataRec.text.includes('\0')) {
+        return { ...dataRec, text: sanitizePaperMarkdownText(dataRec.text) }
+      }
       return result.data
     },
   })

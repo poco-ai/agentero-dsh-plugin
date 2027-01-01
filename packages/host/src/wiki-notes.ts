@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from
 import * as path from 'node:path'
 import type { CatalogSettings } from './catalog.js'
 import { readMarks, type MarkItem } from './marks-store.js'
-import { listPaperNotes, listVaultNotes, locateVaultPath, readVaultFile, within } from './notes-files.js'
+import { isAttachmentPdfPath, listPaperNotes, listVaultNotes, locateVaultPath, readVaultFile, within } from './notes-files.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { resolvePaperDirFromRef } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -246,6 +246,7 @@ export interface WikiResolveResult {
   page?: number
   mark?: MarkItem
   assetUrl?: string
+  code?: 'citation_target_missing' | 'citation_attachment_page_only'
 }
 
 function buildAssetQueryUrl(
@@ -404,6 +405,39 @@ export async function resolveWikiTarget(
       }
     }
     return { kind: 'missing', title: baseTarget }
+  }
+
+  // 1b. Attachment PDF target (`papers/<id>/attachments/<file>.pdf`): page-only citations.
+  if (baseTarget !== '' && isAttachmentPdfPath(baseTarget)) {
+    const normalizedAttachment = baseTarget.startsWith('papers/') ? baseTarget : `papers/${baseTarget}`
+    const located = await locateVaultPath(vault, normalizedAttachment)
+    let attachmentRel: string | undefined
+    if (located.ok) {
+      try {
+        const real = await realpath(located.location.lexical)
+        if (within(located.location.root, real, false)) {
+          const st = await lstat(real)
+          if (st.isFile()) {
+            attachmentRel = path.relative(located.location.root, real).split(path.sep).join('/')
+          }
+        }
+      } catch {
+        attachmentRel = undefined
+      }
+    }
+    if (attachmentRel === undefined) {
+      return { kind: 'missing', title: baseTarget, code: 'citation_target_missing' }
+    }
+    if (markId !== undefined || heading !== undefined) {
+      return { kind: 'missing', title: rawTarget.trim(), code: 'citation_attachment_page_only' }
+    }
+    return {
+      kind: 'paper',
+      path: page !== undefined ? `${attachmentRel}#page=${page}` : attachmentRel,
+      paperPath: attachmentRel,
+      title: path.posix.basename(attachmentRel),
+      ...(page !== undefined ? { page } : {}),
+    }
   }
 
   const [vaultNotes, listedPapers] = await Promise.all([

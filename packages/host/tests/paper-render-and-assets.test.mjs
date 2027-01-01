@@ -5,11 +5,18 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { analyzePaperAssets } from '../lib/catalog.js'
 import { cliStatus, supportsPaperRender } from '../lib/cli-install.js'
-import { isPaperAssetManifestPath, listPaperNotes, listVaultNoteTree, listVaultNotes } from '../lib/notes-files.js'
-import { getPaperRegions, resolveSafeRegionImage } from '../lib/pdf-citations.js'
+import {
+  isAttachmentPdfPath,
+  isPaperAssetManifestPath,
+  listPaperNotes,
+  listVaultNoteTree,
+  listVaultNotes,
+  sanitizePaperMarkdownText,
+} from '../lib/notes-files.js'
+import { getPaperReferences, getPaperRegions, resolveSafeRegionImage } from '../lib/pdf-citations.js'
 import { registerTools } from '../lib/tools.js'
 import { buildVaultGraphSnapshot } from '../lib/vault-graph.js'
-import { readNoteAsset } from '../lib/wiki-notes.js'
+import { readNoteAsset, resolveWikiTarget } from '../lib/wiki-notes.js'
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -325,6 +332,139 @@ process.exit(2)
     assert.equal(await readFile(manifestPath, 'utf8'), manifestBody)
     const refreshedPaperMd = await readFile(path.join(paperDir, 'PAPER.md'), 'utf8')
     assert.match(refreshedPaperMd, /^---\ntitle: Atlas\n---/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NUL-byte-safe PAPER.md reads, unified citation revisions, and attachment PDF page-only citations', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agentero-citations-v22-'))
+  try {
+    const vault = path.join(dir, 'vault')
+    const paperDir = path.join(vault, 'papers', 'atlas')
+    const attachDir = path.join(paperDir, 'attachments')
+    await mkdir(path.join(paperDir, 'source'), { recursive: true })
+    await mkdir(attachDir, { recursive: true })
+    await writeFile(path.join(attachDir, 'appendix.pdf'), '%PDF-1.4\n', 'utf8')
+    await writeFile(
+      path.join(paperDir, 'source', 'layout-index.json'),
+      JSON.stringify({
+        items: [
+          { id: 'fig-1', kind: 'figure', page: 1, cite: 'papers/atlas#region=fig-1@rev-v22', revision: 'rev-v22', bbox: { x: 0.1, y: 0.1, w: 0.5, h: 0.3 } },
+        ],
+      }),
+      'utf8',
+    )
+    // Embed NUL bytes matching MinerU unmapped glyphs
+    await writeFile(
+      path.join(paperDir, 'PAPER.md'),
+      '---\ntitle: Atlas\n---\n\nBody with bad\0glyph.\n\n## References\n\n[1] Vaswani et al. "Attention Is\0All You Need". NeurIPS, 2017. arXiv:1706.03762.\n',
+      'utf8',
+    )
+
+    assert.equal(sanitizePaperMarkdownText('a\0b\0c'), 'a\uFFFDb\uFFFDc')
+    assert.equal(sanitizePaperMarkdownText('clean'), 'clean')
+    assert.equal(isAttachmentPdfPath('papers/atlas/attachments/appendix.pdf'), true)
+    assert.equal(isAttachmentPdfPath('papers/atlas/atlas.pdf'), false)
+
+    const missingCli = path.join(dir, 'no-cli')
+
+    // Bibliography parsing survives NUL bytes in PAPER.md
+    const refs = await getPaperReferences({ vault, agenteroBin: missingCli }, 'papers/atlas', new Set())
+    assert.equal(refs.status, 200)
+    assert.equal(refs.payload.items.length, 1)
+    assert.equal(refs.payload.items[0].arxivId, '1706.03762')
+
+    // Attachment PDF never borrows main PDF regions
+    const attachRegions = await getPaperRegions(
+      { vault, agenteroBin: missingCli },
+      'papers/atlas/attachments/appendix.pdf',
+      new Set(),
+    )
+    assert.equal(attachRegions.status, 200)
+    assert.deepEqual(attachRegions.payload.items, [])
+
+    // Main paper regions preserve cite and revision
+    const mainRegions = await getPaperRegions({ vault, agenteroBin: missingCli }, 'papers/atlas', new Set())
+    assert.equal(mainRegions.status, 200)
+    assert.equal(mainRegions.payload.items[0].cite, 'papers/atlas#region=fig-1@rev-v22')
+    assert.equal(mainRegions.payload.items[0].revision, 'rev-v22')
+
+    // Attachment PDF wiki citation resolution enforces page-only semantics
+    const validAttach = await resolveWikiTarget(
+      { vault, agenteroBin: missingCli },
+      '[[papers/atlas/attachments/appendix.pdf#page=3]]',
+      { scope: 's1' },
+      new Set(),
+    )
+    assert.equal(validAttach.kind, 'paper')
+    assert.equal(validAttach.page, 3)
+    assert.equal(validAttach.path, 'papers/atlas/attachments/appendix.pdf#page=3')
+
+    const badFragment = await resolveWikiTarget(
+      { vault, agenteroBin: missingCli },
+      '[[papers/atlas/attachments/appendix.pdf#region=figure-1]]',
+      { scope: 's1' },
+      new Set(),
+    )
+    assert.equal(badFragment.kind, 'missing')
+    assert.equal(badFragment.code, 'citation_attachment_page_only')
+
+    const missingAttach = await resolveWikiTarget(
+      { vault, agenteroBin: missingCli },
+      '[[papers/atlas/attachments/nonexistent.pdf#page=1]]',
+      { scope: 's1' },
+      new Set(),
+    )
+    assert.equal(missingAttach.kind, 'missing')
+    assert.equal(missingAttach.code, 'citation_target_missing')
+
+    const rejectingCli = await writeExecutable(path.join(dir, 'reject-nul.mjs'), `#!/usr/bin/env node
+console.error(JSON.stringify({ error: { code: 'usage', message: 'binary input is not a text source' } }))
+process.exit(1)
+`)
+    const registry = createRegistryCtx()
+    const unregister = registerTools(registry.ctx, { vault, agenteroBin: rejectingCli }, new Set())
+    try {
+      const reader = registry.registered.get('agentero_read_paper')
+      const body = await reader.execute({ source: 'papers/atlas', part: 'body' })
+      assert.match(body.text, /bad�glyph/)
+      assert.equal(body.source, 'papers/atlas/PAPER.md')
+      assert.deepEqual(body.evidence, [])
+      assert.equal((await readFile(path.join(paperDir, 'PAPER.md'), 'utf8')).includes('\0'), true)
+      await assert.rejects(reader.execute({ source: 'papers/atlas', lines: '1-2' }), /binary input/)
+    } finally {
+      unregister()
+    }
+
+    // agentero_read_paper preserves unified revision metadata and sanitizes NUL bytes in text
+    const cliBin = await writeExecutable(
+      path.join(dir, 'read-stub.mjs'),
+      `#!/usr/bin/env node
+console.log(JSON.stringify({
+  source: 'papers/atlas#page=2',
+  revision: 'pdf-rev-123',
+  text: 'Page text with\\0null glyph',
+  evidence: [{ source: 'papers/atlas#page=2', revision: 'pdf-rev-123' }],
+  next_cursor: null,
+  truncated: false,
+}))
+`,
+    )
+    const { ctx, registered } = createRegistryCtx()
+    const dispose = registerTools(ctx, { vault, agenteroBin: cliBin }, new Set())
+    try {
+      const readRes = await registered.get('agentero_read_paper').execute({
+        source: 'papers/atlas',
+        page: '2',
+        part: 'body',
+      })
+      assert.equal(readRes.revision, 'pdf-rev-123')
+      assert.equal(readRes.text, 'Page text with\uFFFDnull glyph')
+      assert.equal(readRes.evidence[0].revision, 'pdf-rev-123')
+    } finally {
+      dispose()
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
