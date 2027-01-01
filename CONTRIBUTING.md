@@ -35,7 +35,7 @@ motif/
 - Git 2.26 或更新。
 - 调用模型时再准备 DeepSeek API key。只验证插件是否加载时不需要。
 
-当前宿主同时兼容 DSH `0.2.x` 与 `0.3.x`。本包在根 `package.json` 中用 `engines.dsh` 声明 `>=0.2.1-rc.5 <0.4.0-0`，四个子包将 `@deepseek-ai/cordis` 的 `peerDependencies` 设为 `>=4.0.5 <5.0.0`。DSH Market 元数据通过根包的 `dsh.manifestVersion: 1`、`dsh.bundle.listedByDefault: true`、`icon`（`./assets/icon.svg`）以及 `locale/{en,zh}.json` 提供。
+当前宿主同时兼容 DSH `0.2.x`、`0.3.x` 与 `0.4.x`。本包在根 `package.json` 中用 `engines.dsh` 声明 `>=0.2.1-rc.5 <0.5.0-0`，四个子包将 `@deepseek-ai/cordis` 的 `peerDependencies` 设为 `>=4.0.5 <5.0.0`。DSH Market 元数据通过根包的 `dsh.manifestVersion: 1`、`dsh.bundle.listedByDefault: true`、`icon`（`./assets/icon.svg`）以及 `locale/{en,zh}.json` 提供。
 
 ## 体验
 

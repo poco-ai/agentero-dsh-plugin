@@ -157,7 +157,24 @@ test('HTTP admission supports DSH 0.3 peer, DSH 0.2 connection.requestRejection,
   }
 })
 
-test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fallback, and workspaceInitError', async () => {
+test('cold sessions keep their own directory when the DSH 0.4 workspace changes', async () => {
+  const { resolveSessionWorkspaceCwd } = await loadHostModule()
+  let disposed = false
+  const services = {
+    workspaceRegistry: {
+      list: () => [{ defaultEnvironmentId: 'env', sessionIds: ['s'] }],
+      environments: { mainDirectory: () => '/work/new' },
+    },
+    sessionQuery: {
+      observeSession: async () => ({ header: { cwd: '/work/original' }, [Symbol.dispose]() { disposed = true } }),
+    },
+  }
+  const ctx = { get: key => services[key] }
+  assert.equal(await resolveSessionWorkspaceCwd(ctx, undefined, 's'), '/work/original')
+  assert.ok(disposed)
+})
+
+test('host resolves session summaries, legacy and DSH 0.4 workspaces, and workspaceInitError', async () => {
   const { apply } = await loadHostModule()
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agentero-host-dsh03-')))
   const wsSessionsObj = path.join(root, 'ws-sessions-obj')
@@ -174,6 +191,7 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
   let cleanup
   let scListImpl = async () => ({ sessions: [{ sessionId: 's1', cwd: wsSessionsObj, running: true, updatedAt: 10 }] })
   let registryEntries = []
+  const directories = new Map([['env-a', wsSessionsObj], ['env-b', wsRegistryFallback]])
 
   const fakeCtx = {
     agents: { get: () => undefined },
@@ -187,7 +205,10 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
     },
     get(service) {
       if (service === 'sessionController') return { list: () => scListImpl() }
-      if (service === 'workspaceRegistry') return { list: () => registryEntries }
+      if (service === 'workspaceRegistry') return {
+        list: () => registryEntries,
+        environments: { mainDirectory: id => directories.get(id) },
+      }
       return undefined
     },
     effect(fn) {
@@ -219,6 +240,29 @@ test('host resolves DSH 0.3 sessionController.list shapes, workspaceRegistry fal
     const res3 = await sendHttpRequest(port, '/agentero/api/vault', { host: `127.0.0.1:${port}` })
     assert.equal(res3.status, 200)
     assert.equal(res3.json?.path, wsRegistryFallback)
+
+    // DSH 0.4 stores directories on environments. A named session must use its own workspace.
+    registryEntries = [
+      { defaultEnvironmentId: 'env-a', sessionIds: ['s1'] },
+      { defaultEnvironmentId: 'env-b', sessionIds: ['s3'] },
+    ]
+    const vaultFor = async (sid = '') => {
+      const response = await sendHttpRequest(port, '/agentero/api/vault', {
+        host: `127.0.0.1:${port}`,
+        'x-agentero-session': sid,
+      })
+      assert.equal(response.status, 200)
+      assert.equal(response.json.source, 'workspace')
+      return response.json.path
+    }
+    assert.equal(await vaultFor('s3'), wsRegistryFallback)
+    assert.equal(await vaultFor(), wsSessionsObj)
+    directories.set('env-b', wsBareArray)
+    assert.equal(await vaultFor('s3'), wsBareArray)
+
+    // A session can remain in its original directory after the workspace is edited.
+    scListImpl = async () => ({ items: [{ id: 's3', cwd: wsSessionsObj }] })
+    assert.equal(await vaultFor('s3'), wsSessionsObj)
 
     // 4. `workspaceInitError` surfaced on GET /agentero/api/vault when initVault fails
     const res4 = await sendHttpRequest(
