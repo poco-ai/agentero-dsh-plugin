@@ -12,10 +12,12 @@ import {
 import { resolveCliBin } from './cli-install.js'
 import { pagedCommand, runCliJson } from './cli-run.js'
 import { hostUserAgent } from './cli-version.js'
-import { within } from './notes-files.js'
+import { isAttachmentPdfPath, sanitizePaperMarkdownText, within } from './notes-files.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { resolvePaperDirFromRef } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
+
+export { isAttachmentPdfPath, sanitizePaperMarkdownText }
 
 const CLI_TIMEOUT_MS = 30_000
 const CITATION_CHECK_TIMEOUT_MS = 8_000
@@ -142,6 +144,7 @@ export interface PaperRegionItem {
   page: number
   pageIndex: number
   cite?: string
+  revision?: string
   image?: string
   bbox?: { x: number, y: number, w: number, h: number }
   score?: number
@@ -179,6 +182,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
   const title = textOf(rec.title ?? rec.label) || undefined
   const caption = textOf(rec.caption ?? rec.text ?? rec.quote) || undefined
   const image = textOf(rec.image) || undefined
+  const revision = textOf(rec.revision) || undefined
 
   return {
     id,
@@ -188,6 +192,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
     page,
     pageIndex,
     ...(textOf(rec.cite) ? { cite: textOf(rec.cite) } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(image !== undefined ? { image } : {}),
     ...(bbox !== undefined ? { bbox } : {}),
     ...(score !== undefined ? { score } : {}),
@@ -259,6 +264,8 @@ export async function getPaperRegions(
 ): Promise<{ status: 200, payload: { items: PaperRegionItem[] } } | { status: 400, error: string }> {
   const cleanRef = ref.trim()
   if (cleanRef === '') return { status: 400, error: 'ref is required' }
+  // Attachment PDFs under `attachments/` never borrow the main PDF's layout index.
+  if (isAttachmentPdfPath(cleanRef)) return { status: 200, payload: { items: [] } }
 
   const args = ['--vault', settings.vault, '--json', '--no-input', 'paper', 'regions', '--limit', '200']
   if (options.kind && options.kind.trim() !== '') args.push('--kind', options.kind.trim())
@@ -514,7 +521,7 @@ export async function getPaperReferences(
   if (resolved.status === 200) {
     try {
       const rawPaperMd = await readFile(path.join(resolved.paperReal, 'PAPER.md'), 'utf8')
-      const body = parsePaperFrontmatter(rawPaperMd).body
+      const body = parsePaperFrontmatter(sanitizePaperMarkdownText(rawPaperMd)).body
       const mdRefs = parseBibliographyFromText(body, matchVault)
       if (mdRefs.length > 0) {
         return { status: 200, payload: { items: mdRefs, paperPath } }

@@ -50,6 +50,21 @@ export function isPaperAssetManifestPath(rawPath: string): boolean {
   return path.posix.basename(normalized).toLowerCase() === PAPER_MD_ASSETS_FILENAME
 }
 
+/**
+ * Replace embedded NUL bytes (emitted by PDF parsers such as MinerU for unmapped
+ * glyphs) with U+FFFD so read-only Markdown consumers do not drop or choke on `PAPER.md`.
+ */
+export function sanitizePaperMarkdownText(text: string): string {
+  return text.includes('\0') ? text.replaceAll('\0', '\uFFFD') : text
+}
+
+/** True when a vault-relative path targets a PDF under a paper's `attachments/` directory. */
+export function isAttachmentPdfPath(rawPath: string): boolean {
+  const normalized = rawPath.trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '')
+  if (normalized === '' || normalized.includes('\0')) return false
+  return /(?:^|\/)attachments\/[^/]+\.pdf$/i.test(normalized)
+}
+
 function ioCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
   return typeof error.code === 'string' ? error.code : undefined
@@ -422,6 +437,11 @@ async function replaceMarkdown(filename: string, text: string, exists: boolean):
   } finally {
     await rm(tmp, { force: true })
   }
+}
+
+/** Matches CLI content_revision and the optimistic PAPER.md update check, before sanitization. */
+export function paperMarkdownRevision(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
 }
 
 export function noteRevision(vault: string, text: string): string {

@@ -9,7 +9,7 @@ import {
   normalizeTitleKey,
   type CatalogSettings,
 } from './catalog.js'
-import { isPaperAssetManifestPath, within } from './notes-files.js'
+import { isPaperAssetManifestPath, sanitizePaperMarkdownText, within } from './notes-files.js'
 import { listEnrichedPapers, type EnrichedPaperRow } from './paper-list.js'
 import { pickMainPdfFilename } from './pdf-file.js'
 import { parsePaperFrontmatter } from './venue-metrics.js'
@@ -697,7 +697,7 @@ async function readMetadataJson(paperReal: string): Promise<Record<string, unkno
 async function readPaperMdFrontmatter(paperReal: string): Promise<Record<string, unknown> | undefined> {
   try {
     const raw = await readFile(path.join(paperReal, 'PAPER.md'), 'utf8')
-    const parsed = parsePaperFrontmatter(raw)
+    const parsed = parsePaperFrontmatter(sanitizePaperMarkdownText(raw))
     return parsed.hasFrontmatter ? parsed.fields : undefined
   } catch {
     return undefined
