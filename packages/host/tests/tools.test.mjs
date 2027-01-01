@@ -27,6 +27,7 @@ const EXPECTED_TOOLS = [
   'agentero_paper_property_set',
   'agentero_paper_relations',
   'agentero_paper_regions',
+  'agentero_paper_render',
   'agentero_download_paper',
   'agentero_analyze_paper',
   'agentero_import_bib',

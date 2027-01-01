@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict'
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { cliStatus, supportsPaperRender } from '../lib/cli-install.js'
+import { getPaperRegions, resolveSafeRegionImage } from '../lib/pdf-citations.js'
+import { registerTools } from '../lib/tools.js'
+import { readNoteAsset } from '../lib/wiki-notes.js'
+
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+function createRegistryCtx() {
+  const registered = new Map()
+  const ctx = {
+    tools: {
+      register(def) {
+        registered.set(def.name, def)
+        return () => { registered.delete(def.name) }
+      },
+    },
+  }
+  return { ctx, registered }
+}
+
+async function writeExecutable(filePath, content) {
+  await writeFile(filePath, content, 'utf8')
+  await chmod(filePath, 0o755)
+  return filePath
+}
+
+test('supportsPaperRender probes CLI flags, caches by stat stamp, and gates agentero_paper_render', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agentero-paper-render-'))
+  try {
+    const vault = path.join(dir, 'vault')
+    await mkdir(path.join(vault, 'papers', 'atlas'), { recursive: true })
+    const logFile = path.join(dir, 'calls.json')
+    await writeFile(logFile, '[]', 'utf8')
+
+    const cliBin = await writeExecutable(
+      path.join(dir, 'agentero.mjs'),
+      `#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+const log = JSON.parse(fs.readFileSync(${JSON.stringify(logFile)}, 'utf8'))
+log.push(args)
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(log))
+if (args.includes('--version')) { console.log('agentero 0.22.0'); process.exit(0) }
+if (args.includes('paper') && args.includes('export') && args.includes('--help')) {
+  console.log('--folder --style --flat'); process.exit(0)
+}
+if (args.includes('paper') && args.includes('search') && args.includes('--help')) {
+  console.log('--scope --limit'); process.exit(0)
+}
+if (args.includes('paper') && args.includes('render') && args.includes('--help')) {
+  console.log('Usage: agentero paper render [OPTIONS] <paper>\\n  --region <region>\\n  --page <page>\\n  --box <box>\\n  --padding <padding>\\n  --max-px <max-px>\\n  --output <output>');
+  process.exit(0)
+}
+if (args.includes('paper') && args.includes('render')) {
+  console.log(JSON.stringify({
+    paper: 'papers/atlas',
+    pdf: 'papers/atlas/atlas.pdf',
+    page: 3,
+    page_count: 10,
+    width: 800,
+    height: 600,
+    bytes: 1234,
+    mime_type: 'image/png',
+    cite: 'papers/atlas#page=3',
+    pdf_link: 'papers/atlas/atlas.pdf#page=3',
+    ...(args.includes('--output') ? { output: args[args.indexOf('--output') + 1] } : { data_base64: 'AAAA' }),
+  }))
+  process.exit(0)
+}
+process.exit(2)
+`,
+    )
+
+    assert.equal(await supportsPaperRender(cliBin), true)
+    assert.equal(await supportsPaperRender(cliBin), true)
+    const afterProbe = JSON.parse(await readFile(logFile, 'utf8'))
+    assert.equal(afterProbe.filter(a => a.includes('render') && a.includes('--help')).length, 1)
+
+    const status = await cliStatus({ agenteroBin: cliBin })
+    assert.equal(status.paperRender, true)
+
+    const { ctx, registered } = createRegistryCtx()
+    const dispose = registerTools(ctx, { vault, agenteroBin: cliBin }, new Set())
+    try {
+      const renderTool = registered.get('agentero_paper_render')
+      assert.ok(renderTool)
+
+      // Validation guards
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas' }), /one of region or page is required/)
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas', region: 'figure-1', page: 2 }), /mutually exclusive/)
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas', region: 'figure-1', box: [0.1, 0.1, 0.5, 0.5] }), /box requires page/)
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas', page: 1, box: [0.8, 0.1, 0.5, 0.5] }), /normalized/)
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas', page: 1, padding: 0.5 }), /padding/)
+      await assert.rejects(() => renderTool.execute({ paper: 'papers/atlas', page: 1, maxPx: 100 }), /maxPx/)
+
+      // Region target
+      await writeFile(logFile, '[]', 'utf8')
+      const regionOut = await renderTool.execute({
+        paper: 'papers/atlas',
+        region: 'figure-1',
+        padding: 0.05,
+        maxPx: 1024,
+        output: 'notes/assets/fig1.png',
+      })
+      assert.equal(regionOut.output, 'notes/assets/fig1.png')
+      const regionCalls = JSON.parse(await readFile(logFile, 'utf8'))
+      assert.deepEqual(regionCalls[0], [
+        '--vault', vault, '--json', '--no-input',
+        'paper', 'render', '--region', 'figure-1', '--padding', '0.05', '--max-px', '1024', '--output', 'notes/assets/fig1.png',
+        '--', 'papers/atlas',
+      ])
+
+      // Page + box target
+      await writeFile(logFile, '[]', 'utf8')
+      const boxOut = await renderTool.execute({
+        paper: 'papers/atlas',
+        page: 3,
+        box: [0.1, 0.2, 0.5, 0.3],
+      })
+      assert.equal(boxOut.data_base64, 'AAAA')
+      const boxCalls = JSON.parse(await readFile(logFile, 'utf8'))
+      assert.deepEqual(boxCalls[0], [
+        '--vault', vault, '--json', '--no-input',
+        'paper', 'render', '--page', '3', '--box', '0.1,0.2,0.5,0.3',
+        '--', 'papers/atlas',
+      ])
+    } finally {
+      dispose()
+    }
+
+    // Replace binary with older CLI lacking `paper render`
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await writeExecutable(
+      cliBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args.includes('--version')) { console.log('agentero 0.20.5'); process.exit(0) }
+console.error("error: unrecognized subcommand 'render'")
+process.exit(2)
+`,
+    )
+    assert.equal(await supportsPaperRender(cliBin), false)
+    const oldStatus = await cliStatus({ agenteroBin: cliBin })
+    assert.equal(oldStatus.paperRender, false)
+
+    const { ctx: oldCtx, registered: oldReg } = createRegistryCtx()
+    const disposeOld = registerTools(oldCtx, { vault, agenteroBin: cliBin }, new Set())
+    try {
+      await assert.rejects(
+        () => oldReg.get('agentero_paper_render').execute({ paper: 'papers/atlas', page: 1 }),
+        /not supported/,
+      )
+    } finally {
+      disposeOld()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('categorized region images resolve safely within vault boundaries and serve via readNoteAsset', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agentero-region-images-'))
+  try {
+    const vault = path.join(dir, 'vault')
+    const outsidePng = path.join(dir, 'secret.png')
+    await writeFile(outsidePng, TINY_PNG)
+
+    const paperReal = path.join(vault, 'papers', 'atlas')
+    const subdirs = ['figures', 'tables', 'algorithms', 'formulas']
+    for (const sub of subdirs) {
+      await mkdir(path.join(paperReal, 'images', sub), { recursive: true })
+    }
+    await mkdir(path.join(paperReal, 'source'), { recursive: true })
+
+    await writeFile(path.join(paperReal, 'images', 'figures', 'fig-1.png'), TINY_PNG)
+    await writeFile(path.join(paperReal, 'images', 'tables', 'tbl-1.png'), TINY_PNG)
+    await writeFile(path.join(paperReal, 'images', 'algorithms', 'alg-1.png'), TINY_PNG)
+    await writeFile(path.join(paperReal, 'images', 'formulas', 'eq-1.png'), TINY_PNG)
+    await symlink(outsidePng, path.join(paperReal, 'images', 'figures', 'escape.png'))
+
+    // Safe resolution for all 4 categories
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', undefined, 'fig-1', 'figure'),
+      'papers/atlas/images/figures/fig-1.png',
+    )
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', undefined, 'tbl-1', 'table'),
+      'papers/atlas/images/tables/tbl-1.png',
+    )
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', undefined, 'alg-1', 'algorithm'),
+      'papers/atlas/images/algorithms/alg-1.png',
+    )
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', undefined, 'eq-1', 'formula'),
+      'papers/atlas/images/formulas/eq-1.png',
+    )
+    // Traversal and symlink escape rejected
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', '../../secret.png', 'escape', 'figure'),
+      undefined,
+    )
+    assert.equal(
+      await resolveSafeRegionImage(vault, paperReal, 'papers/atlas', 'papers/atlas/images/figures/escape.png', 'escape', 'figure'),
+      undefined,
+    )
+
+    // Disk sidecar enrichment via getPaperRegions
+    await writeFile(
+      path.join(paperReal, 'source', 'layout-index.json'),
+      JSON.stringify({
+        items: [
+          { id: 'fig-1', kind: 'figure', page: 1, bbox: { x: 0.1, y: 0.1, w: 0.8, h: 0.3 } },
+          { id: 'tbl-1', kind: 'table', page: 2, bbox: { x: 0.1, y: 0.2, w: 0.8, h: 0.3 } },
+          { id: 'escape', kind: 'figure', page: 3, image: 'papers/atlas/images/figures/escape.png', bbox: { x: 0.1, y: 0.1, w: 0.5, h: 0.2 } },
+        ],
+      }),
+      'utf8',
+    )
+    const missingCli = path.join(dir, 'nonexistent-agentero')
+    const regionsRes = await getPaperRegions({ vault, agenteroBin: missingCli }, 'papers/atlas', new Set())
+    assert.equal(regionsRes.status, 200)
+    assert.equal(regionsRes.payload.items[0].image, 'papers/atlas/images/figures/fig-1.png')
+    assert.equal(regionsRes.payload.items[1].image, 'papers/atlas/images/tables/tbl-1.png')
+    assert.equal(regionsRes.payload.items[2].image, undefined)
+
+    // Host image serving reads pre-materialized PNGs safely and rejects escapes
+    for (const [sub, id] of [['figures', 'fig-1'], ['tables', 'tbl-1'], ['algorithms', 'alg-1'], ['formulas', 'eq-1']]) {
+      const asset = await readNoteAsset(vault, `papers/atlas/images/${sub}/${id}.png`)
+      assert.equal(asset.status, 200)
+      assert.equal(asset.mimeType, 'image/png')
+      assert.equal(asset.bytes.length, TINY_PNG.length)
+    }
+    const escapedAsset = await readNoteAsset(vault, 'papers/atlas/images/figures/escape.png')
+    assert.equal(escapedAsset.status, 404)
+    const traversalAsset = await readNoteAsset(vault, 'papers/atlas/images/figures/../../../../secret.png')
+    assert.equal(traversalAsset.status, 404)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

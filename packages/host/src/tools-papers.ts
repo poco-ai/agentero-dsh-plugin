@@ -3,9 +3,11 @@ import {
   ONLINE_SEARCH_SCOPES,
   searchOnlinePapers,
 } from './catalog.js'
-import { resolveCliBin, supportsPaperProperty } from './cli-install.js'
+import { resolveCliBin, supportsPaperProperty, supportsPaperRender } from './cli-install.js'
+import { runCliJson } from './cli-run.js'
 import { invalidatePaperDetailCache } from './paper-list.js'
 import {
+  arrayArg,
   boolArg,
   clampInt,
   enumArg,
@@ -16,6 +18,7 @@ import {
   stringArg,
   stringsArg,
   textResult,
+  TOOL_CLI_MS,
   TOOL_NETWORK_MS,
   type ToolExecutionContext,
   type ToolsRuntime,
@@ -424,6 +427,106 @@ export function registerPaperTools(rt: ToolsRuntime): void {
 
       const { data } = await runVaultCli(rt, exec, cliArgs, 'agentero paper regions')
       return data
+    },
+  })
+
+  rt.register({
+    name: 'agentero_paper_render',
+    description: 'Render a PDF page, normalized box crop, or layout region ID to PNG via `agentero paper render`. Requires Agentero CLI with `paper render` support (probed dynamically).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['paper'],
+      properties: {
+        paper: { type: 'string', description: 'Paper ID or vault-relative paper folder (e.g. papers/1706.03762).' },
+        region: { type: 'string', description: 'Layout region ID from agentero_paper_regions (mutually exclusive with page).' },
+        page: { type: 'number', description: '1-based physical page number (mutually exclusive with region).' },
+        box: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 4,
+          maxItems: 4,
+          description: 'Optional normalized crop box [x, y, w, h] in 0..1 top-left coordinates (requires page).',
+        },
+        padding: { type: 'number', description: 'Optional normalized padding around crop box (0..0.25).' },
+        maxPx: { type: 'number', description: 'Optional target maximum side length in pixels (256..2400, default 1568).' },
+        output: { type: 'string', description: 'Optional local filesystem path to write the rendered PNG (omits data_base64 from JSON).' },
+      },
+    },
+    output: { schema: { ...objectSchema }, render: textResult },
+    async execute(args, exec) {
+      const paper = stringArg(args, 'paper')
+      if (paper === '') throw new Error('paper is required')
+      const region = stringArg(args, 'region')
+      const rawPage = numberArg(args, 'page')
+      if (region !== '' && rawPage !== undefined) {
+        throw new Error('region and page are mutually exclusive')
+      }
+      if (region === '' && rawPage === undefined) {
+        throw new Error('one of region or page is required')
+      }
+
+      const cliArgs = ['paper', 'render']
+      if (region !== '') {
+        cliArgs.push('--region', region)
+      } else {
+        const page = Math.trunc(rawPage!)
+        if (page < 1) throw new Error('page must be a positive integer')
+        cliArgs.push('--page', String(page))
+      }
+
+      const rawBox = arrayArg(args, 'box')
+      if (rawBox !== undefined) {
+        if (rawPage === undefined) {
+          throw new Error('box requires page and cannot be used with region')
+        }
+        if (rawBox.length !== 4 || !rawBox.every((v): v is number => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error('box must be four finite numbers: [x, y, w, h]')
+        }
+        const [x, y, w, h] = rawBox as [number, number, number, number]
+        if (x < 0 || y < 0 || x > 1 || y > 1 || w <= 0 || h <= 0 || x + w > 1.0001 || y + h > 1.0001) {
+          throw new Error('box values must be normalized within 0..1 with positive width and height')
+        }
+        cliArgs.push('--box', `${x},${y},${w},${h}`)
+      }
+
+      const padding = numberArg(args, 'padding')
+      if (padding !== undefined) {
+        if (padding < 0 || padding > 0.25) throw new Error('padding must be between 0 and 0.25')
+        cliArgs.push('--padding', String(padding))
+      }
+
+      const rawMaxPx = numberArg(args, 'maxPx')
+      if (rawMaxPx !== undefined) {
+        const maxPx = Math.trunc(rawMaxPx)
+        if (maxPx < 256 || maxPx > 2400) throw new Error('maxPx must be between 256 and 2400')
+        cliArgs.push('--max-px', String(maxPx))
+      }
+
+      const output = rawStringArg(args, 'output')?.trim() ?? ''
+      if (output !== '') {
+        if (output.includes('\0')) throw new Error('output path must not contain NUL bytes')
+        cliArgs.push('--output', output)
+      }
+
+      cliArgs.push('--', paper)
+
+      const active = await rt.effectiveSettings(exec)
+      const bin = await resolveCliBin(active.agenteroBin)
+      if (!await supportsPaperRender(bin)) {
+        throw new Error('agentero paper render is not supported by the installed CLI (requires Agentero CLI 0.22.0 or newer with paper render support).')
+      }
+      const result = await runCliJson(
+        bin,
+        ['--vault', active.vault, '--json', '--no-input', ...cliArgs],
+        TOOL_CLI_MS,
+        rt.children,
+        'agentero paper render',
+        undefined,
+        exec?.signal,
+      )
+      if (!result.ok) throw new Error(result.failure.message)
+      return result.data
     },
   })
 
