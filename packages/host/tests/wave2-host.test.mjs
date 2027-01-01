@@ -287,17 +287,12 @@ test('workspace vault resolver walks ancestors, coalesces concurrent auto-init, 
  */
 async function createStubCliScript(dir) {
   const cliPath = path.join(dir, 'fake-agentero-cli.mjs')
-  const stateFile = path.join(dir, 'cli-state.json')
-  await writeFile(stateFile, JSON.stringify({ calls: [], trashed: [] }))
 
   const script = `#!/usr/bin/env node
 import fs from 'node:fs'
 import path from 'node:path'
 
-const stateFile = ${JSON.stringify(stateFile)}
 const args = process.argv.slice(2)
-const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
-state.calls.push(args)
 
 let vault = ''
 const rest = []
@@ -307,7 +302,10 @@ for (let i = 0; i < args.length; i += 1) {
   rest.push(args[i])
 }
 
-const saveState = () => fs.writeFileSync(stateFile, JSON.stringify(state, null, 2))
+// Paper details and tags are fetched concurrently. Only trash mutations write trash state.
+const trashPath = () => path.join(vault, '.agentero', 'stub-trash.json')
+const loadTrash = () => fs.existsSync(trashPath()) ? JSON.parse(fs.readFileSync(trashPath(), 'utf8')) : []
+const saveTrash = items => fs.writeFileSync(trashPath(), JSON.stringify(items))
 const dbPath = () => path.join(vault, '.agentero', 'stub-papers.json')
 const loadPapers = () => {
   try { return JSON.parse(fs.readFileSync(dbPath(), 'utf8')) } catch { return [] }
@@ -319,13 +317,11 @@ const savePapers = (list) => {
 
 if (rest[0] === '--version' || rest[0] === '-V') {
   console.log('agentero 0.20.5')
-  saveState()
   process.exit(0)
 }
 
 if (rest[0] === 'paper' && rest[1] === 'search' && rest.includes('--help')) {
   console.log('Usage: agentero paper search [OPTIONS] <query>\\n  --scope <scope>\\n  --limit <limit>')
-  saveState()
   process.exit(0)
 }
 
@@ -336,19 +332,16 @@ if (rest[0] === 'vault' && rest[1] === 'create') {
   fs.mkdirSync(path.join(target, 'papers'), { recursive: true })
   fs.mkdirSync(path.join(target, 'notes'), { recursive: true })
   fs.writeFileSync(path.join(target, '.agentero', 'catalog.sqlite'), '')
-  saveState()
   console.log(JSON.stringify({ id: 'v1', name: path.basename(target), path: target, outcome: 'created' }))
   process.exit(0)
 }
 
 if (rest[0] === 'paper' && rest[1] === 'list') {
-  saveState()
   console.log(JSON.stringify({ items: loadPapers(), next_cursor: null }))
   process.exit(0)
 }
 
 if (rest[0] === 'paper' && rest[1] === 'tag' && rest[2] === 'list') {
-  saveState()
   console.log(JSON.stringify({ items: [{ name: 'Catalysis', color: 'green', count: 1 }], next_cursor: null }))
   process.exit(0)
 }
@@ -357,7 +350,6 @@ if (rest[0] === 'paper' && rest[1] === 'get') {
   const sep = rest.indexOf('--')
   const ref = sep >= 0 ? rest[sep + 1] : rest[2]
   const found = loadPapers().find(p => p.path === ref || p.id === ref || p.path === 'papers/' + ref)
-  saveState()
   if (!found) {
     console.error(JSON.stringify({ error: { code: 'paper_not_found', message: 'not found: ' + ref } }))
     process.exit(1)
@@ -406,7 +398,6 @@ if (rest[0] === 'paper' && rest[1] === 'import' && rest[2] === 'pdf') {
     imported.push({ id: slug, path: relPath, title: slug })
   }
   savePapers(papers)
-  saveState()
   console.log(JSON.stringify({ items: imported }))
   process.exit(0)
 }
@@ -418,7 +409,6 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
   const papers = loadPapers()
   const idx = papers.findIndex(p => p.path === ref || p.id === ref)
   if (idx < 0) {
-    saveState()
     console.error(JSON.stringify({ error: { code: 'paper_not_found', message: 'not found' } }))
     process.exit(1)
   }
@@ -426,7 +416,6 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
   const revIdx = flagSlice.indexOf('--if-revision')
   const givenRev = revIdx >= 0 ? flagSlice[revIdx + 1] : ''
   if (givenRev !== row.revision) {
-    saveState()
     console.error(JSON.stringify({ error: { code: 'revision_conflict', message: 'conflict' } }))
     process.exit(4)
   }
@@ -452,7 +441,6 @@ if (rest[0] === 'paper' && rest[1] === 'update') {
   if (touchedAuthors) row.authors = newAuthors
   row.revision = 'rev-' + (Number(row.revision.split('-')[1] || '1') + 1)
   savePapers(papers)
-  saveState()
   console.log(JSON.stringify(row))
   process.exit(0)
 }
@@ -474,12 +462,12 @@ if (rest[0] === 'file' && rest[1] === 'move') {
     }
   }
   savePapers(papers)
-  saveState()
   console.log(JSON.stringify({ changed: true, items: [{ from, to }] }))
   process.exit(0)
 }
 
 if (rest[0] === 'file' && rest[1] === 'remove') {
+  const trashed = loadTrash()
   const sep = rest.indexOf('--')
   const targets = sep >= 0 ? rest.slice(sep + 1) : rest.slice(2)
   let papers = loadPapers()
@@ -488,33 +476,33 @@ if (rest[0] === 'file' && rest[1] === 'remove') {
     const idx = papers.findIndex(p => p.path === t || p.id === t)
     if (idx >= 0) {
       const [removed] = papers.splice(idx, 1)
-      const tid = 'trash-' + (state.trashed.length + 1)
-      state.trashed.push({ id: tid, title: removed.title, originalPath: removed.path, deletedAt: '2026-12-12T12:00:00Z', row: removed })
+      const tid = 'trash-' + (trashed.length + 1)
+      trashed.push({ id: tid, title: removed.title, originalPath: removed.path, deletedAt: '2026-12-12T12:00:00Z', row: removed })
       items.push({ id: tid, path: removed.path })
     }
   }
   savePapers(papers)
-  saveState()
+  saveTrash(trashed)
   console.log(JSON.stringify({ items }))
   process.exit(0)
 }
 
 if (rest[0] === 'file' && rest[1] === 'trash' && rest[2] === 'list') {
-  saveState()
-  console.log(JSON.stringify({ items: state.trashed, next_cursor: null }))
+  console.log(JSON.stringify({ items: loadTrash(), next_cursor: null }))
   process.exit(0)
 }
 
 if (rest[0] === 'file' && rest[1] === 'trash' && rest[2] === 'restore') {
   const id = rest[rest.length - 1]
-  const idx = state.trashed.findIndex(t => t.id === id)
+  const trashed = loadTrash()
+  const idx = trashed.findIndex(t => t.id === id)
   if (idx >= 0) {
-    const [restored] = state.trashed.splice(idx, 1)
+    const [restored] = trashed.splice(idx, 1)
     const papers = loadPapers()
     papers.push(restored.row)
     savePapers(papers)
+    saveTrash(trashed)
   }
-  saveState()
   console.log(JSON.stringify({ changed: true, items: [{ id }] }))
   process.exit(0)
 }
@@ -525,14 +513,12 @@ if (rest[0] === 'file' && rest[1] === 'trash' && rest[2] === 'purge') {
     process.exit(1)
   }
   const id = rest[rest.length - 1]
-  state.trashed = state.trashed.filter(t => t.id !== id)
-  saveState()
+  saveTrash(loadTrash().filter(t => t.id !== id))
   console.log(JSON.stringify({ changed: true, items: [{ id }] }))
   process.exit(0)
 }
 
 if (rest[0] === 'paper' && rest[1] === 'relations') {
-  saveState()
   console.log(JSON.stringify({
     items: [
       { title: 'Catalytic CO2 Hydrogenation', authors: ['Jane Doe'], year: '2024', venue: 'Nature Catalysis', doi: '10.1038/s41929-024-0001-x', citationCount: 42 },
@@ -545,43 +531,38 @@ if (rest[0] === 'paper' && rest[1] === 'relations') {
 if (rest[0] === 'paper' && (rest[1] === 'extract' || rest[1] === 'analyze')) {
   const sep = rest.indexOf('--')
   const ref = sep >= 0 ? rest[sep + 1] : rest[2]
-  saveState()
   console.log(JSON.stringify({ paper: ref, assets: { markdown: 'PAPER.md' } }))
   process.exit(0)
 }
 
 if (rest[0] === 'paper' && rest[1] === 'regions') {
-  saveState()
   console.log(JSON.stringify({ items: [], next_cursor: null }))
   process.exit(0)
 }
 
 if (rest[0] === 'search') {
-  saveState()
   const q = rest[rest.length - 1]
   console.log(JSON.stringify({ items: [{ source: 'papers/cat-paper', snippet: 'Matched: ' + q }], next_cursor: null }))
   process.exit(0)
 }
 
 if (rest[0] === 'read') {
-  saveState()
   const src = rest[rest.length - 1]
   console.log(JSON.stringify({ source: src, text: 'Page passage from ' + src, truncated: false }))
   process.exit(0)
 }
 
-saveState()
 console.error(JSON.stringify({ error: { code: 'unsupported_stub', message: 'unhandled: ' + rest.join(' ') } }))
 process.exit(1)
 `
   await writeFile(cliPath, script, 'utf8')
   await chmod(cliPath, 0o755)
-  return { cliPath, stateFile }
+  return cliPath
 }
 
 test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switching, PDF import, custom properties, visual marks, wiki resolve, mermaid, and citations', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'agentero-wave2-e2e-'))
-  const { cliPath } = await createStubCliScript(root)
+  const cliPath = await createStubCliScript(root)
 
   // Workspace A: pre-populated vault
   const wsA = path.join(root, 'workspace-a')
@@ -801,6 +782,7 @@ test('Wave-2 HTTP endpoints & model tools work end-to-end across workspace switc
     assert.equal(catRow.title, 'Catalytic CO2 Hydrogenation (Updated)')
     assert.equal(catRow.abstract, 'Updated frontmatter abstract.')
     assert.deepEqual(catRow.customProperties, { dataset: 'OC20', reproduced: true })
+    assert.equal(catRow.venue, 'Nature Catalysis')
     assert.deepEqual(catRow.venueMetrics, { jcr: 'Q1', cas: '1区', impactFactor: 42.8 })
     assert.ok(typeof catRow.readAt === 'string' && catRow.readAt.length > 0)
 
