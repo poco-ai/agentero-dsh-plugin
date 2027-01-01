@@ -149,6 +149,7 @@ export interface PdfInjected {
   /** Write the PDF outline back to the file; resolves after the host saved it. */
   saveBookmarks: (ref: string, nodes: EditableBookmark[]) => Promise<void>
   loadLayout: (ref: string, signal?: AbortSignal) => Promise<unknown>
+  loadOcrLayout?: (ref: string, signal?: AbortSignal) => Promise<unknown>
   loadRegions: (ref: string, signal?: AbortSignal) => Promise<unknown>
   loadReferences: (ref: string, signal?: AbortSignal) => Promise<PdfReferenceItem[]>
   checkCitations: (items: PdfCitationCheckRequestItem[], signal?: AbortSignal, online?: boolean) => Promise<PdfCitationCheckResult[]>
@@ -274,6 +275,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
     saveBookmarks,
     translate,
     loadLayout,
+    loadOcrLayout,
     loadRegions,
     loadReferences,
     checkCitations,
@@ -1306,6 +1308,7 @@ function PdfReader(props: PdfInjected & PropsLocale<'agentero.pdf'> & {
                 outlineOpen={activeLeftPanel === 'outline'}
                 translate={translateText}
                 loadLayout={loadLayout}
+                loadOcrLayout={loadOcrLayout}
                 translationIdentity={identity}
                 runTranslation={mode === 'translated' || (compare && liveCompare)}
                 showTranslation={mode === 'translated'}

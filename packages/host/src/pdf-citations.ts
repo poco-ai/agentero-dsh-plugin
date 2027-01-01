@@ -150,6 +150,7 @@ export interface PaperRegionItem {
   score?: number
   title?: string
   caption?: string
+  text?: string
 }
 
 function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null {
@@ -183,6 +184,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
   const caption = textOf(rec.caption ?? rec.text ?? rec.quote) || undefined
   const image = textOf(rec.image) || undefined
   const revision = textOf(rec.revision) || undefined
+  const text = textOf(rec.text ?? rec.content) || undefined
 
   return {
     id,
@@ -198,6 +200,7 @@ function normalizeRegionItem(raw: unknown, idx: number): PaperRegionItem | null 
     ...(score !== undefined ? { score } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(caption !== undefined ? { caption } : {}),
+    ...(text !== undefined ? { text } : {}),
   }
 }
 

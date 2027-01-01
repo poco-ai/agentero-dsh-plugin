@@ -44,6 +44,7 @@ import { CommentCards } from './comment-cards'
 import { cn } from './cn'
 import { scrollShare, scrollTarget, type ComparePaneId, type CompareSync } from './compare-sync'
 import { loadPdfEngine } from './engine'
+import { withOcrLayout } from './ocr-engine'
 import { PdfFindLayer, PdfSearchLayer } from './find'
 import { PdfJumpBackPill } from './jump-back-pill'
 import {
@@ -118,6 +119,8 @@ export interface EmbedReaderProps {
   /** Translate one paragraph through the host. */
   translate: (text: string, signal?: AbortSignal) => Promise<string>
   loadLayout: (ref: string, signal?: AbortSignal) => Promise<unknown>
+  /** Optional OCR layout loader for scanned PDF text-layer projection (`source/layout-index.json` / CLI regions). */
+  loadOcrLayout?: (ref: string, signal?: AbortSignal) => Promise<unknown>
   /** Translation run identity (paper × target × engine). */
   translationIdentity: string
   /** This pane drives the shared run (pages it translates are reused by the other pane). */
@@ -168,7 +171,7 @@ export interface MarkJump {
 }
 
 export function EmbedReader(props: EmbedReaderProps): ReactNode {
-  const { bytes, docId, t } = props
+  const { bytes, docId, role, paperRef, loadLayout, loadOcrLayout, t } = props
   const [engine, setEngine] = useState<PdfEngine | undefined>(undefined)
   const [engineError, setEngineError] = useState('')
 
@@ -183,6 +186,13 @@ export function EmbedReader(props: EmbedReaderProps): ReactNode {
     })
     return () => { cancelled = true }
   }, [t])
+
+  const loadOcrRef = useRef(loadOcrLayout ?? loadLayout)
+  loadOcrRef.current = loadOcrLayout ?? loadLayout
+  const readerEngine = useMemo(() => {
+    if (engine === undefined || role !== 'source' || paperRef === '') return engine
+    return withOcrLayout(engine, docId, signal => loadOcrRef.current(paperRef, signal))
+  }, [engine, role, docId, paperRef])
 
   const buffer = useMemo(() => bytes.slice(0), [bytes])
   const plugins = useMemo(() => {
@@ -223,12 +233,12 @@ export function EmbedReader(props: EmbedReaderProps): ReactNode {
   if (engineError !== '') {
     return <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{engineError}</p>
   }
-  if (engine === undefined) {
+  if (engine === undefined || readerEngine === undefined) {
     return <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{t('loading')}</p>
   }
 
   return (
-    <EmbedPDF key={docId} engine={engine} plugins={plugins}>
+    <EmbedPDF key={docId} engine={readerEngine} plugins={plugins}>
       <DocumentContent documentId={docId}>
         {({ isLoaded, isError, documentState }) => {
           if (isError) {
@@ -242,7 +252,7 @@ export function EmbedReader(props: EmbedReaderProps): ReactNode {
           if (!isLoaded) {
             return <p className="m-0 flex flex-1 items-center px-3 text-sm font-medium text-muted-foreground">{t('loading')}</p>
           }
-          return <ReaderChrome {...props} engine={engine} />
+          return <ReaderChrome {...props} engine={readerEngine} />
         }}
       </DocumentContent>
     </EmbedPDF>
