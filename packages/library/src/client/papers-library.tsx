@@ -16,17 +16,13 @@ import { LibraryGraphView } from './graph/library-graph-view'
 import { LibraryNavigation } from './library-navigation'
 import { LibraryActions, type LibraryCommands } from './library-actions'
 import { LibraryCardView } from './library-card-view'
+import { customColumnKey, libraryColumnLayout, type BuiltinColumnKey, type ColumnKey } from './library-column-layout'
 import {
   COLUMN_META,
-  COLUMN_ORDER,
-  customColumnKey,
-  defaultColumnWidthRem,
   SelectBox,
   SortIcon,
   sortValue,
-  type BuiltinColumnKey,
   type CellCtx,
-  type ColumnKey,
   type SortDir,
 } from './library-columns'
 import { LibraryFilters } from './library-filters'
@@ -734,6 +730,7 @@ export function LibraryPanel({
     })
   }, [filter.folder, selectedRows])
 
+  const { columns, minWidthRem } = libraryColumnLayout(customProperties, columnWidths)
   const columnSettings = (
     <LibraryColumnSettingsPopover
       t={t}
@@ -945,22 +942,23 @@ export function LibraryPanel({
                 />
               )
             ) : (
-              <div data-library-scroll className='relative min-h-0 min-w-0 flex-1 overflow-auto' aria-busy={loading || busy}>
+              <div
+                data-library-scroll
+                data-pin-title={customProperties.length > 0 && columnWidths.title === undefined || undefined}
+                className='relative min-h-0 min-w-0 flex-1 overflow-auto'
+                aria-busy={loading || busy}
+              >
                 {isEmptyView ? null : viewMode === 'table' ? (
-                  <table data-default-columns={customProperties.length === 0 && !Object.keys(columnWidths).length || undefined}
-                    className='w-full min-w-[54rem] table-fixed border-collapse text-left text-sm' aria-multiselectable>
+                  <table
+                    data-default-columns={minWidthRem === undefined || undefined}
+                    style={minWidthRem === undefined ? undefined : { minWidth: `${minWidthRem}rem` }}
+                    className='w-full table-fixed border-collapse text-left text-sm'
+                    aria-multiselectable
+                  >
                     <colgroup>
-                      <col style={{ width: '2rem' }} />
-                      {COLUMN_ORDER.map((key) => {
-                        const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                        return <col key={key} style={width !== undefined ? { width: `${width}rem` } : undefined} />
-                      })}
-                      {customProperties.map((prop) => {
-                        const key = customColumnKey(prop.id)
-                        const width = columnWidths[key] ?? defaultColumnWidthRem(key)
-                        return <col key={key} style={{ width: `${width ?? 8}rem` }} />
-                      })}
-                      <col style={{ width: '6rem' }} />
+                      {columns.map(({ key, width }) => (
+                        <col key={key} style={width === undefined ? undefined : { width: `${width}rem` }} />
+                      ))}
                     </colgroup>
                     <LibraryTableHeader
                       t={t}

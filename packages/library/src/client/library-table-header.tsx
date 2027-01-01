@@ -1,12 +1,10 @@
 import type { ReactNode } from 'react'
+import { COLUMN_ORDER, customColumnKey, type ColumnKey } from './library-column-layout'
 import { LibraryColumnResizeHandle } from './library-column-resize-handle'
 import {
   COLUMN_META,
-  COLUMN_ORDER,
-  customColumnKey,
   SelectBox,
   SortIcon,
-  type ColumnKey,
   type SortDir,
 } from './library-columns'
 import type { CustomPropertyDef, LibraryT } from './papers'

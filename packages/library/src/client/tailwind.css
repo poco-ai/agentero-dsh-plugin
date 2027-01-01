@@ -255,6 +255,21 @@
 [data-library-row][data-selected] { background-color: var(--desk-highlight); }
 [data-library-row] td:last-child button[data-state] { opacity: .65; }
 [data-library-row] td:last-child button:hover { opacity: 1; }
+/* Keep the paper visible beside its properties when the scroll area fits two 16rem panes. */
+@container catalog (min-width: 32rem) {
+  [data-pin-title] { scroll-padding-inline-start: 16rem; }
+  [data-pin-title] thead { z-index: 2; }
+  [data-pin-title] :is(th, td):nth-child(-n+2) {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background-color: var(--background);
+  }
+  [data-pin-title] :is(th, td):nth-child(2) { left: 2rem; }
+  [data-pin-title] [data-library-row]:is(:hover, [data-selected]) td:nth-child(-n+2) {
+    background-color: inherit;
+  }
+}
 [data-default-columns] { min-width: 0; }
 [data-default-columns] col:nth-child(3) { width: 14% !important; }
 [data-default-columns] col:nth-child(4) { width: 13% !important; }

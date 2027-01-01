@@ -19,9 +19,9 @@ import {
 } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { Fragment, memo, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { COLUMN_ORDER } from './library-column-layout'
 import {
   COLUMN_META,
-  COLUMN_ORDER,
   controlButtonClass,
   CustomPropertyCell,
   SelectBox,
