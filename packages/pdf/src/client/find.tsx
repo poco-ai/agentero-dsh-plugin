@@ -231,6 +231,8 @@ export function PdfSearchLayer({
     <SearchLayer
       documentId={docId}
       pageIndex={pageIndex}
+      activeHighlightColor="rgba(255, 185, 0, 0.46)"
+      highlightColor="rgba(255, 225, 0, 0.32)"
       className="pointer-events-none absolute inset-0 z-[3]"
     />
   )

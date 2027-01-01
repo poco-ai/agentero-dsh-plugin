@@ -16,6 +16,7 @@ import {
   referenceFallbackBibtex,
   referenceImportIdentifier,
 } from './citations'
+import { OCR_LAYOUT_FILES } from './ocr-engine'
 import { normalizeHighlightColor } from './palette'
 import {
   PdfPanel,
@@ -535,6 +536,30 @@ export function apply(ctx: Context): void {
         const text = envelopeData(body)?.text
         if (typeof text !== 'string') return undefined
         try { return JSON.parse(text) as unknown } catch { return undefined }
+      },
+      async loadOcrLayout(ref, signal) {
+        const paper = ref.toLowerCase().endsWith('.pdf') ? ref.slice(0, ref.lastIndexOf('/')) : ref
+        for (const filename of OCR_LAYOUT_FILES) {
+          try {
+            const response = await req(`/agentero/api/notes/file?path=${encodeURIComponent(`${paper}/source/${filename}`)}`, { signal, cache: 'no-store' })
+            if (!response.ok) continue
+            const body = await parseBody(response)
+            const text = envelopeData(body)?.text
+            if (typeof text !== 'string') continue
+            const parsed = JSON.parse(text) as unknown
+            if (parsed !== null && typeof parsed === 'object') return parsed
+          } catch {
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+          }
+        }
+        try {
+          const response = await req(`/agentero/api/pdf/regions?ref=${encodeURIComponent(ref)}`, { signal, cache: 'no-store' })
+          if (!response.ok) return undefined
+          return await parseBody(response)
+        } catch {
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+          return undefined
+        }
       },
       async loadRegions(ref, signal) {
         const [vaultInfo, response] = await Promise.all([
