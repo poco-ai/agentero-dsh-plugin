@@ -30,6 +30,17 @@
 	}
 
 	/*
+	 * Explicit surface colors keep native <select> popups readable on
+	 * Windows/Electron, where the dropdown menu can ignore `color-scheme: dark`
+	 * when options stay transparent.
+	 */
+	.agentero-surface select option,
+	.agentero-surface select optgroup {
+		background-color: var(--popover);
+		color: var(--popover-foreground);
+	}
+
+	/*
 	 * Surface defaults live in the base layer so `text-*` / `font-*` utilities
 	 * still win. Unlayered here, `color: var(--foreground)` would beat
 	 * `text-background` on portalled tooltips and paint the label in the same
