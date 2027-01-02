@@ -22,6 +22,27 @@
     "src/translation/MOTIF-LICENSE.txt"
   ],
   "dsh": {
+    "dataDirsVersion": 3,
+    "dataDirs": [
+      {
+        "id": "agentero-vault",
+        "path": ".agentero",
+        "resolve": {
+          "fromSetting": "vault"
+        },
+        "allowOutsideHome": true,
+        "consistency": "sqlite-wal",
+        "role": "config",
+        "label": {
+          "zh": "Agentero 科研文献库与批注",
+          "en": "Agentero research vault & marks"
+        },
+        "exclude": [
+          "*.lock",
+          "*.tmp*"
+        ]
+      }
+    ],
     "client": {
       "platform": "web",
       "inject": [
